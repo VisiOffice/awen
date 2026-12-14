@@ -114,8 +114,8 @@ export class AwenApi {
     });
   }
 
-  updateChannelTopic(channelId: string, topic: string) {
-    return this.request<Channel>("PATCH", `/v1/channels/${channelId}`, { topic });
+  updateChannel(channelId: string, patch: { name?: string; topic?: string; archived?: boolean }) {
+    return this.request<Channel>("PATCH", `/v1/channels/${channelId}`, patch);
   }
 
   createOrGetDm(workspaceId: string, participant_actor_ids: string[]) {

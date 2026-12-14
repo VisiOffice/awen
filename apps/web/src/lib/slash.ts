@@ -44,6 +44,37 @@ export const SLASH_COMMANDS: SlashCommandDef[] = [
     requiresArgs: true,
   },
   {
+    name: "rename",
+    usage: "/rename <new-name>",
+    description: "Rename the current channel",
+    requiresArgs: true,
+  },
+  {
+    name: "archive",
+    usage: "/archive",
+    description: "Archive the current channel",
+  },
+  {
+    name: "mute",
+    usage: "/mute",
+    description: "Mute notifications for the current channel",
+  },
+  {
+    name: "unmute",
+    usage: "/unmute",
+    description: "Unmute notifications for the current channel",
+  },
+  {
+    name: "status",
+    usage: "/status [emoji] [text]",
+    description: "Set your status (or /status clear)",
+  },
+  {
+    name: "who",
+    usage: "/who",
+    description: "List workspace people and AI agents",
+  },
+  {
     name: "search",
     usage: "/search <query>",
     description: "Search messages and Jam transcripts",
@@ -95,4 +126,23 @@ export function parseSlashCommand(input: string): { command: string; args: strin
     command: match[1].toLowerCase(),
     args: (match[2] ?? "").trim(),
   };
+}
+
+export interface ComposerTokenMatch {
+  trigger: "@" | "#";
+  query: string;
+  start: number;
+  end: number;
+}
+
+// Finds an active @mention or #channel token immediately before the caret.
+export function findComposerToken(draft: string, caret: number): ComposerTokenMatch | null {
+  const pos = Math.max(0, Math.min(caret, draft.length));
+  const before = draft.slice(0, pos);
+  const match = /(^|[\s([{"'])([@#])([a-zA-Z0-9._-]*)$/.exec(before);
+  if (!match) return null;
+  const trigger = match[2] as "@" | "#";
+  const query = match[3].toLowerCase();
+  const start = pos - query.length - 1;
+  return { trigger, query, start, end: pos };
 }

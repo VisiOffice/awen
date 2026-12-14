@@ -77,6 +77,7 @@ Channel :: struct {
 	unread_count:     i32    `json:"unread_count"`,
 	last_message_seq: i64    `json:"last_message_seq"`,
 	created_by:       string `json:"created_by"`,
+	archived_at:      i64    `json:"archived_at,omitempty"`,
 	created_at:       i64    `json:"created_at"`,
 }
 

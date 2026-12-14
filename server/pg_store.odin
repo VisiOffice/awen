@@ -230,7 +230,7 @@ store_hydrate_from_pg :: proc(s: ^Store) -> string {
 	{
 		res, ok := pq.exec_params(
 			s.pg,
-			"SELECT id, workspace_id, kind, name, topic, dm_key, created_by, created_at FROM channels",
+			"SELECT id, workspace_id, kind, name, topic, dm_key, created_by, COALESCE(archived_at, 0), created_at FROM channels",
 			nil,
 		)
 		if res == nil || !ok {
@@ -247,7 +247,8 @@ store_hydrate_from_pg :: proc(s: ^Store) -> string {
 				topic        = pq.cell_string(res, i, 4),
 				dm_key       = pq.cell_string(res, i, 5),
 				created_by   = pq.cell_string(res, i, 6),
-				created_at   = pq.cell_i64(res, i, 7),
+				archived_at  = pq.cell_i64(res, i, 7),
+				created_at   = pq.cell_i64(res, i, 8),
 			}
 			s.channels[ch.id] = ch
 		}

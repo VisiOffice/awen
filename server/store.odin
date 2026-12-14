@@ -593,11 +593,16 @@ store_create_channel :: proc(
 	return ch, evt, ""
 }
 
-store_update_channel_topic :: proc(
+store_update_channel :: proc(
 	s: ^Store,
 	actor: protocol.Actor,
 	channel_id: string,
+	has_name: bool,
+	name: string,
+	has_topic: bool,
 	topic: string,
+	has_archived: bool,
+	archived: bool,
 ) -> (
 	ch: protocol.Channel,
 	evt: protocol.Event,
@@ -610,14 +615,37 @@ store_update_channel_topic :: proc(
 	if !ok || !can_access_channel_locked(s, actor, existing) {
 		return {}, {}, "channel not found"
 	}
-	existing.topic = strings.clone(strings.trim_space(topic))
+	is_dm := existing.kind == "dm" || existing.kind == "group_dm"
+	if has_name {
+		if is_dm {
+			return {}, {}, "cannot rename a direct message"
+		}
+		clean_name := strings.trim_space(name)
+		if clean_name == "" {
+			return {}, {}, "channel name cannot be empty"
+		}
+		existing.name = strings.clone(clean_name)
+	}
+	if has_topic {
+		existing.topic = strings.clone(strings.trim_space(topic))
+	}
+	if has_archived {
+		if is_dm {
+			return {}, {}, "cannot archive a direct message"
+		}
+		if archived && existing.name == "general" {
+			return {}, {}, "cannot archive #general"
+		}
+		existing.archived_at = protocol.now_unix() if archived else 0
+	}
 	s.channels[channel_id] = existing
 
 	if s.pg != nil {
-		if r, _ := pq.exec_params(
+		arch_param: pq.Param = fmt.tprintf("%d", existing.archived_at) if existing.archived_at != 0 else nil
+		if r, _ := pq.exec_params_nullable(
 			s.pg,
-			"UPDATE channels SET topic = $1 WHERE id = $2",
-			{existing.topic, existing.id},
+			"UPDATE channels SET name = $1, topic = $2, archived_at = $3 WHERE id = $4",
+			{existing.name, existing.topic, arch_param, existing.id},
 		); r != nil {
 			pq.PQclear(r)
 		}
@@ -699,6 +727,9 @@ store_list_channels :: proc(
 		return out[:]
 	}
 	for _, ch in s.channels {
+		if ch.archived_at != 0 {
+			continue
+		}
 		if can_access_channel_locked(s, actor, ch) {
 			enriched := ch
 			rc_key := fmt.tprintf("%s:%s", actor.id, ch.id)

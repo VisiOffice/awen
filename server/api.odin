@@ -476,16 +476,41 @@ handle_channels_route :: proc(srv: ^Server, req: Http_Request, actor: protocol.A
 	}
 	ch_id := segs[2]
 	if len(segs) == 3 && req.method == "PATCH" {
-		Body :: struct {
-			topic: string `json:"topic"`,
-		}
-		b: Body
-		if err := json.unmarshal(transmute([]byte)req.body, &b, allocator = context.temp_allocator); err != nil {
+		val, perr := json.parse(transmute([]byte)req.body, allocator = context.temp_allocator)
+		if perr != .None {
 			return json_error(400, "invalid JSON body")
 		}
-		ch, evt, serr := store_update_channel_topic(&srv.store, actor, ch_id, b.topic)
+		obj, is_obj := val.(json.Object)
+		if !is_obj {
+			return json_error(400, "JSON object expected")
+		}
+		has_name := false
+		name_str := ""
+		if nv, ok := obj["name"]; ok {
+			if ns, sok := nv.(json.String); sok {
+				has_name = true
+				name_str = ns
+			}
+		}
+		has_topic := false
+		topic_str := ""
+		if tv, ok := obj["topic"]; ok {
+			if ts, sok := tv.(json.String); sok {
+				has_topic = true
+				topic_str = ts
+			}
+		}
+		has_archived := false
+		archived_val := false
+		if av, ok := obj["archived"]; ok {
+			if ab, bok := av.(json.Boolean); bok {
+				has_archived = true
+				archived_val = ab
+			}
+		}
+		ch, evt, serr := store_update_channel(&srv.store, actor, ch_id, has_name, name_str, has_topic, topic_str, has_archived, archived_val)
 		if serr != "" {
-			return json_error(404, serr)
+			return json_error(400 if strings.has_prefix(serr, "cannot") || strings.has_prefix(serr, "channel name") else 404, serr)
 		}
 		hub_broadcast_event(&srv.hub, evt)
 		return json_response(200, ch)

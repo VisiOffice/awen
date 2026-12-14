@@ -9,6 +9,8 @@ import {
   type KeyboardEvent,
 } from "react";
 import {
+  Bell,
+  BellOff,
   Bot,
   Check,
   ChevronDown,
@@ -25,11 +27,14 @@ import {
   Radio,
   Search,
   Send,
+  Smile,
+  SmilePlus,
   Trash2,
   UserPlus,
   X,
 } from "lucide-react";
 import { AuthScreen } from "./components/AuthScreen";
+import { EmojiPicker } from "./components/EmojiPicker";
 import { JamPanel } from "./components/JamPanel";
 import { MarkdownBody } from "./components/MarkdownBody";
 import { AddMemberModal, CreateChannelModal, SearchModal, SpawnAgentModal } from "./components/Modals";
@@ -51,10 +56,30 @@ import type {
   WsServerFrame,
 } from "./lib/types";
 import { AwenSocket, type WsStatus } from "./lib/ws";
-import { SLASH_COMMANDS, matchSlashAutocomplete, parseSlashCommand, type SlashCommandDef } from "./lib/slash";
+import {
+  SLASH_COMMANDS,
+  findComposerToken,
+  matchSlashAutocomplete,
+  parseSlashCommand,
+  type SlashCommandDef,
+} from "./lib/slash";
 
 const SESSION_KEY = "awen_web_session_v1";
+const MUTED_KEY = "awen_muted_channels_v1";
+const STATUS_KEY = "awen_user_status_v1";
+const NOTIFS_KEY = "awen_desktop_notifs_v1";
 const QUICK_REACTIONS = ["👍", "🚀", "🔥", "👀", "✅"];
+
+function loadStringArray(key: string): string[] {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === "string") : [];
+  } catch {
+    return [];
+  }
+}
 
 function loadLocalSession(): SessionConfig | null {
   try {
@@ -131,7 +156,22 @@ export function App() {
   const composerInputRef = useRef<HTMLTextAreaElement | null>(null);
   const [slashIndex, setSlashIndex] = useState(0);
   const [slashDismissed, setSlashDismissed] = useState(false);
-  const [slashNotice, setSlashNotice] = useState<{ kind: "info" | "error" | "help"; text: string } | null>(null);
+  const [composerCaret, setComposerCaret] = useState(0);
+  const [tokenIndex, setTokenIndex] = useState(0);
+  const [tokenDismissed, setTokenDismissed] = useState(false);
+  const [slashNotice, setSlashNotice] = useState<{ kind: "info" | "error" | "help" | "who"; text: string } | null>(
+    null,
+  );
+  const [emojiTarget, setEmojiTarget] = useState<
+    { kind: "composer" } | { kind: "message"; messageId: string } | null
+  >(null);
+  const [mutedChannelIds, setMutedChannelIds] = useState<string[]>(() => loadStringArray(MUTED_KEY));
+  const [userStatus, setUserStatus] = useState<string>(() => localStorage.getItem(STATUS_KEY) ?? "");
+  const [notifsEnabled, setNotifsEnabled] = useState<boolean>(() => {
+    if (typeof Notification === "undefined") return false;
+    return Notification.permission === "granted" && localStorage.getItem(NOTIFS_KEY) !== "off";
+  });
+  const [unreadDividerByChannel, setUnreadDividerByChannel] = useState<Record<string, string>>({});
   const [bootError, setBootError] = useState("");
 
   const socketRef = useRef<AwenSocket | null>(null);
@@ -195,6 +235,24 @@ export function App() {
     return m;
   }, [channels]);
 
+  const knownHandles = useMemo(() => new Set(actors.map((a) => a.handle.toLowerCase())), [actors]);
+  const knownChannels = useMemo(
+    () => new Set(channels.filter((c) => c.kind === "public" || c.kind === "private").map((c) => c.name.toLowerCase())),
+    [channels],
+  );
+  const mutedSet = useMemo(() => new Set(mutedChannelIds), [mutedChannelIds]);
+
+  const actorsByIdRef = useRef<Record<string, Actor>>({});
+  actorsByIdRef.current = actorsById;
+  const channelsByIdRef = useRef<Record<string, Channel>>({});
+  channelsByIdRef.current = channelsById;
+  const mutedSetRef = useRef<Set<string>>(new Set());
+  mutedSetRef.current = mutedSet;
+  const notifsEnabledRef = useRef(false);
+  notifsEnabledRef.current = notifsEnabled;
+  const unreadRef = useRef<Record<string, number>>({});
+  unreadRef.current = unreadByChannel;
+
   const activeChannel = activeChannelId ? channelsById[activeChannelId] ?? null : null;
   const activeMessages = activeChannelId ? messagesByChannel[activeChannelId] ?? [] : [];
   const activeJamInChannel = activeChannelId ? activeJamByChannel[activeChannelId] ?? null : null;
@@ -214,6 +272,77 @@ export function App() {
       window.history.replaceState(null, "", desired);
     }
   }, [workspace, activeChannel]);
+
+  // Dynamic browser tab title with unmuted unread count: "(3) #general — Awen"
+  useEffect(() => {
+    let totalUnread = 0;
+    for (const [cid, count] of Object.entries(unreadByChannel)) {
+      if (!mutedSet.has(cid) && count > 0) totalUnread += count;
+    }
+    const chLabel = activeChannel
+      ? activeChannel.kind === "dm" || activeChannel.kind === "group_dm"
+        ? activeChannel.name
+        : `#${activeChannel.name}`
+      : workspace?.name ?? "";
+    const base = chLabel ? `${chLabel} — Awen` : "Awen";
+    document.title = totalUnread > 0 ? `(${totalUnread}) ${base}` : base;
+  }, [unreadByChannel, mutedSet, activeChannel, workspace]);
+
+  function toggleChannelMute(channelId: string, forceMute?: boolean): boolean {
+    let nextMuted = false;
+    setMutedChannelIds((prev) => {
+      const exists = prev.includes(channelId);
+      nextMuted = forceMute !== undefined ? forceMute : !exists;
+      const next = nextMuted ? (exists ? prev : [...prev, channelId]) : prev.filter((id) => id !== channelId);
+      try {
+        localStorage.setItem(MUTED_KEY, JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+    return nextMuted;
+  }
+
+  async function toggleDesktopNotifications() {
+    if (typeof Notification === "undefined") {
+      setSlashNotice({ kind: "error", text: "Browser desktop notifications are not supported here." });
+      return;
+    }
+    if (Notification.permission === "denied") {
+      setSlashNotice({
+        kind: "error",
+        text: "Notifications are blocked in your browser site settings for chat.visioffice.app.",
+      });
+      return;
+    }
+    if (Notification.permission === "default") {
+      const perm = await Notification.requestPermission();
+      const on = perm === "granted";
+      setNotifsEnabled(on);
+      try {
+        localStorage.setItem(NOTIFS_KEY, on ? "on" : "off");
+      } catch {
+        // ignore
+      }
+      setSlashNotice({
+        kind: "info",
+        text: on ? "Desktop notifications enabled." : "Desktop notifications not enabled.",
+      });
+      return;
+    }
+    const next = !notifsEnabled;
+    setNotifsEnabled(next);
+    try {
+      localStorage.setItem(NOTIFS_KEY, next ? "on" : "off");
+    } catch {
+      // ignore
+    }
+    setSlashNotice({
+      kind: "info",
+      text: next ? "Desktop notifications enabled." : "Desktop notifications paused.",
+    });
+  }
 
   const handleSignOut = useCallback(async () => {
     socketRef.current?.close();
@@ -343,6 +472,7 @@ export function App() {
   useEffect(() => {
     if (!api || !activeChannelId) return;
     let cancelled = false;
+    const priorUnread = unreadRef.current[activeChannelId] ?? 0;
 
     setUnreadByChannel((prev) => {
       if (!prev[activeChannelId]) return prev;
@@ -359,6 +489,21 @@ export function App() {
         if (cancelled) return;
         const msgs = msgRes.messages ?? [];
         setMessagesByChannel((prev) => ({ ...prev, [activeChannelId]: msgs }));
+        if (priorUnread > 0 && msgs.length > 0) {
+          const fromOthers = msgs.filter((m) => m.author_id !== meRef.current?.id);
+          const targetIdx = Math.max(0, fromOthers.length - priorUnread);
+          const firstUnread = fromOthers[targetIdx];
+          if (firstUnread) {
+            setUnreadDividerByChannel((prev) => ({ ...prev, [activeChannelId]: firstUnread.id }));
+          }
+        } else {
+          setUnreadDividerByChannel((prev) => {
+            if (!prev[activeChannelId]) return prev;
+            const copy = { ...prev };
+            delete copy[activeChannelId];
+            return copy;
+          });
+        }
         setReactionsByMsg((prev) => {
           const next = { ...prev };
           for (const m of msgs) {
@@ -453,7 +598,20 @@ export function App() {
 
         case "channel.updated": {
           const ch = payload as Channel;
-          setChannels((prev) => prev.map((c) => (c.id === ch.id ? { ...c, name: ch.name, topic: ch.topic } : c)));
+          if (ch.archived_at && ch.archived_at > 0) {
+            setChannels((prev) => {
+              const remaining = prev.filter((c) => c.id !== ch.id);
+              if (activeChannelRef.current === ch.id) {
+                const fallback = remaining.find((c) => c.name === "general") ?? remaining[0];
+                setActiveChannelId(fallback?.id ?? "");
+              }
+              return remaining;
+            });
+          } else {
+            setChannels((prev) =>
+              prev.map((c) => (c.id === ch.id ? { ...c, name: ch.name, topic: ch.topic } : c)),
+            );
+          }
           break;
         }
 
@@ -478,13 +636,48 @@ export function App() {
               if (list.some((m) => m.id === msg.id)) return prev;
               return { ...prev, [msg.channel_id]: [...list, msg] };
             });
-            if (msg.channel_id === activeChannelRef.current) {
+            if (msg.channel_id === activeChannelRef.current && !document.hidden) {
               void api?.markRead(msg.channel_id, msg.seq).catch(() => {});
             } else if (msg.author_id !== meRef.current?.id) {
               setUnreadByChannel((prev) => ({
                 ...prev,
                 [msg.channel_id]: (prev[msg.channel_id] ?? 0) + 1,
               }));
+            }
+
+            // Desktop notification for incoming unmuted messages when hidden, DM, or @mentioned
+            if (
+              msg.author_id !== meRef.current?.id &&
+              notifsEnabledRef.current &&
+              typeof Notification !== "undefined" &&
+              Notification.permission === "granted" &&
+              !mutedSetRef.current.has(msg.channel_id)
+            ) {
+              const ch = channelsByIdRef.current[msg.channel_id];
+              const author = actorsByIdRef.current[msg.author_id];
+              const myHandle = meRef.current?.handle?.toLowerCase() ?? "";
+              const bodyLower = (msg.body ?? "").toLowerCase();
+              const isMention =
+                (myHandle && bodyLower.includes(`@${myHandle}`)) ||
+                bodyLower.includes("@here") ||
+                bodyLower.includes("@channel");
+              const isDm = ch?.kind === "dm" || ch?.kind === "group_dm";
+              const shouldNotify = document.hidden || msg.channel_id !== activeChannelRef.current || isMention;
+              if (shouldNotify && (document.hidden || isDm || isMention)) {
+                const title = isDm
+                  ? `${author?.display_name ?? "Direct message"}`
+                  : `${author?.display_name ?? "Awen"} in #${ch?.name ?? "channel"}`;
+                const n = new Notification(title, {
+                  body: (msg.body || "Sent an attachment").slice(0, 140),
+                  tag: `awen-${msg.channel_id}`,
+                });
+                n.onclick = () => {
+                  window.focus();
+                  setActiveChannelId(msg.channel_id);
+                  setOpenThreadId(null);
+                  n.close();
+                };
+              }
             }
           }
           break;
@@ -650,9 +843,112 @@ export function App() {
     [draft, slashDismissed],
   );
 
+  const tokenMatch = useMemo(
+    () => (slashSuggestions.length > 0 || tokenDismissed ? null : findComposerToken(draft, composerCaret)),
+    [draft, composerCaret, slashSuggestions.length, tokenDismissed],
+  );
+
+  type TokenSuggestion =
+    | { kind: "actor"; id: string; insert: string; label: string; sub: string; isAgent: boolean }
+    | { kind: "channel"; id: string; insert: string; label: string; sub: string; isPrivate: boolean };
+
+  const tokenSuggestions = useMemo<TokenSuggestion[]>(() => {
+    if (!tokenMatch) return [];
+    const q = tokenMatch.query;
+    if (tokenMatch.trigger === "@") {
+      const items: TokenSuggestion[] = actors
+        .filter(
+          (a) =>
+            a.status === "active" &&
+            (!q || a.handle.toLowerCase().includes(q) || a.display_name.toLowerCase().includes(q)),
+        )
+        .slice(0, 8)
+        .map((a) => ({
+          kind: "actor",
+          id: a.id,
+          insert: `@${a.handle}`,
+          label: a.display_name,
+          sub: `@${a.handle}`,
+          isAgent: a.kind === "agent",
+        }));
+      if (!q || "here".startsWith(q)) {
+        items.push({
+          kind: "actor",
+          id: "_here",
+          insert: "@here",
+          label: "here",
+          sub: "Notify active people in channel",
+          isAgent: false,
+        });
+      }
+      if (!q || "channel".startsWith(q)) {
+        items.push({
+          kind: "actor",
+          id: "_channel",
+          insert: "@channel",
+          label: "channel",
+          sub: "Notify everyone in channel",
+          isAgent: false,
+        });
+      }
+      return items;
+    }
+    return channels
+      .filter(
+        (c) =>
+          (c.kind === "public" || c.kind === "private") &&
+          (!q || c.name.toLowerCase().includes(q)),
+      )
+      .slice(0, 8)
+      .map((c) => ({
+        kind: "channel",
+        id: c.id,
+        insert: `#${c.name}`,
+        label: c.name,
+        sub: c.topic || (c.kind === "private" ? "Private channel" : "Public channel"),
+        isPrivate: c.kind === "private",
+      }));
+  }, [tokenMatch, actors, channels]);
+
   useEffect(() => {
     setSlashIndex(0);
   }, [draft]);
+
+  useEffect(() => {
+    setTokenIndex(0);
+  }, [tokenMatch?.trigger, tokenMatch?.query]);
+
+  function applyTokenSelection(item: TokenSuggestion) {
+    if (!tokenMatch) return;
+    const nextDraft = `${draft.slice(0, tokenMatch.start)}${item.insert} ${draft.slice(tokenMatch.end)}`;
+    const nextCaret = tokenMatch.start + item.insert.length + 1;
+    setDraft(nextDraft);
+    setComposerCaret(nextCaret);
+    setTokenDismissed(false);
+    window.requestAnimationFrame(() => {
+      const el = composerInputRef.current;
+      if (el) {
+        el.focus();
+        el.setSelectionRange(nextCaret, nextCaret);
+      }
+    });
+  }
+
+  function insertEmojiAtCaret(emoji: string) {
+    const el = composerInputRef.current;
+    const start = el?.selectionStart ?? draft.length;
+    const end = el?.selectionEnd ?? draft.length;
+    const nextDraft = `${draft.slice(0, start)}${emoji}${draft.slice(end)}`;
+    const nextCaret = start + emoji.length;
+    setDraft(nextDraft);
+    setComposerCaret(nextCaret);
+    window.requestAnimationFrame(() => {
+      if (el) {
+        el.focus();
+        el.setSelectionRange(nextCaret, nextCaret);
+      }
+    });
+  }
 
   async function executeSlashCommand(rawInput: string): Promise<boolean> {
     const parsed = parseSlashCommand(rawInput);
@@ -713,13 +1009,76 @@ export function App() {
           return true;
         }
         const nextTopic = args.toLowerCase() === "clear" ? "" : args;
-        const updated = await api.updateChannelTopic(activeChannel.id, nextTopic);
+        const updated = await api.updateChannel(activeChannel.id, { topic: nextTopic });
         setChannels((prev) => prev.map((c) => (c.id === updated.id ? { ...c, topic: updated.topic } : c)));
         setDraft("");
         setSlashNotice({
           kind: "info",
           text: updated.topic ? `Updated topic for #${updated.name}.` : `Cleared topic for #${updated.name}.`,
         });
+        return true;
+      }
+
+      case "rename": {
+        const clean = args.replace(/^#/, "").trim().toLowerCase().replace(/[^a-z0-9-_]/g, "-");
+        if (!clean) {
+          setSlashNotice({ kind: "error", text: "Usage: /rename <new-name>" });
+          return true;
+        }
+        const updated = await api.updateChannel(activeChannel.id, { name: clean });
+        setChannels((prev) => prev.map((c) => (c.id === updated.id ? { ...c, name: updated.name } : c)));
+        setDraft("");
+        setSlashNotice({ kind: "info", text: `Renamed channel to #${updated.name}.` });
+        return true;
+      }
+
+      case "archive": {
+        const updated = await api.updateChannel(activeChannel.id, { archived: true });
+        setChannels((prev) => {
+          const remaining = prev.filter((c) => c.id !== updated.id);
+          const fallback = remaining.find((c) => c.name === "general") ?? remaining[0];
+          setActiveChannelId(fallback?.id ?? "");
+          return remaining;
+        });
+        setDraft("");
+        setSlashNotice({ kind: "info", text: `Archived #${activeChannel.name}.` });
+        return true;
+      }
+
+      case "mute": {
+        toggleChannelMute(activeChannel.id, true);
+        setDraft("");
+        setSlashNotice({ kind: "info", text: `Muted #${activeChannel.name}.` });
+        return true;
+      }
+
+      case "unmute": {
+        toggleChannelMute(activeChannel.id, false);
+        setDraft("");
+        setSlashNotice({ kind: "info", text: `Unmuted #${activeChannel.name}.` });
+        return true;
+      }
+
+      case "status": {
+        const next = !args || args.toLowerCase() === "clear" ? "" : args.slice(0, 60);
+        setUserStatus(next);
+        try {
+          if (next) localStorage.setItem(STATUS_KEY, next);
+          else localStorage.removeItem(STATUS_KEY);
+        } catch {
+          // ignore
+        }
+        setDraft("");
+        setSlashNotice({
+          kind: "info",
+          text: next ? `Status set to: ${next}` : "Status cleared.",
+        });
+        return true;
+      }
+
+      case "who": {
+        setDraft("");
+        setSlashNotice({ kind: "who", text: "Workspace directory" });
         return true;
       }
 
@@ -895,6 +1254,12 @@ export function App() {
       setPendingAttachments([]);
       setUploadError("");
       setSlashNotice(null);
+      setUnreadDividerByChannel((prev) => {
+        if (!prev[activeChannelId]) return prev;
+        const copy = { ...prev };
+        delete copy[activeChannelId];
+        return copy;
+      });
     } finally {
       setSending(false);
     }
@@ -959,6 +1324,28 @@ export function App() {
           applySlashSelection(selected, true);
           return;
         }
+      }
+    } else if (tokenSuggestions.length > 0) {
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        setTokenIndex((i) => (i + 1) % tokenSuggestions.length);
+        return;
+      }
+      if (e.key === "ArrowUp") {
+        e.preventDefault();
+        setTokenIndex((i) => (i - 1 + tokenSuggestions.length) % tokenSuggestions.length);
+        return;
+      }
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setTokenDismissed(true);
+        return;
+      }
+      if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey)) {
+        e.preventDefault();
+        const selected = tokenSuggestions[tokenIndex] ?? tokenSuggestions[0];
+        if (selected) applyTokenSelection(selected);
+        return;
       }
     } else if (e.key === "Escape" && slashNotice) {
       e.preventDefault();
@@ -1125,11 +1512,12 @@ export function App() {
           {roomChannels.map((ch) => {
             const unread = unreadByChannel[ch.id] ?? 0;
             const liveJam = activeJamByChannel[ch.id];
+            const isMuted = mutedSet.has(ch.id);
             return (
               <button
                 key={ch.id}
                 type="button"
-                className={`nav-item ${ch.id === activeChannelId ? "active" : ""}`}
+                className={`nav-item ${ch.id === activeChannelId ? "active" : ""} ${isMuted ? "muted" : ""}`}
                 onClick={() => {
                   setActiveChannelId(ch.id);
                   setOpenThreadId(null);
@@ -1137,8 +1525,9 @@ export function App() {
               >
                 {ch.kind === "private" ? <Lock size={14} /> : <Hash size={14} />}
                 <span className="nav-label">{ch.name}</span>
+                {isMuted && <BellOff size={12} className="muted-icon" />}
                 {liveJam && <Radio size={13} color="#22c55e" />}
-                {unread > 0 && <span className="unread-pill">{unread}</span>}
+                {unread > 0 && <span className={`unread-pill ${isMuted ? "muted" : ""}`}>{unread}</span>}
               </button>
             );
           })}
@@ -1150,11 +1539,12 @@ export function App() {
               </div>
               {dmChannels.map((ch) => {
                 const unread = unreadByChannel[ch.id] ?? 0;
+                const isMuted = mutedSet.has(ch.id);
                 return (
                   <button
                     key={ch.id}
                     type="button"
-                    className={`nav-item ${ch.id === activeChannelId ? "active" : ""}`}
+                    className={`nav-item ${ch.id === activeChannelId ? "active" : ""} ${isMuted ? "muted" : ""}`}
                     onClick={() => {
                       setActiveChannelId(ch.id);
                       setOpenThreadId(null);
@@ -1162,7 +1552,8 @@ export function App() {
                   >
                     <MessageCircle size={14} />
                     <span className="nav-label">{ch.name}</span>
-                    {unread > 0 && <span className="unread-pill">{unread}</span>}
+                    {isMuted && <BellOff size={12} className="muted-icon" />}
+                    {unread > 0 && <span className={`unread-pill ${isMuted ? "muted" : ""}`}>{unread}</span>}
                   </button>
                 );
               })}
@@ -1237,7 +1628,18 @@ export function App() {
               <div style={{ fontSize: 12.5, fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis" }}>
                 {me?.display_name ?? "..."}
               </div>
-              <div style={{ fontSize: 11, color: "var(--text-muted)" }}>@{me?.handle}</div>
+              <div
+                style={{
+                  fontSize: 11,
+                  color: "var(--text-muted)",
+                  whiteSpace: "nowrap",
+                  overflow: "hidden",
+                  textOverflow: "ellipsis",
+                }}
+                title={userStatus || `@${me?.handle ?? ""}`}
+              >
+                {userStatus ? userStatus : `@${me?.handle}`}
+              </div>
             </div>
           </div>
           <button type="button" className="icon-btn" title="Sign Out" onClick={() => void handleSignOut()}>
@@ -1263,6 +1665,31 @@ export function App() {
 
           {activeChannel && (
             <div className="header-actions">
+              <button
+                type="button"
+                className="icon-btn"
+                title={
+                  mutedSet.has(activeChannel.id)
+                    ? "Channel muted (click to unmute)"
+                    : notifsEnabled
+                      ? "Desktop notifications on (click to pause)"
+                      : "Enable desktop notifications"
+                }
+                onClick={() => {
+                  if (mutedSet.has(activeChannel.id)) {
+                    toggleChannelMute(activeChannel.id, false);
+                    setSlashNotice({ kind: "info", text: `Unmuted #${activeChannel.name}.` });
+                  } else {
+                    void toggleDesktopNotifications();
+                  }
+                }}
+              >
+                {mutedSet.has(activeChannel.id) || !notifsEnabled ? (
+                  <BellOff size={15} />
+                ) : (
+                  <Bell size={15} color="#86efac" />
+                )}
+              </button>
               {(activeChannel.kind === "public" || activeChannel.kind === "private") && (
                 <button type="button" className="btn btn-sm" onClick={() => setShowAddMember(true)}>
                   <UserPlus size={14} /> Add Member
@@ -1313,155 +1740,204 @@ export function App() {
                 grouped.set(r.emoji, cur);
               }
 
+              const isUnreadDivider = activeChannelId && unreadDividerByChannel[activeChannelId] === msg.id;
+              const isEmojiOpen = emojiTarget?.kind === "message" && emojiTarget.messageId === msg.id;
+
               return (
-                <div key={msg.id} className={`message-card ${isAgent ? "from-agent" : ""}`}>
-                  <div className={`avatar lg ${isAgent ? "agent" : ""}`}>
-                    {isAgent ? <Bot size={16} /> : (author?.display_name ?? "?").slice(0, 1).toUpperCase()}
-                  </div>
-                  <div className="message-content">
-                    <div className="message-meta">
-                      <span className="message-author">{author?.display_name ?? msg.author_id}</span>
-                      {isAgent && (
-                        <span className="badge badge-agent">
-                          <Bot size={10} /> Agent
-                        </span>
+                <div key={msg.id}>
+                  {isUnreadDivider && (
+                    <div className="unread-divider">
+                      <span>New messages</span>
+                    </div>
+                  )}
+                  <div className={`message-card ${isAgent ? "from-agent" : ""}`}>
+                    <div className={`avatar lg ${isAgent ? "agent" : ""}`}>
+                      {isAgent ? <Bot size={16} /> : (author?.display_name ?? "?").slice(0, 1).toUpperCase()}
+                    </div>
+                    <div className="message-content">
+                      <div className="message-meta">
+                        <span className="message-author">{author?.display_name ?? msg.author_id}</span>
+                        {isAgent && (
+                          <span className="badge badge-agent">
+                            <Bot size={10} /> Agent
+                          </span>
+                        )}
+                        <span className="message-time">{formatTime(msg.created_at)}</span>
+                        {msg.edited_at ? <span className="message-time">(edited)</span> : null}
+                      </div>
+
+                      {editingMsgId === msg.id ? (
+                        <div style={{ display: "flex", gap: 6, marginTop: 4 }}>
+                          <input
+                            className="input"
+                            autoFocus
+                            value={editingDraft}
+                            onChange={(e) => setEditingDraft(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter") void saveEdit(msg.id);
+                              if (e.key === "Escape") setEditingMsgId(null);
+                            }}
+                          />
+                          <button type="button" className="btn btn-primary btn-sm" onClick={() => void saveEdit(msg.id)}>
+                            Save
+                          </button>
+                          <button type="button" className="btn btn-sm" onClick={() => setEditingMsgId(null)}>
+                            Cancel
+                          </button>
+                        </div>
+                      ) : (
+                        msg.body && (
+                          <MarkdownBody
+                            text={msg.body}
+                            currentHandle={me?.handle}
+                            knownHandles={knownHandles}
+                            knownChannels={knownChannels}
+                            onMentionClick={(handle) => {
+                              const target = actors.find((a) => a.handle.toLowerCase() === handle);
+                              if (target && target.id !== me?.id) void openDirectMessage(target);
+                            }}
+                            onChannelClick={(chName) => {
+                              const target = channels.find((c) => c.name.toLowerCase() === chName);
+                              if (target) {
+                                setActiveChannelId(target.id);
+                                setOpenThreadId(null);
+                              }
+                            }}
+                          />
+                        )
                       )}
-                      <span className="message-time">{formatTime(msg.created_at)}</span>
-                      {msg.edited_at ? <span className="message-time">(edited)</span> : null}
+
+                      {msg.attachments && msg.attachments.length > 0 && (
+                        <div className="attachments-grid">
+                          {msg.attachments.map((att) =>
+                            att.mime_type.startsWith("image/") && att.download_url ? (
+                              <a
+                                key={att.id}
+                                href={att.download_url}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="attachment-image-link"
+                                title={att.filename}
+                              >
+                                <img src={att.download_url} alt={att.filename} loading="lazy" />
+                              </a>
+                            ) : (
+                              <a
+                                key={att.id}
+                                href={att.download_url || "#"}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="attachment-file-card"
+                              >
+                                <FileText size={15} color="#7c6cff" />
+                                <span>{att.filename}</span>
+                                <span style={{ color: "var(--text-muted)", fontSize: 11 }}>
+                                  {formatBytes(att.byte_size)}
+                                </span>
+                              </a>
+                            ),
+                          )}
+                        </div>
+                      )}
+
+                      {(grouped.size > 0 || msg.reply_count > 0) && (
+                        <div className="message-footer">
+                          {Array.from(grouped.entries()).map(([emoji, info]) => (
+                            <button
+                              key={emoji}
+                              type="button"
+                              className={`reaction-pill ${info.mine ? "mine" : ""}`}
+                              onClick={() => void toggleReaction(msg.id, emoji)}
+                            >
+                              <span>{emoji}</span>
+                              <span>{info.count}</span>
+                            </button>
+                          ))}
+                          {msg.reply_count > 0 && (
+                            <button
+                              type="button"
+                              className="thread-link"
+                              onClick={() => {
+                                setJoinedJam(null);
+                                setOpenThreadId(msg.id);
+                              }}
+                            >
+                              <MessageSquare size={12} /> {msg.reply_count}{" "}
+                              {msg.reply_count === 1 ? "reply" : "replies"}
+                            </button>
+                          )}
+                        </div>
+                      )}
                     </div>
 
-                    {editingMsgId === msg.id ? (
-                      <div style={{ display: "flex", gap: 6, marginTop: 4 }}>
-                        <input
-                          className="input"
-                          autoFocus
-                          value={editingDraft}
-                          onChange={(e) => setEditingDraft(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter") void saveEdit(msg.id);
-                            if (e.key === "Escape") setEditingMsgId(null);
-                          }}
-                        />
-                        <button type="button" className="btn btn-primary btn-sm" onClick={() => void saveEdit(msg.id)}>
-                          Save
+                    <div className={`msg-hover-bar ${isEmojiOpen ? "pinned" : ""}`}>
+                      {QUICK_REACTIONS.map((emoji) => (
+                        <button
+                          key={emoji}
+                          type="button"
+                          className="icon-btn"
+                          title={`React ${emoji}`}
+                          onClick={() => void toggleReaction(msg.id, emoji)}
+                        >
+                          <span style={{ fontSize: 13 }}>{emoji}</span>
                         </button>
-                        <button type="button" className="btn btn-sm" onClick={() => setEditingMsgId(null)}>
-                          Cancel
-                        </button>
-                      </div>
-                    ) : (
-                      msg.body && <MarkdownBody text={msg.body} />
-                    )}
-
-                    {msg.attachments && msg.attachments.length > 0 && (
-                      <div className="attachments-grid">
-                        {msg.attachments.map((att) =>
-                          att.mime_type.startsWith("image/") && att.download_url ? (
-                            <a
-                              key={att.id}
-                              href={att.download_url}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="attachment-image-link"
-                              title={att.filename}
-                            >
-                              <img src={att.download_url} alt={att.filename} loading="lazy" />
-                            </a>
-                          ) : (
-                            <a
-                              key={att.id}
-                              href={att.download_url || "#"}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="attachment-file-card"
-                            >
-                              <FileText size={15} color="#7c6cff" />
-                              <span>{att.filename}</span>
-                              <span style={{ color: "var(--text-muted)", fontSize: 11 }}>
-                                {formatBytes(att.byte_size)}
-                              </span>
-                            </a>
-                          ),
-                        )}
-                      </div>
-                    )}
-
-                    {(grouped.size > 0 || msg.reply_count > 0) && (
-                      <div className="message-footer">
-                        {Array.from(grouped.entries()).map(([emoji, info]) => (
-                          <button
-                            key={emoji}
-                            type="button"
-                            className={`reaction-pill ${info.mine ? "mine" : ""}`}
-                            onClick={() => void toggleReaction(msg.id, emoji)}
-                          >
-                            <span>{emoji}</span>
-                            <span>{info.count}</span>
-                          </button>
-                        ))}
-                        {msg.reply_count > 0 && (
-                          <button
-                            type="button"
-                            className="thread-link"
-                            onClick={() => {
-                              setJoinedJam(null);
-                              setOpenThreadId(msg.id);
-                            }}
-                          >
-                            <MessageSquare size={12} /> {msg.reply_count}{" "}
-                            {msg.reply_count === 1 ? "reply" : "replies"}
-                          </button>
-                        )}
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="msg-hover-bar">
-                    {QUICK_REACTIONS.map((emoji) => (
+                      ))}
                       <button
-                        key={emoji}
                         type="button"
                         className="icon-btn"
-                        title={`React ${emoji}`}
-                        onClick={() => void toggleReaction(msg.id, emoji)}
+                        title="More reactions"
+                        onClick={() =>
+                          setEmojiTarget((cur) =>
+                            cur?.kind === "message" && cur.messageId === msg.id
+                              ? null
+                              : { kind: "message", messageId: msg.id },
+                          )
+                        }
                       >
-                        <span style={{ fontSize: 13 }}>{emoji}</span>
+                        <SmilePlus size={14} />
                       </button>
-                    ))}
-                    <button
-                      type="button"
-                      className="icon-btn"
-                      title="Reply in Thread"
-                      onClick={() => {
-                        setJoinedJam(null);
-                        setOpenThreadId(msg.id);
-                      }}
-                    >
-                      <MessageSquare size={14} />
-                    </button>
-                    {msg.author_id === me?.id && (
-                      <>
-                        <button
-                          type="button"
-                          className="icon-btn"
-                          title="Edit Message"
-                          onClick={() => {
-                            setEditingMsgId(msg.id);
-                            setEditingDraft(msg.body);
-                          }}
-                        >
-                          <Pencil size={13} />
-                        </button>
-                        <button
-                          type="button"
-                          className="icon-btn"
-                          title="Delete Message"
-                          onClick={() => void api?.deleteMessage(msg.id)}
-                        >
-                          <Trash2 size={14} />
-                        </button>
-                      </>
-                    )}
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        title="Reply in Thread"
+                        onClick={() => {
+                          setJoinedJam(null);
+                          setOpenThreadId(msg.id);
+                        }}
+                      >
+                        <MessageSquare size={14} />
+                      </button>
+                      {msg.author_id === me?.id && (
+                        <>
+                          <button
+                            type="button"
+                            className="icon-btn"
+                            title="Edit Message"
+                            onClick={() => {
+                              setEditingMsgId(msg.id);
+                              setEditingDraft(msg.body);
+                            }}
+                          >
+                            <Pencil size={13} />
+                          </button>
+                          <button
+                            type="button"
+                            className="icon-btn"
+                            title="Delete Message"
+                            onClick={() => void api?.deleteMessage(msg.id)}
+                          >
+                            <Trash2 size={14} />
+                          </button>
+                        </>
+                      )}
+                      {isEmojiOpen && (
+                        <EmojiPicker
+                          align="right"
+                          onSelect={(emoji) => void toggleReaction(msg.id, emoji)}
+                          onClose={() => setEmojiTarget(null)}
+                        />
+                      )}
+                    </div>
                   </div>
                 </div>
               );
@@ -1477,9 +1953,11 @@ export function App() {
                 <span>
                   {slashNotice.kind === "help"
                     ? "Slash commands"
-                    : slashNotice.kind === "error"
-                      ? "Command error"
-                      : "Awen"}
+                    : slashNotice.kind === "who"
+                      ? `People & Agents (${actors.filter((a) => a.status === "active").length})`
+                      : slashNotice.kind === "error"
+                        ? "Command error"
+                        : "Awen"}
                 </span>
                 <button
                   type="button"
@@ -1506,6 +1984,32 @@ export function App() {
                       <span className="slash-desc">{cmd.description}</span>
                     </button>
                   ))}
+                </div>
+              ) : slashNotice.kind === "who" ? (
+                <div className="slash-help-grid">
+                  {actors
+                    .filter((a) => a.status === "active")
+                    .map((a) => (
+                      <button
+                        key={a.id}
+                        type="button"
+                        className="slash-help-row"
+                        onClick={() => {
+                          setSlashNotice(null);
+                          if (a.id !== me?.id) void openDirectMessage(a);
+                        }}
+                      >
+                        <span style={{ display: "inline-flex", alignItems: "center", gap: 7 }}>
+                          <span className={`avatar ${a.kind === "agent" ? "agent" : ""}`} style={{ width: 20, height: 20, fontSize: 10 }}>
+                            {a.kind === "agent" ? <Bot size={11} /> : a.display_name.slice(0, 1).toUpperCase()}
+                          </span>
+                          <span style={{ fontWeight: 600, fontSize: 12.5 }}>{a.display_name}</span>
+                        </span>
+                        <span className="slash-desc">
+                          @{a.handle} {a.kind === "agent" ? "· AI Agent" : a.id === me?.id ? "· You" : "· Click to DM"}
+                        </span>
+                      </button>
+                    ))}
                 </div>
               ) : (
                 <div className="slash-notice-body">{slashNotice.text}</div>
@@ -1536,6 +2040,53 @@ export function App() {
                   <span className="slash-desc">{cmd.description}</span>
                 </button>
               ))}
+            </div>
+          )}
+
+          {tokenMatch && tokenSuggestions.length > 0 && (
+            <div className="slash-popover" role="listbox" aria-label={tokenMatch.trigger === "@" ? "Mentions" : "Channels"}>
+              <div className="slash-popover-head">
+                <span>{tokenMatch.trigger === "@" ? "Mention person or agent" : "Link channel"}</span>
+                <span className="slash-popover-hint">↑↓ navigate · Tab/Enter insert</span>
+              </div>
+              {tokenSuggestions.map((item, idx) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="option"
+                  aria-selected={idx === tokenIndex}
+                  className={`slash-item ${idx === tokenIndex ? "active" : ""}`}
+                  onMouseEnter={() => setTokenIndex(idx)}
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    applyTokenSelection(item);
+                  }}
+                >
+                  <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+                    {item.kind === "actor" ? (
+                      <span className={`avatar ${item.isAgent ? "agent" : ""}`} style={{ width: 20, height: 20, fontSize: 10 }}>
+                        {item.isAgent ? <Bot size={11} /> : item.label.slice(0, 1).toUpperCase()}
+                      </span>
+                    ) : item.isPrivate ? (
+                      <Lock size={13} color="var(--text-secondary)" />
+                    ) : (
+                      <Hash size={13} color="var(--text-secondary)" />
+                    )}
+                    <span style={{ fontWeight: 600, fontSize: 13 }}>{item.label}</span>
+                  </span>
+                  <span className="slash-desc">{item.sub}</span>
+                </button>
+              ))}
+            </div>
+          )}
+
+          {emojiTarget?.kind === "composer" && (
+            <div className="composer-emoji-anchor">
+              <EmojiPicker
+                align="left"
+                onSelect={(emoji) => insertEmojiAtCaret(emoji)}
+                onClose={() => setEmojiTarget(null)}
+              />
             </div>
           )}
 
@@ -1588,20 +2139,35 @@ export function App() {
             >
               <Paperclip size={15} />
             </button>
+            <button
+              type="button"
+              className="icon-btn"
+              title="Insert emoji"
+              disabled={!activeChannel}
+              onClick={() =>
+                setEmojiTarget((cur) => (cur?.kind === "composer" ? null : { kind: "composer" }))
+              }
+            >
+              <Smile size={15} />
+            </button>
             <textarea
               ref={composerInputRef}
               className="composer-input"
               rows={1}
               placeholder={
                 activeChannel
-                  ? `Message ${activeChannel.kind === "dm" ? activeChannel.name : `#${activeChannel.name}`} (type / for commands, paste/drop files)`
+                  ? `Message ${activeChannel.kind === "dm" ? activeChannel.name : `#${activeChannel.name}`} (/ commands, @ mention, # channel)`
                   : "Select a channel"
               }
               value={draft}
               onChange={(e) => {
                 setDraft(e.target.value);
+                setComposerCaret(e.target.selectionStart ?? e.target.value.length);
                 setSlashDismissed(false);
+                setTokenDismissed(false);
               }}
+              onClick={(e) => setComposerCaret(e.currentTarget.selectionStart ?? draft.length)}
+              onKeyUp={(e) => setComposerCaret(e.currentTarget.selectionStart ?? draft.length)}
               onKeyDown={onComposerKeyDown}
               onPaste={handlePaste}
               disabled={!activeChannel}

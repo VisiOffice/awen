@@ -306,6 +306,17 @@ test_end_to_end_http_ws_agent_and_livekit_jam :: proc(t: ^testing.T) {
 	testing.expect(t, topic_ok)
 	testing.expect(t, strings.contains(string(topic_evt.payload), `"type":"channel.updated"`))
 
+	// Refuses archiving #general
+	st, _, ok = test_http_call(
+		port,
+		"PATCH",
+		fmt.tprintf("/v1/channels/%s", boot.channel.id),
+		boot.token,
+		`{"archived":true}`,
+	)
+	testing.expect(t, ok)
+	testing.expect_value(t, st, 400)
+
 	// 8. Cascading revocation: revoking human owner immediately invalidates owned agent token!
 	st, _, ok = test_http_call(
 		port,

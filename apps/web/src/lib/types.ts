@@ -47,6 +47,7 @@ export interface Channel {
   unread_count?: number;
   last_message_seq?: number;
   created_by: string;
+  archived_at?: number;
   created_at: number;
 }
 
