@@ -998,3 +998,47 @@ report_visioffice_org_storage :: proc(srv: ^Server, external_org_id: string, use
 	)
 	return resp.err == "" && resp.status == 200
 }
+
+DEFAULT_STORAGE_REPORT_SECS :: 3600
+
+// Reports attachment storage usage for every (organisation, person) pair to accounts.visioffice.app.
+report_all_visioffice_org_storage :: proc(srv: ^Server) -> (sent: int, succeeded: int) {
+	if !srv.cfg.visioffice_orgs || !srv.oidc.enabled {
+		return 0, 0
+	}
+	entries := store_compute_org_storage_usage(&srv.store, context.temp_allocator)
+	for entry in entries {
+		sent += 1
+		if report_visioffice_org_storage(srv, entry.external_org_id, entry.user_subject, entry.used_bytes) {
+			succeeded += 1
+		}
+	}
+	return sent, succeeded
+}
+
+@(private)
+storage_report_loop :: proc(srv: ^Server) {
+	interval := srv.cfg.storage_report_secs
+	if interval <= 0 {
+		interval = DEFAULT_STORAGE_REPORT_SECS
+	}
+	// Initial delay of 30s after boot, then every `interval` seconds (interruptible every 1s).
+	wait_secs: i64 = 30
+	if interval < wait_secs {
+		wait_secs = interval
+	}
+	for sync.atomic_load(&srv.running) {
+		for waited: i64 = 0; waited < wait_secs && sync.atomic_load(&srv.running); waited += 1 {
+			time.sleep(1 * time.Second)
+		}
+		if !sync.atomic_load(&srv.running) {
+			break
+		}
+		sent, ok_count := report_all_visioffice_org_storage(srv)
+		if sent > 0 {
+			fmt.printf("visioffice storage report: %d/%d org-user reports accepted\n", ok_count, sent)
+		}
+		free_all(context.temp_allocator)
+		wait_secs = interval
+	}
+}

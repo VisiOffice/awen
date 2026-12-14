@@ -41,16 +41,24 @@ main :: proc() {
 		}
 	}
 
+	storage_report_secs: i64 = DEFAULT_STORAGE_REPORT_SECS
+	if s_str := env_or("AWEN_STORAGE_REPORT_SECS", ""); s_str != "" {
+		if parsed, ok := strconv.parse_i64(s_str); ok && parsed >= 0 {
+			storage_report_secs = parsed
+		}
+	}
+
 	cfg := Config{
-		host               = env_or("AWEN_HOST", "127.0.0.1"),
-		port               = port,
-		public_url         = env_or("AWEN_PUBLIC_URL", ""),
-		auth_mode          = env_or("AWEN_AUTH_MODE", "local"),
-		oidc_issuer        = env_or("AWEN_OIDC_ISSUER", ""),
-		oidc_client_id     = env_or("AWEN_OIDC_CLIENT_ID", ""),
-		oidc_client_secret = env_or("AWEN_OIDC_CLIENT_SECRET", ""),
-		visioffice_orgs    = env_bool("AWEN_VISIOFFICE_ORGS", false),
-		org_recheck_secs   = recheck_secs,
+		host                = env_or("AWEN_HOST", "127.0.0.1"),
+		port                = port,
+		public_url          = env_or("AWEN_PUBLIC_URL", ""),
+		auth_mode           = env_or("AWEN_AUTH_MODE", "local"),
+		oidc_issuer         = env_or("AWEN_OIDC_ISSUER", ""),
+		oidc_client_id      = env_or("AWEN_OIDC_CLIENT_ID", ""),
+		oidc_client_secret  = env_or("AWEN_OIDC_CLIENT_SECRET", ""),
+		visioffice_orgs     = env_bool("AWEN_VISIOFFICE_ORGS", false),
+		org_recheck_secs    = recheck_secs,
+		storage_report_secs = storage_report_secs,
 		cookie_prefix      = env_or("AWEN_COOKIE_PREFIX", "awen"),
 		static_dir         = env_or("AWEN_STATIC_DIR", ""),
 		database_url       = env_or("AWEN_DATABASE_URL", ""),

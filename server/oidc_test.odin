@@ -28,9 +28,13 @@ Mock_Issuer :: struct {
 	sid:             string,
 	email:           string,
 	name:            string,
-	org_id:          string,
-	org_member_ok:   bool,
-	listen_sock:     net.TCP_Socket,
+	org_id:               string,
+	org_member_ok:        bool,
+	storage_reports:      int,
+	last_storage_org_id:  string,
+	last_storage_user_id: string,
+	last_storage_bytes:   i64,
+	listen_sock:          net.TCP_Socket,
 	bound_port:      int,
 	running:         bool,
 	thr:             ^thread.Thread,
@@ -162,6 +166,30 @@ mock_issuer_handle :: proc(mi: ^Mock_Issuer, sock: net.TCP_Socket) {
 			allocator = context.temp_allocator,
 		)
 		write_http_response(sock, Http_Response{status = 200, body = string(rbytes)})
+
+	case "/api/apps/organisation-storage":
+		if _, has := req.headers["authorization"]; !has {
+			write_http_response(sock, Http_Response{status = 401, body = `{"error":"unauthorized"}`})
+			return
+		}
+		Storage_Req :: struct {
+			organisation_id: string `json:"organisation_id"`,
+			user_id:         string `json:"user_id"`,
+			used_bytes:      i64    `json:"used_bytes"`,
+			reported_at:     string `json:"reported_at"`,
+		}
+		sr: Storage_Req
+		if err := json.unmarshal(transmute([]byte)req.body, &sr, allocator = context.temp_allocator); err != nil {
+			write_http_response(sock, Http_Response{status = 422, body = `{"error":"invalid_payload"}`})
+			return
+		}
+		sync.mutex_lock(&mi.mu)
+		mi.storage_reports += 1
+		mi.last_storage_org_id = strings.clone(sr.organisation_id)
+		mi.last_storage_user_id = strings.clone(sr.user_id)
+		mi.last_storage_bytes = sr.used_bytes
+		sync.mutex_unlock(&mi.mu)
+		write_http_response(sock, Http_Response{status = 200, body = `{"applied":true}`})
 
 	case:
 		write_http_response(sock, Http_Response{status = 404, body = `{"error":"not_found"}`})
@@ -464,6 +492,37 @@ test_oidc_visioffice_orgs_dms_reactions_unreads_and_backchannel_logout :: proc(t
 	testing.expect(t, ok)
 	testing.expect_value(t, st, 201)
 	testing.expect(t, strings.contains(body, `"blind_wake":true`))
+
+	// 7b. Upload attachments (human + owned AI agent) and verify VisiOffice organisation-storage reporting to Grid!
+	st, _, _, _, ok = raw_http_call(
+		port,
+		"POST",
+		fmt.tprintf("/v1/channels/%s/uploads", dm1.id),
+		{cookie_hdr, fmt.tprintf("Origin: http://127.0.0.1:%d", port)},
+		`{"filename":"report.pdf","mime_type":"application/pdf","byte_size":4096}`,
+	)
+	testing.expect(t, ok)
+	testing.expect_value(t, st, 201)
+
+	st, _, _, _, ok = raw_http_call(
+		port,
+		"POST",
+		fmt.tprintf("/v1/channels/%s/uploads", dm1.id),
+		{fmt.tprintf("Authorization: Bearer %s", agt.token)},
+		`{"filename":"agent-chart.png","mime_type":"image/png","byte_size":1024}`,
+	)
+	testing.expect(t, ok)
+	testing.expect_value(t, st, 201)
+
+	rep_sent, rep_ok := report_all_visioffice_org_storage(srv)
+	testing.expect_value(t, rep_sent, 1)
+	testing.expect_value(t, rep_ok, 1)
+	sync.mutex_lock(&mi.mu)
+	testing.expect_value(t, mi.storage_reports, 1)
+	testing.expect_value(t, mi.last_storage_org_id, mi.org_id)
+	testing.expect_value(t, mi.last_storage_user_id, mi.sub)
+	testing.expect_value(t, mi.last_storage_bytes, i64(5120))
+	sync.mutex_unlock(&mi.mu)
 
 	// 8. Cookie-authenticated WebSocket + Back-Channel Logout (RS256 logout+jwt + jti replay guard + WS close)!
 	ws_sock, wserr := net.dial_tcp(net.Endpoint{address = net.IP4_Loopback, port = port})

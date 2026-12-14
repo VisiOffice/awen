@@ -1,6 +1,7 @@
 package server
 
 import "core:fmt"
+import "core:mem"
 import "core:slice"
 import "core:strings"
 import "core:sync"
@@ -995,4 +996,97 @@ store_sum_user_workspace_storage :: proc(s: ^Store, workspace_id, actor_id: stri
 		}
 	}
 	return total
+}
+
+Org_Storage_Entry :: struct {
+	external_org_id: string,
+	user_subject:    string,
+	used_bytes:      i64,
+}
+
+// Aggregates total attachment byte_size per (organisation_id, user_subject) across
+// all VisiOffice-backed workspaces. Uploads made by AI agents are attributed to
+// their owning human actor's user subject.
+store_compute_org_storage_usage :: proc(s: ^Store, allocator := context.temp_allocator) -> []Org_Storage_Entry {
+	sync.mutex_lock(&s.mu)
+	defer sync.mutex_unlock(&s.mu)
+
+	totals := make(map[string]i64, 32, context.temp_allocator)
+	keys := make([dynamic]Org_Storage_Entry, 0, 32, allocator)
+	index_by_key := make(map[string]int, 32, context.temp_allocator)
+
+	add_or_get :: proc(
+		keys: ^[dynamic]Org_Storage_Entry,
+		index_by_key: ^map[string]int,
+		totals: ^map[string]i64,
+		org_id: string,
+		subject: string,
+		delta: i64,
+		allocator: mem.Allocator,
+	) {
+		if org_id == "" || subject == "" {
+			return
+		}
+		k := fmt.tprintf("%s|%s", org_id, subject)
+		if idx, exists := index_by_key[k]; exists {
+			totals[k] += delta
+			keys[idx].used_bytes = totals[k]
+		} else {
+			index_by_key[k] = len(keys)
+			totals[k] = delta
+			append(
+				keys,
+				Org_Storage_Entry{
+					external_org_id = strings.clone(org_id, allocator),
+					user_subject    = strings.clone(subject, allocator),
+					used_bytes      = delta,
+				},
+			)
+		}
+	}
+
+	// Seed active workspace members at 0 bytes so cleared/empty usage is also reported accurately.
+	for _, wm in s.workspace_members {
+		if wm.revoked_at != 0 {
+			continue
+		}
+		ws, ws_ok := s.workspaces[wm.workspace_id]
+		if !ws_ok || ws.external_org_id == "" {
+			continue
+		}
+		u, u_ok := s.users[wm.user_id]
+		if !u_ok || u.subject == "" {
+			continue
+		}
+		add_or_get(&keys, &index_by_key, &totals, ws.external_org_id, u.subject, 0, allocator)
+	}
+
+	// Sum attachment byte sizes per (external_org_id, user_subject).
+	for _, att in s.attachments {
+		ws, ws_ok := s.workspaces[att.workspace_id]
+		if !ws_ok || ws.external_org_id == "" {
+			continue
+		}
+		actor, a_ok := s.actors[att.uploader_id]
+		if !a_ok {
+			continue
+		}
+		uid := actor.user_id
+		if uid == "" && actor.owner_actor_id != "" {
+			if owner, o_ok := s.actors[actor.owner_actor_id]; o_ok {
+				uid = owner.user_id
+			}
+		}
+		if uid == "" {
+			continue
+		}
+		u, u_ok := s.users[uid]
+		if !u_ok || u.subject == "" {
+			continue
+		}
+		size := att.byte_size if att.byte_size > 0 else 0
+		add_or_get(&keys, &index_by_key, &totals, ws.external_org_id, u.subject, size, allocator)
+	}
+
+	return keys[:]
 }

@@ -22,9 +22,10 @@ Config :: struct {
 	oidc_issuer:        string,
 	oidc_client_id:     string,
 	oidc_client_secret: string,
-	visioffice_orgs:    bool,
-	org_recheck_secs:   i64,
-	cookie_prefix:      string,
+	visioffice_orgs:     bool,
+	org_recheck_secs:    i64,
+	storage_report_secs: i64,
+	cookie_prefix:       string,
 	static_dir:         string,
 	database_url:       string,
 	livekit_url:        string,
@@ -42,6 +43,7 @@ Server :: struct {
 	bound_port:  int,
 	running:     bool,
 	accept_thr:  ^thread.Thread,
+	storage_thr: ^thread.Thread,
 }
 
 Http_Request :: struct {
@@ -136,6 +138,9 @@ server_start_async :: proc(srv: ^Server) {
 }
 
 server_run_blocking :: proc(srv: ^Server) {
+	if srv.cfg.visioffice_orgs && srv.oidc.enabled && srv.cfg.storage_report_secs > 0 {
+		srv.storage_thr = thread.create_and_start_with_poly_data(srv, storage_report_loop)
+	}
 	accept_loop(srv)
 }
 
@@ -147,6 +152,11 @@ server_stop :: proc(srv: ^Server) {
 		thread.join(srv.accept_thr)
 		thread.destroy(srv.accept_thr)
 		srv.accept_thr = nil
+	}
+	if srv.storage_thr != nil {
+		thread.join(srv.storage_thr)
+		thread.destroy(srv.storage_thr)
+		srv.storage_thr = nil
 	}
 	oidc_destroy(&srv.oidc)
 	hub_destroy(&srv.hub)

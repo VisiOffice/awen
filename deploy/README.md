@@ -93,3 +93,15 @@ docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env.prod --p
 2. `curl -fsS https://chat.visioffice.app/api/auth/session` → `{"authenticated":false,"auth_mode":"oidc",...}`.
 3. Open `https://chat.visioffice.app` in a browser → click Sign in → verify redirect through `accounts.visioffice.app`, callback to `/auth/callback`, organisation sync via `GET /api/apps/organisations`, WebSocket connection, file upload to R2, and a LiveKit Jam.
 4. Sign out from `accounts.visioffice.app` (or another suite app) → verify `POST /auth/backchannel-logout` revokes the Awen session and closes the WebSocket.
+
+## 6. Automated Backups & Restore
+
+The `backup` sidecar (`deploy/backup/`) runs a compressed `pg_dump` every 24h (`AWEN_BACKUP_INTERVAL_SECS`), uploads `backups/postgres/awen-YYYYMMDD-HHMMSSZ.sql.gz` to R2 (`awen-media`), and prunes backups older than `AWEN_BACKUP_KEEP_DAYS` (default 30, always keeping at least 3).
+
+```bash
+# Trigger an immediate one-shot backup:
+docker compose -f deploy/docker-compose.prod.yml -f deploy/docker-compose.kamal.yml --env-file deploy/.env.prod run --rm backup --once
+
+# Restore a downloaded dump into the Postgres container:
+gunzip -c awen-20261214-230000Z.sql.gz | docker compose -f deploy/docker-compose.prod.yml exec -T postgres psql -U awen -d awen
+```
