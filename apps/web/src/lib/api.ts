@@ -114,6 +114,10 @@ export class AwenApi {
     });
   }
 
+  updateChannelTopic(channelId: string, topic: string) {
+    return this.request<Channel>("PATCH", `/v1/channels/${channelId}`, { topic });
+  }
+
   createOrGetDm(workspaceId: string, participant_actor_ids: string[]) {
     return this.request<Channel>("POST", `/v1/workspaces/${workspaceId}/dms`, {
       participant_actor_ids,

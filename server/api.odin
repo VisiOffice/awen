@@ -471,10 +471,28 @@ handle_workspaces_route :: proc(srv: ^Server, req: Http_Request, actor: protocol
 
 @(private)
 handle_channels_route :: proc(srv: ^Server, req: Http_Request, actor: protocol.Actor, segs: []string) -> Http_Response {
-	if len(segs) < 4 {
+	if len(segs) < 3 {
 		return json_error(404, "not found")
 	}
 	ch_id := segs[2]
+	if len(segs) == 3 && req.method == "PATCH" {
+		Body :: struct {
+			topic: string `json:"topic"`,
+		}
+		b: Body
+		if err := json.unmarshal(transmute([]byte)req.body, &b, allocator = context.temp_allocator); err != nil {
+			return json_error(400, "invalid JSON body")
+		}
+		ch, evt, serr := store_update_channel_topic(&srv.store, actor, ch_id, b.topic)
+		if serr != "" {
+			return json_error(404, serr)
+		}
+		hub_broadcast_event(&srv.hub, evt)
+		return json_response(200, ch)
+	}
+	if len(segs) < 4 {
+		return json_error(404, "not found")
+	}
 	sub := segs[3]
 
 	switch sub {

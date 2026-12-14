@@ -593,6 +593,40 @@ store_create_channel :: proc(
 	return ch, evt, ""
 }
 
+store_update_channel_topic :: proc(
+	s: ^Store,
+	actor: protocol.Actor,
+	channel_id: string,
+	topic: string,
+) -> (
+	ch: protocol.Channel,
+	evt: protocol.Event,
+	err_msg: string,
+) {
+	sync.mutex_lock(&s.mu)
+	defer sync.mutex_unlock(&s.mu)
+
+	existing, ok := s.channels[channel_id]
+	if !ok || !can_access_channel_locked(s, actor, existing) {
+		return {}, {}, "channel not found"
+	}
+	existing.topic = strings.clone(strings.trim_space(topic))
+	s.channels[channel_id] = existing
+
+	if s.pg != nil {
+		if r, _ := pq.exec_params(
+			s.pg,
+			"UPDATE channels SET topic = $1 WHERE id = $2",
+			{existing.topic, existing.id},
+		); r != nil {
+			pq.PQclear(r)
+		}
+	}
+
+	evt = append_event_locked(s, existing.workspace_id, existing.id, actor.id, "channel.updated", existing)
+	return existing, evt, ""
+}
+
 store_add_member :: proc(
 	s: ^Store,
 	requester: protocol.Actor,

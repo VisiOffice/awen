@@ -293,16 +293,18 @@ export function SearchModal({
   api,
   workspaceId,
   channelsById,
+  initialQuery = "",
   onSelectChannel,
   onClose,
 }: {
   api: AwenApi;
   workspaceId: string;
   channelsById: Record<string, Channel>;
+  initialQuery?: string;
   onSelectChannel: (channelId: string) => void;
   onClose: () => void;
 }) {
-  const [query, setQuery] = useState("");
+  const [query, setQuery] = useState(initialQuery);
   const [hits, setHits] = useState<SearchHit[]>([]);
   const [loading, setLoading] = useState(false);
 

@@ -10,6 +10,8 @@ import {
 } from "react";
 import {
   Bot,
+  Check,
+  ChevronDown,
   ExternalLink,
   FileText,
   Hash,
@@ -49,6 +51,7 @@ import type {
   WsServerFrame,
 } from "./lib/types";
 import { AwenSocket, type WsStatus } from "./lib/ws";
+import { SLASH_COMMANDS, matchSlashAutocomplete, parseSlashCommand, type SlashCommandDef } from "./lib/slash";
 
 const SESSION_KEY = "awen_web_session_v1";
 const QUICK_REACTIONS = ["👍", "🚀", "🔥", "👀", "✅"];
@@ -122,6 +125,13 @@ export function App() {
   const [showSpawnAgent, setShowSpawnAgent] = useState(false);
   const [showAddMember, setShowAddMember] = useState(false);
   const [showSearch, setShowSearch] = useState(false);
+  const [searchInitialQuery, setSearchInitialQuery] = useState("");
+  const [showWsMenu, setShowWsMenu] = useState(false);
+  const wsMenuRef = useRef<HTMLDivElement | null>(null);
+  const composerInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const [slashIndex, setSlashIndex] = useState(0);
+  const [slashDismissed, setSlashDismissed] = useState(false);
+  const [slashNotice, setSlashNotice] = useState<{ kind: "info" | "error" | "help"; text: string } | null>(null);
   const [bootError, setBootError] = useState("");
 
   const socketRef = useRef<AwenSocket | null>(null);
@@ -441,6 +451,12 @@ export function App() {
           break;
         }
 
+        case "channel.updated": {
+          const ch = payload as Channel;
+          setChannels((prev) => prev.map((c) => (c.id === ch.id ? { ...c, name: ch.name, topic: ch.topic } : c)));
+          break;
+        }
+
         case "message.created": {
           const msg = payload as Message;
           if (msg.thread_root_id) {
@@ -577,6 +593,25 @@ export function App() {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [activeMessages.length, activeChannelId]);
 
+  // Close workspace switcher popover on outside click or Escape
+  useEffect(() => {
+    if (!showWsMenu) return;
+    function onPointerDown(e: MouseEvent) {
+      if (wsMenuRef.current && !wsMenuRef.current.contains(e.target as Node)) {
+        setShowWsMenu(false);
+      }
+    }
+    function onKeyDown(e: globalThis.KeyboardEvent) {
+      if (e.key === "Escape") setShowWsMenu(false);
+    }
+    window.addEventListener("mousedown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("mousedown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [showWsMenu]);
+
   async function handleFilesSelected(files: FileList | File[]) {
     if (!api || !activeChannelId) return;
     const arr = Array.from(files);
@@ -610,9 +645,243 @@ export function App() {
     }
   }
 
+  const slashSuggestions = useMemo(
+    () => (slashDismissed ? [] : matchSlashAutocomplete(draft)),
+    [draft, slashDismissed],
+  );
+
+  useEffect(() => {
+    setSlashIndex(0);
+  }, [draft]);
+
+  async function executeSlashCommand(rawInput: string): Promise<boolean> {
+    const parsed = parseSlashCommand(rawInput);
+    if (!parsed || !api || !workspace || !activeChannel) return false;
+    const { command, args } = parsed;
+
+    switch (command) {
+      case "help": {
+        setSlashNotice({ kind: "help", text: "Slash commands" });
+        setDraft("");
+        return true;
+      }
+
+      case "agent": {
+        setDraft("");
+        setSlashNotice(null);
+        if (me?.kind !== "human") {
+          setSlashNotice({ kind: "error", text: "Only human workspace members can spawn AI agents." });
+          return true;
+        }
+        setShowSpawnAgent(true);
+        return true;
+      }
+
+      case "search": {
+        setDraft("");
+        setSlashNotice(null);
+        setSearchInitialQuery(args);
+        setShowSearch(true);
+        return true;
+      }
+
+      case "jam": {
+        setDraft("");
+        setSlashNotice(null);
+        const title = args || `${activeChannel.name} Jam`;
+        const res = await api.startOrJoinJam(activeChannel.id, title);
+        setOpenThreadId(null);
+        setJoinedJam(res);
+        setActiveJamByChannel((prev) => ({ ...prev, [activeChannel.id]: res.jam }));
+        return true;
+      }
+
+      case "leave": {
+        setDraft("");
+        if (!joinedJam) {
+          setSlashNotice({ kind: "info", text: "You are not currently in a Jam." });
+          return true;
+        }
+        setJoinedJam(null);
+        setSlashNotice({ kind: "info", text: "Left the active Jam." });
+        return true;
+      }
+
+      case "topic": {
+        if (!args) {
+          setSlashNotice({ kind: "error", text: "Usage: /topic <new topic> (or /topic clear)" });
+          return true;
+        }
+        const nextTopic = args.toLowerCase() === "clear" ? "" : args;
+        const updated = await api.updateChannelTopic(activeChannel.id, nextTopic);
+        setChannels((prev) => prev.map((c) => (c.id === updated.id ? { ...c, topic: updated.topic } : c)));
+        setDraft("");
+        setSlashNotice({
+          kind: "info",
+          text: updated.topic ? `Updated topic for #${updated.name}.` : `Cleared topic for #${updated.name}.`,
+        });
+        return true;
+      }
+
+      case "open":
+      case "join": {
+        const target = args.replace(/^#/, "").trim().toLowerCase();
+        if (!target) {
+          setSlashNotice({ kind: "error", text: "Usage: /open #channel" });
+          return true;
+        }
+        const match =
+          channels.find((c) => c.name.toLowerCase() === target) ??
+          channels.find((c) => c.name.toLowerCase().startsWith(target));
+        if (!match) {
+          setSlashNotice({ kind: "error", text: `No channel matching #${target}. Use /channel ${target} to create it.` });
+          return true;
+        }
+        setActiveChannelId(match.id);
+        setOpenThreadId(null);
+        setDraft("");
+        setSlashNotice(null);
+        return true;
+      }
+
+      case "channel": {
+        if (!args) {
+          setDraft("");
+          setShowNewChannel(true);
+          return true;
+        }
+        const tokens = args.split(/\s+/);
+        let kind: Channel["kind"] = "public";
+        if (tokens.length > 1 && (tokens[tokens.length - 1] === "private" || tokens[tokens.length - 1] === "--private")) {
+          kind = "private";
+          tokens.pop();
+        }
+        const name = tokens.join("-").replace(/^#/, "").toLowerCase().replace(/[^a-z0-9-_]/g, "-");
+        if (!name) {
+          setSlashNotice({ kind: "error", text: "Usage: /channel <name> [private]" });
+          return true;
+        }
+        const existing = channels.find((c) => c.name.toLowerCase() === name && (c.kind === "public" || c.kind === "private"));
+        if (existing) {
+          setActiveChannelId(existing.id);
+          setOpenThreadId(null);
+          setDraft("");
+          setSlashNotice({ kind: "info", text: `Switched to existing channel #${existing.name}.` });
+          return true;
+        }
+        const created = await api.createChannel(workspace.id, name, kind, "");
+        setChannels((prev) => (prev.some((c) => c.id === created.id) ? prev : [...prev, created]));
+        setActiveChannelId(created.id);
+        setOpenThreadId(null);
+        setDraft("");
+        setSlashNotice({ kind: "info", text: `Created ${kind} channel #${created.name}.` });
+        return true;
+      }
+
+      case "dm":
+      case "msg": {
+        const dmMatch = /^@?(\S+)(?:\s+([\s\S]*))?$/.exec(args);
+        if (!dmMatch) {
+          setSlashNotice({ kind: "error", text: "Usage: /dm @handle [message]" });
+          return true;
+        }
+        const targetHandle = dmMatch[1].toLowerCase();
+        const dmBody = (dmMatch[2] ?? "").trim();
+        const targetActor =
+          actors.find((a) => a.handle.toLowerCase() === targetHandle) ??
+          actors.find((a) => a.display_name.toLowerCase() === targetHandle) ??
+          actors.find((a) => a.handle.toLowerCase().startsWith(targetHandle));
+        if (!targetActor) {
+          setSlashNotice({ kind: "error", text: `No user or agent found matching @${targetHandle}.` });
+          return true;
+        }
+        if (targetActor.id === me?.id) {
+          setSlashNotice({ kind: "error", text: "Pick another workspace member or AI agent to DM." });
+          return true;
+        }
+        const dm = await api.createOrGetDm(workspace.id, [targetActor.id]);
+        setChannels((prev) => (prev.some((c) => c.id === dm.id) ? prev : [...prev, dm]));
+        setActiveChannelId(dm.id);
+        setOpenThreadId(null);
+        setDraft("");
+        setSlashNotice(null);
+        if (dmBody) {
+          const sent = await api.postMessage(dm.id, dmBody);
+          setMessagesByChannel((prev) => {
+            const list = prev[dm.id] ?? [];
+            if (list.some((m) => m.id === sent.id)) return prev;
+            return { ...prev, [dm.id]: [...list, sent] };
+          });
+        }
+        return true;
+      }
+
+      case "shrug": {
+        const shrugText = args ? `${args} ¯\\_(ツ)_/¯` : "¯\\_(ツ)_/¯";
+        const created = await api.postMessage(activeChannel.id, shrugText);
+        setMessagesByChannel((prev) => {
+          const list = prev[activeChannel.id] ?? [];
+          if (list.some((m) => m.id === created.id)) return prev;
+          return { ...prev, [activeChannel.id]: [...list, created] };
+        });
+        setDraft("");
+        setSlashNotice(null);
+        return true;
+      }
+
+      case "me": {
+        if (!args) {
+          setSlashNotice({ kind: "error", text: "Usage: /me <action>" });
+          return true;
+        }
+        const created = await api.postMessage(activeChannel.id, `*${args}*`);
+        setMessagesByChannel((prev) => {
+          const list = prev[activeChannel.id] ?? [];
+          if (list.some((m) => m.id === created.id)) return prev;
+          return { ...prev, [activeChannel.id]: [...list, created] };
+        });
+        setDraft("");
+        setSlashNotice(null);
+        return true;
+      }
+
+      default: {
+        setSlashNotice({
+          kind: "error",
+          text: `Unknown command /${command}. Type /help to see available commands.`,
+        });
+        return true;
+      }
+    }
+  }
+
+  function applySlashSelection(cmd: SlashCommandDef, executeIfNoArgs: boolean) {
+    if (executeIfNoArgs && !cmd.requiresArgs) {
+      setSending(true);
+      void executeSlashCommand(`/${cmd.name}`)
+        .catch((err) => setSlashNotice({ kind: "error", text: err instanceof Error ? err.message : "Command failed" }))
+        .finally(() => setSending(false));
+      return;
+    }
+    setDraft(`/${cmd.name} `);
+    setSlashDismissed(false);
+    composerInputRef.current?.focus();
+  }
+
   async function sendMessage() {
     if (!api || !activeChannelId || (!draft.trim() && pendingAttachments.length === 0) || sending) return;
     const body = draft.trim();
+    if (body.startsWith("/") && pendingAttachments.length === 0) {
+      setSending(true);
+      try {
+        await executeSlashCommand(body);
+      } catch (err) {
+        setSlashNotice({ kind: "error", text: err instanceof Error ? err.message : "Command failed" });
+      } finally {
+        setSending(false);
+      }
+      return;
+    }
     const attIds = pendingAttachments.map((a) => a.id);
     setSending(true);
     try {
@@ -625,6 +894,7 @@ export function App() {
       setDraft("");
       setPendingAttachments([]);
       setUploadError("");
+      setSlashNotice(null);
     } finally {
       setSending(false);
     }
@@ -660,6 +930,42 @@ export function App() {
   }
 
   function onComposerKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
+    if (slashSuggestions.length > 0) {
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        setSlashIndex((i) => (i + 1) % slashSuggestions.length);
+        return;
+      }
+      if (e.key === "ArrowUp") {
+        e.preventDefault();
+        setSlashIndex((i) => (i - 1 + slashSuggestions.length) % slashSuggestions.length);
+        return;
+      }
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setSlashDismissed(true);
+        return;
+      }
+      if (e.key === "Tab") {
+        e.preventDefault();
+        const selected = slashSuggestions[slashIndex] ?? slashSuggestions[0];
+        if (selected) applySlashSelection(selected, false);
+        return;
+      }
+      if (e.key === "Enter" && !e.shiftKey) {
+        e.preventDefault();
+        const selected = slashSuggestions[slashIndex] ?? slashSuggestions[0];
+        if (selected) {
+          applySlashSelection(selected, true);
+          return;
+        }
+      }
+    } else if (e.key === "Escape" && slashNotice) {
+      e.preventDefault();
+      setSlashNotice(null);
+      return;
+    }
+
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
       void sendMessage();
@@ -735,37 +1041,71 @@ export function App() {
     <div className={`app-shell ${hasDrawer ? "with-drawer" : ""}`}>
       {/* Left Sidebar */}
       <aside className="sidebar">
-        <div className="sidebar-header">
-          <div style={{ minWidth: 0, flex: 1 }}>
-            {workspaces.length > 1 ? (
-              <select
-                className="ws-select"
-                value={workspace?.id ?? ""}
-                onChange={(e) => {
-                  setActiveWorkspaceId(e.target.value);
-                  setActiveChannelId("");
-                  setOpenThreadId(null);
-                  setJoinedJam(null);
-                }}
-              >
-                {workspaces.map((w) => (
-                  <option key={w.id} value={w.id}>
-                    {w.name}
-                  </option>
-                ))}
-              </select>
-            ) : (
-              <div className="ws-name">{workspace?.name ?? "Loading..."}</div>
-            )}
-            <div className="ws-status">
-              <span className={`status-dot ${wsStatus}`} />
-              <span>{wsStatus === "connected" ? "Live WS" : wsStatus}</span>
-              {workspace?.role && <span>· {workspace.role}</span>}
+        <div className="sidebar-header" ref={wsMenuRef}>
+          <button
+            type="button"
+            className={`ws-trigger ${showWsMenu ? "open" : ""}`}
+            onClick={() => setShowWsMenu((v) => !v)}
+            title={wsStatus === "connected" ? `${workspace?.name ?? "Workspace"} (Connected)` : `${workspace?.name ?? "Workspace"} (${wsStatus})`}
+          >
+            <span className="ws-monogram">
+              {(workspace?.name ?? "A").trim().slice(0, 1).toUpperCase()}
+              <span className={`ws-monogram-dot ${wsStatus}`} />
+            </span>
+            <span className="ws-trigger-name">{workspace?.name ?? "Loading..."}</span>
+            <ChevronDown size={15} className={`ws-trigger-caret ${showWsMenu ? "open" : ""}`} />
+          </button>
+
+          {showWsMenu && (
+            <div className="ws-menu" role="menu">
+              <div className="ws-menu-label">Workspaces</div>
+              {workspaces.map((w) => {
+                const active = w.id === workspace?.id;
+                return (
+                  <button
+                    key={w.id}
+                    type="button"
+                    role="menuitem"
+                    className={`ws-menu-item ${active ? "active" : ""}`}
+                    onClick={() => {
+                      setShowWsMenu(false);
+                      if (w.id !== workspace?.id) {
+                        setActiveWorkspaceId(w.id);
+                        setActiveChannelId("");
+                        setOpenThreadId(null);
+                        setJoinedJam(null);
+                      }
+                    }}
+                  >
+                    <span className="ws-monogram sm">{w.name.trim().slice(0, 1).toUpperCase()}</span>
+                    <span className="ws-menu-item-text">
+                      <span className="ws-menu-item-name">{w.name}</span>
+                      {w.role && <span className="ws-menu-item-role">{w.role}</span>}
+                    </span>
+                    {active && <Check size={14} className="ws-menu-check" />}
+                  </button>
+                );
+              })}
+
+              <div className="ws-menu-divider" />
+              <div className="ws-menu-status">
+                <span className={`status-dot ${wsStatus}`} />
+                <span>{wsStatus === "connected" ? "Connected · Live" : `Realtime: ${wsStatus}`}</span>
+              </div>
+              {authProbe?.visiofficeOrgs && authProbe.accountsConsoleUrl && (
+                <a
+                  href={authProbe.accountsConsoleUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="ws-menu-link"
+                  onClick={() => setShowWsMenu(false)}
+                >
+                  <span>Manage organisations</span>
+                  <ExternalLink size={12} />
+                </a>
+              )}
             </div>
-          </div>
-          <div className="brand-mark" style={{ width: 28, height: 28, fontSize: 13 }}>
-            A
-          </div>
+          )}
         </div>
 
         <button type="button" className="sidebar-search-btn" onClick={() => setShowSearch(true)}>
@@ -1131,11 +1471,79 @@ export function App() {
         </div>
 
         <div className="composer-wrap">
+          {slashNotice && (
+            <div className={`slash-notice ${slashNotice.kind}`}>
+              <div className="slash-notice-head">
+                <span>
+                  {slashNotice.kind === "help"
+                    ? "Slash commands"
+                    : slashNotice.kind === "error"
+                      ? "Command error"
+                      : "Awen"}
+                </span>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  style={{ width: 20, height: 20 }}
+                  onClick={() => setSlashNotice(null)}
+                >
+                  <X size={12} />
+                </button>
+              </div>
+              {slashNotice.kind === "help" ? (
+                <div className="slash-help-grid">
+                  {SLASH_COMMANDS.map((cmd) => (
+                    <button
+                      key={cmd.name}
+                      type="button"
+                      className="slash-help-row"
+                      onClick={() => {
+                        setSlashNotice(null);
+                        applySlashSelection(cmd, false);
+                      }}
+                    >
+                      <code className="slash-usage">{cmd.usage}</code>
+                      <span className="slash-desc">{cmd.description}</span>
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <div className="slash-notice-body">{slashNotice.text}</div>
+              )}
+            </div>
+          )}
+
+          {slashSuggestions.length > 0 && (
+            <div className="slash-popover" role="listbox" aria-label="Slash commands">
+              <div className="slash-popover-head">
+                <span>Slash commands</span>
+                <span className="slash-popover-hint">↑↓ navigate · Tab complete · Enter run</span>
+              </div>
+              {slashSuggestions.map((cmd, idx) => (
+                <button
+                  key={cmd.name}
+                  type="button"
+                  role="option"
+                  aria-selected={idx === slashIndex}
+                  className={`slash-item ${idx === slashIndex ? "active" : ""}`}
+                  onMouseEnter={() => setSlashIndex(idx)}
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    applySlashSelection(cmd, true);
+                  }}
+                >
+                  <code className="slash-usage">{cmd.usage}</code>
+                  <span className="slash-desc">{cmd.description}</span>
+                </button>
+              ))}
+            </div>
+          )}
+
           <div className="typing-bar">
             {uploadError ? (
               <span style={{ color: "#fca5a5" }}>{uploadError}</span>
             ) : uploading ? (
-              <span>Uploading to S3/MinIO...</span>
+              <span>Uploading file...</span>
             ) : typingNames.length > 0 ? (
               `${typingNames.join(", ")} is typing...`
             ) : (
@@ -1181,15 +1589,19 @@ export function App() {
               <Paperclip size={15} />
             </button>
             <textarea
+              ref={composerInputRef}
               className="composer-input"
               rows={1}
               placeholder={
                 activeChannel
-                  ? `Message ${activeChannel.kind === "dm" ? activeChannel.name : `#${activeChannel.name}`} (Enter to send, paste/drop files)`
+                  ? `Message ${activeChannel.kind === "dm" ? activeChannel.name : `#${activeChannel.name}`} (type / for commands, paste/drop files)`
                   : "Select a channel"
               }
               value={draft}
-              onChange={(e) => setDraft(e.target.value)}
+              onChange={(e) => {
+                setDraft(e.target.value);
+                setSlashDismissed(false);
+              }}
               onKeyDown={onComposerKeyDown}
               onPaste={handlePaste}
               disabled={!activeChannel}
@@ -1271,11 +1683,15 @@ export function App() {
           api={api}
           workspaceId={workspace.id}
           channelsById={channelsById}
+          initialQuery={searchInitialQuery}
           onSelectChannel={(cid) => {
             setActiveChannelId(cid);
             setOpenThreadId(null);
           }}
-          onClose={() => setShowSearch(false)}
+          onClose={() => {
+            setShowSearch(false);
+            setSearchInitialQuery("");
+          }}
         />
       )}
     </div>

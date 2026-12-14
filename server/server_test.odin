@@ -291,6 +291,21 @@ test_end_to_end_http_ws_agent_and_livekit_jam :: proc(t: ^testing.T) {
 	testing.expect(t, end_ok)
 	testing.expect(t, strings.contains(string(end_evt.payload), `"type":"jam.ended"`))
 
+	// 7c. Update channel topic via PATCH /v1/channels/:id and receive channel.updated WS event
+	st, body, ok = test_http_call(
+		port,
+		"PATCH",
+		fmt.tprintf("/v1/channels/%s", boot.channel.id),
+		boot.token,
+		`{"topic":"Release triage & live Jams"}`,
+	)
+	testing.expect(t, ok)
+	testing.expect_value(t, st, 200)
+	testing.expect(t, strings.contains(body, "Release triage"), "PATCH channel must return updated topic")
+	topic_evt, topic_ok := protocol.read_ws_frame(ws_sock, context.temp_allocator)
+	testing.expect(t, topic_ok)
+	testing.expect(t, strings.contains(string(topic_evt.payload), `"type":"channel.updated"`))
+
 	// 8. Cascading revocation: revoking human owner immediately invalidates owned agent token!
 	st, _, ok = test_http_call(
 		port,
