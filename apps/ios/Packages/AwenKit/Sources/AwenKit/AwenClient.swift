@@ -245,7 +245,7 @@ public final class AwenClient: @unchecked Sendable {
         var putReq = URLRequest(url: putURL)
         putReq.httpMethod = "PUT"
         putReq.setValue(mimeType, forHTTPHeaderField: "Content-Type")
-        let (_, resp) = try await session.upload(for: putReq, from: data)
+        let (_, resp) = try await performUpload(putReq, from: data)
         if let http = resp as? HTTPURLResponse, !(200 ..< 300).contains(http.statusCode) {
             throw AwenAPIError.uploadFailed(status: http.statusCode)
         }
@@ -351,8 +351,38 @@ public final class AwenClient: @unchecked Sendable {
         return req
     }
 
+    private func performData(_ req: URLRequest) async throws -> (Data, URLResponse) {
+        try await withCheckedThrowingContinuation { cont in
+            let task = session.dataTask(with: req) { data, resp, err in
+                if let err {
+                    cont.resume(throwing: err)
+                } else if let resp {
+                    cont.resume(returning: (data ?? Data(), resp))
+                } else {
+                    cont.resume(throwing: AwenAPIError.httpError(status: 0, message: "No HTTP response"))
+                }
+            }
+            task.resume()
+        }
+    }
+
+    private func performUpload(_ req: URLRequest, from bodyData: Data) async throws -> (Data, URLResponse) {
+        try await withCheckedThrowingContinuation { cont in
+            let task = session.uploadTask(with: req, from: bodyData) { data, resp, err in
+                if let err {
+                    cont.resume(throwing: err)
+                } else if let resp {
+                    cont.resume(returning: (data ?? Data(), resp))
+                } else {
+                    cont.resume(throwing: AwenAPIError.httpError(status: 0, message: "No HTTP response"))
+                }
+            }
+            task.resume()
+        }
+    }
+
     private func execute<T: Decodable>(_ req: URLRequest) async throws -> T {
-        let (data, resp) = try await session.data(for: req)
+        let (data, resp) = try await performData(req)
         guard let http = resp as? HTTPURLResponse else {
             throw AwenAPIError.httpError(status: 0, message: "No HTTP response")
         }
