@@ -1,0 +1,16 @@
+# Production LiveKit SFU configuration for rtc.chat.visioffice.app
+# API key + secret are injected at runtime via the LIVEKIT_KEYS environment variable
+# (never put secrets in this file).
+port: 7880
+rtc:
+  tcp_port: 7881
+  port_range_start: 50000
+  port_range_end: 50050
+  use_external_ip: true
+logging:
+  level: info
+webhook:
+  # Must match AWEN_LIVEKIT_API_KEY in the environment.
+  api_key: awen_lk_prod
+  urls:
+    - http://awen:8080/v1/webhooks/livekit

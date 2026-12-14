@@ -1,0 +1,82 @@
+# Deploying Awen (`chat.visioffice.app`)
+
+Production deployment uses `deploy/docker-compose.prod.yml` with:
+- `awen` (Odin server + compiled Vite/React SPA, listening on `127.0.0.1:${AWEN_BIND_PORT:-8080}`)
+- `postgres` (PostgreSQL 17 with embedded migrations applied on startup)
+- `livekit` (LiveKit SFU for Jams, signaling on `127.0.0.1:${AWEN_LIVEKIT_BIND_PORT:-7880}`, WebRTC on TCP `7881` + UDP `50000-50050`)
+- Cloudflare R2 for presigned attachment uploads (`AWEN_S3_REGION=auto`)
+- Optional `caddy` service (`--profile caddy`) for standalone boxes without an existing reverse proxy
+
+## 1. DNS & Firewall
+
+- **`chat.visioffice.app`** → `A` / `AAAA` pointing to the host IP (can be Cloudflare-proxied or DNS-only).
+- **`rtc.chat.visioffice.app`** → `A` / `AAAA` pointing to the host IP with **Cloudflare proxy OFF (DNS-only / grey cloud)** so WebRTC UDP media reaches LiveKit directly.
+- Open firewall inbound rules on the host:
+  - `TCP 80`, `TCP 443` (HTTP/HTTPS + WebSockets)
+  - `TCP 7881` (LiveKit WebRTC-over-TCP fallback)
+  - `UDP 50000-50050` (LiveKit WebRTC media)
+
+## 2. Cloudflare R2 Bucket CORS
+
+Create an R2 bucket (e.g. `awen-media`) and an R2 API token with Object Read & Write on that bucket. Configure the bucket CORS policy so browsers on `chat.visioffice.app` can PUT and GET presigned URLs directly:
+
+```json
+[
+  {
+    "AllowedOrigins": ["https://chat.visioffice.app"],
+    "AllowedMethods": ["GET", "PUT", "HEAD"],
+    "AllowedHeaders": ["*"],
+    "ExposeHeaders": ["ETag"],
+    "MaxAgeSeconds": 3600
+  }
+]
+```
+
+## 3. Host Reverse Proxy (Existing Box)
+
+If the host already runs Caddy on ports 80/443, add these two site blocks (matching `AWEN_BIND_PORT` / `AWEN_LIVEKIT_BIND_PORT`):
+
+```caddyfile
+chat.visioffice.app {
+	encode zstd gzip
+	header {
+		Strict-Transport-Security "max-age=63072000; includeSubDomains; preload"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "no-referrer"
+	}
+	reverse_proxy 127.0.0.1:8080 {
+		flush_interval -1
+	}
+}
+
+rtc.chat.visioffice.app {
+	reverse_proxy 127.0.0.1:7880 {
+		flush_interval -1
+	}
+}
+```
+
+(If you are on a fresh box with no existing proxy, skip this and start Compose with `--profile caddy`.)
+
+## 4. Secrets & Launch
+
+Copy `deploy/.env.prod.example` to `deploy/.env.prod` (`chmod 600 deploy/.env.prod`) and populate secrets from 1Password / VisiPass (`op://Awen/GRID_CLIENT/credential` for `AWEN_OIDC_CLIENT_SECRET`, plus Postgres, LiveKit, and R2 credentials). Or inject `op://` references directly at start time via `op run`:
+
+```bash
+# Shared box (existing host reverse proxy):
+docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env.prod up -d --build
+
+# Or with 1Password secret injection:
+op run --env-file=deploy/.env.prod -- docker compose -f deploy/docker-compose.prod.yml up -d --build
+
+# Standalone box (bundled Caddy):
+docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env.prod --profile caddy up -d --build
+```
+
+## 5. Post-Deploy Verification
+
+1. `curl -fsS https://chat.visioffice.app/v1/health` (and `/up`) → `{"ok":true,"service":"awen",...,"auth_mode":"oidc"}`.
+2. `curl -fsS https://chat.visioffice.app/api/auth/session` → `{"authenticated":false,"auth_mode":"oidc",...}`.
+3. Open `https://chat.visioffice.app` in a browser → click Sign in → verify redirect through `accounts.visioffice.app`, callback to `/auth/callback`, organisation sync via `GET /api/apps/organisations`, WebSocket connection, file upload to R2, and a LiveKit Jam.
+4. Sign out from `accounts.visioffice.app` (or another suite app) → verify `POST /auth/backchannel-logout` revokes the Awen session and closes the WebSocket.

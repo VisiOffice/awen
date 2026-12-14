@@ -178,7 +178,7 @@ dispatch_api :: proc(srv: ^Server, req: Http_Request) -> Http_Response {
 	}
 
 	// --- Public API Routes ---
-	if req.method == "GET" && req.path == "/v1/health" {
+	if req.method == "GET" && (req.path == "/v1/health" || req.path == "/up") {
 		Health :: struct {
 			ok:        bool   `json:"ok"`,
 			service:   string `json:"service"`,

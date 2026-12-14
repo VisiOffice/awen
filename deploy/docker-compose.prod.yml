@@ -1,6 +1,12 @@
 services:
+  # Optional bundled reverse proxy for standalone hosts.
+  # On a shared host that already runs Caddy/Nginx/Kamal Proxy on 80/443,
+  # leave this profile off and proxy chat.visioffice.app -> 127.0.0.1:${AWEN_BIND_PORT:-8080}
+  # and rtc.chat.visioffice.app -> 127.0.0.1:${AWEN_LIVEKIT_BIND_PORT:-7880}.
+  # On a standalone box, start with: docker compose -f deploy/docker-compose.prod.yml --profile caddy up -d
   caddy:
     image: caddy:2-alpine
+    profiles: ["caddy"]
     restart: unless-stopped
     ports:
       - "80:80"
@@ -14,14 +20,18 @@ services:
       - caddy_data:/data
       - caddy_config:/config
     depends_on:
-      - awen
-      - livekit
+      awen:
+        condition: service_healthy
+      livekit:
+        condition: service_started
 
   awen:
     build:
       context: ..
       dockerfile: Dockerfile
     restart: unless-stopped
+    ports:
+      - "127.0.0.1:${AWEN_BIND_PORT:-8080}:8080"
     environment:
       AWEN_HOST: 0.0.0.0
       AWEN_PORT: 8080
@@ -35,16 +45,22 @@ services:
       AWEN_COOKIE_PREFIX: ${AWEN_COOKIE_PREFIX:-awen}
       AWEN_DATABASE_URL: postgres://awen:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD required}@postgres:5432/awen
       AWEN_LIVEKIT_URL: ${AWEN_LIVEKIT_URL:-wss://rtc.chat.visioffice.app}
-      AWEN_LIVEKIT_API_KEY: ${AWEN_LIVEKIT_API_KEY:?AWEN_LIVEKIT_API_KEY required}
+      AWEN_LIVEKIT_API_KEY: ${AWEN_LIVEKIT_API_KEY:-awen_lk_prod}
       AWEN_LIVEKIT_API_SECRET: ${AWEN_LIVEKIT_API_SECRET:?AWEN_LIVEKIT_API_SECRET required}
       AWEN_S3_ENDPOINT: ${AWEN_S3_ENDPOINT:?AWEN_S3_ENDPOINT required}
       AWEN_S3_BUCKET: ${AWEN_S3_BUCKET:-awen-media}
-      AWEN_S3_REGION: ${AWEN_S3_REGION:-us-east-1}
+      AWEN_S3_REGION: ${AWEN_S3_REGION:-auto}
       AWEN_S3_ACCESS_KEY: ${AWEN_S3_ACCESS_KEY:?AWEN_S3_ACCESS_KEY required}
       AWEN_S3_SECRET_KEY: ${AWEN_S3_SECRET_KEY:?AWEN_S3_SECRET_KEY required}
     depends_on:
       postgres:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/v1/health"]
+      interval: 15s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
 
   postgres:
     image: postgres:17-alpine
@@ -65,7 +81,10 @@ services:
     image: livekit/livekit-server:latest
     restart: unless-stopped
     command: --config /etc/livekit.yaml
+    environment:
+      LIVEKIT_KEYS: "${AWEN_LIVEKIT_API_KEY:-awen_lk_prod}: ${AWEN_LIVEKIT_API_SECRET:?AWEN_LIVEKIT_API_SECRET required}"
     ports:
+      - "127.0.0.1:${AWEN_LIVEKIT_BIND_PORT:-7880}:7880"
       - "7881:7881"
       - "50000-50050:50000-50050/udp"
     volumes:
