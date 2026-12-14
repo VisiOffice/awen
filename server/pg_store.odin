@@ -7,9 +7,13 @@ import "awen:pq"
 import "awen:protocol"
 
 INITIAL_MIGRATION_SQL :: #load("../schema/migrations/0001_initial.sql", string)
+MIGRATION_0002_SQL :: #load("../schema/migrations/0002_auth_orgs_dms.sql", string)
 
 pg_run_migrations :: proc(conn: ^pq.PGconn) -> string {
-	return pq.exec_sql(conn, INITIAL_MIGRATION_SQL)
+	if err := pq.exec_sql(conn, INITIAL_MIGRATION_SQL); err != "" {
+		return err
+	}
+	return pq.exec_sql(conn, MIGRATION_0002_SQL)
 }
 
 pg_exec_checked :: proc(conn: ^pq.PGconn, sql: string, params: []pq.Param) -> string {
@@ -33,7 +37,11 @@ store_hydrate_from_pg :: proc(s: ^Store) -> string {
 
 	// 1. Workspaces
 	{
-		res, ok := pq.exec_params(s.pg, "SELECT id, slug, name, created_at FROM workspaces", nil)
+		res, ok := pq.exec_params(
+			s.pg,
+			"SELECT id, slug, name, external_org_id, storage_limit_bytes, session_max_age, created_at FROM workspaces",
+			nil,
+		)
 		if res == nil || !ok {
 			defer if res != nil { pq.PQclear(res) }
 			return fmt.tprintf("hydrate workspaces failed: %s", pq.result_error(res))
@@ -41,12 +49,99 @@ store_hydrate_from_pg :: proc(s: ^Store) -> string {
 		defer pq.PQclear(res)
 		for i := 0; i < pq.row_count(res); i += 1 {
 			w := protocol.Workspace{
-				id         = pq.cell_string(res, i, 0),
-				slug       = pq.cell_string(res, i, 1),
-				name       = pq.cell_string(res, i, 2),
-				created_at = pq.cell_i64(res, i, 3),
+				id                  = pq.cell_string(res, i, 0),
+				slug                = pq.cell_string(res, i, 1),
+				name                = pq.cell_string(res, i, 2),
+				external_org_id     = pq.cell_string(res, i, 3),
+				storage_limit_bytes = pq.cell_i64(res, i, 4),
+				session_max_age     = pq.cell_i64(res, i, 5),
+				created_at          = pq.cell_i64(res, i, 6),
 			}
 			s.workspaces[w.id] = w
+		}
+	}
+
+	// 1b. Users
+	{
+		res, ok := pq.exec_params(
+			s.pg,
+			"SELECT id, issuer, subject, email, display_name, entitlement_json::text, created_at, updated_at FROM users",
+			nil,
+		)
+		if res == nil || !ok {
+			defer if res != nil { pq.PQclear(res) }
+			return fmt.tprintf("hydrate users failed: %s", pq.result_error(res))
+		}
+		defer pq.PQclear(res)
+		for i := 0; i < pq.row_count(res); i += 1 {
+			u := protocol.User{
+				id               = pq.cell_string(res, i, 0),
+				issuer           = pq.cell_string(res, i, 1),
+				subject          = pq.cell_string(res, i, 2),
+				email            = pq.cell_string(res, i, 3),
+				display_name     = pq.cell_string(res, i, 4),
+				entitlement_json = pq.cell_string(res, i, 5),
+				created_at       = pq.cell_i64(res, i, 6),
+				updated_at       = pq.cell_i64(res, i, 7),
+			}
+			s.users[u.id] = u
+			uk := fmt.aprintf("%s|%s", u.issuer, u.subject)
+			s.user_by_identity[uk] = u.id
+		}
+	}
+
+	// 1c. Browser sessions
+	{
+		res, ok := pq.exec_params(
+			s.pg,
+			"SELECT id, user_id, issuer, subject, sid, auth_time, expires_at, revoked_at, created_at FROM browser_sessions",
+			nil,
+		)
+		if res == nil || !ok {
+			defer if res != nil { pq.PQclear(res) }
+			return fmt.tprintf("hydrate browser_sessions failed: %s", pq.result_error(res))
+		}
+		defer pq.PQclear(res)
+		for i := 0; i < pq.row_count(res); i += 1 {
+			bs := protocol.Browser_Session{
+				id         = pq.cell_string(res, i, 0),
+				user_id    = pq.cell_string(res, i, 1),
+				issuer     = pq.cell_string(res, i, 2),
+				subject    = pq.cell_string(res, i, 3),
+				sid        = pq.cell_string(res, i, 4),
+				auth_time  = pq.cell_i64(res, i, 5),
+				expires_at = pq.cell_i64(res, i, 6),
+				revoked_at = pq.cell_i64(res, i, 7),
+				created_at = pq.cell_i64(res, i, 8),
+			}
+			s.sessions[bs.id] = bs
+		}
+	}
+
+	// 1d. Device tokens
+	{
+		res, ok := pq.exec_params(
+			s.pg,
+			"SELECT id, user_id, token_hash, platform, label, expires_at, revoked_at, created_at FROM device_tokens",
+			nil,
+		)
+		if res == nil || !ok {
+			defer if res != nil { pq.PQclear(res) }
+			return fmt.tprintf("hydrate device_tokens failed: %s", pq.result_error(res))
+		}
+		defer pq.PQclear(res)
+		for i := 0; i < pq.row_count(res); i += 1 {
+			dt := Device_Token{
+				id         = pq.cell_string(res, i, 0),
+				user_id    = pq.cell_string(res, i, 1),
+				token_hash = pq.cell_string(res, i, 2),
+				platform   = pq.cell_string(res, i, 3),
+				label      = pq.cell_string(res, i, 4),
+				expires_at = pq.cell_i64(res, i, 5),
+				revoked_at = pq.cell_i64(res, i, 6),
+				created_at = pq.cell_i64(res, i, 7),
+			}
+			s.device_tokens_by_hash[dt.token_hash] = dt
 		}
 	}
 
@@ -54,7 +149,7 @@ store_hydrate_from_pg :: proc(s: ^Store) -> string {
 	{
 		res, ok := pq.exec_params(
 			s.pg,
-			"SELECT id, workspace_id, kind, handle, display_name, avatar_url, owner_actor_id, status, created_at FROM actors",
+			"SELECT id, workspace_id, user_id, kind, handle, display_name, avatar_url, owner_actor_id, status, created_at FROM actors",
 			nil,
 		)
 		if res == nil || !ok {
@@ -66,15 +161,42 @@ store_hydrate_from_pg :: proc(s: ^Store) -> string {
 			a := protocol.Actor{
 				id             = pq.cell_string(res, i, 0),
 				workspace_id   = pq.cell_string(res, i, 1),
-				kind           = pq.cell_string(res, i, 2),
-				handle         = pq.cell_string(res, i, 3),
-				display_name   = pq.cell_string(res, i, 4),
-				avatar_url     = pq.cell_string(res, i, 5),
-				owner_actor_id = pq.cell_string(res, i, 6),
-				status         = pq.cell_string(res, i, 7),
-				created_at     = pq.cell_i64(res, i, 8),
+				user_id        = pq.cell_string(res, i, 2),
+				kind           = pq.cell_string(res, i, 3),
+				handle         = pq.cell_string(res, i, 4),
+				display_name   = pq.cell_string(res, i, 5),
+				avatar_url     = pq.cell_string(res, i, 6),
+				owner_actor_id = pq.cell_string(res, i, 7),
+				status         = pq.cell_string(res, i, 8),
+				created_at     = pq.cell_i64(res, i, 9),
 			}
 			s.actors[a.id] = a
+		}
+	}
+
+	// 2b. Workspace members
+	{
+		res, ok := pq.exec_params(
+			s.pg,
+			"SELECT workspace_id, user_id, actor_id, role, last_verified_at, revoked_at FROM workspace_members",
+			nil,
+		)
+		if res == nil || !ok {
+			defer if res != nil { pq.PQclear(res) }
+			return fmt.tprintf("hydrate workspace_members failed: %s", pq.result_error(res))
+		}
+		defer pq.PQclear(res)
+		for i := 0; i < pq.row_count(res); i += 1 {
+			wm := Workspace_Member{
+				workspace_id     = pq.cell_string(res, i, 0),
+				user_id          = pq.cell_string(res, i, 1),
+				actor_id         = pq.cell_string(res, i, 2),
+				role             = pq.cell_string(res, i, 3),
+				last_verified_at = pq.cell_i64(res, i, 4),
+				revoked_at       = pq.cell_i64(res, i, 5),
+			}
+			wk := fmt.aprintf("%s:%s", wm.workspace_id, wm.user_id)
+			s.workspace_members[wk] = wm
 		}
 	}
 
@@ -108,7 +230,7 @@ store_hydrate_from_pg :: proc(s: ^Store) -> string {
 	{
 		res, ok := pq.exec_params(
 			s.pg,
-			"SELECT id, workspace_id, kind, name, topic, created_by, created_at FROM channels",
+			"SELECT id, workspace_id, kind, name, topic, dm_key, created_by, created_at FROM channels",
 			nil,
 		)
 		if res == nil || !ok {
@@ -123,8 +245,9 @@ store_hydrate_from_pg :: proc(s: ^Store) -> string {
 				kind         = pq.cell_string(res, i, 2),
 				name         = pq.cell_string(res, i, 3),
 				topic        = pq.cell_string(res, i, 4),
-				created_by   = pq.cell_string(res, i, 5),
-				created_at   = pq.cell_i64(res, i, 6),
+				dm_key       = pq.cell_string(res, i, 5),
+				created_by   = pq.cell_string(res, i, 6),
+				created_at   = pq.cell_i64(res, i, 7),
 			}
 			s.channels[ch.id] = ch
 		}
@@ -330,6 +453,33 @@ store_hydrate_from_pg :: proc(s: ^Store) -> string {
 				created_at       = pq.cell_i64(res, i, 10),
 			}
 			append(&s.jam_transcripts, tr)
+		}
+	}
+
+	// 10b. Push devices
+	{
+		res, ok := pq.exec_params(
+			s.pg,
+			"SELECT id, workspace_id, actor_id, device_token_id, platform, device_token, blind_wake, created_at FROM push_devices",
+			nil,
+		)
+		if res == nil || !ok {
+			defer if res != nil { pq.PQclear(res) }
+			return fmt.tprintf("hydrate push_devices failed: %s", pq.result_error(res))
+		}
+		defer pq.PQclear(res)
+		for i := 0; i < pq.row_count(res); i += 1 {
+			pd := protocol.Push_Device{
+				id              = pq.cell_string(res, i, 0),
+				workspace_id    = pq.cell_string(res, i, 1),
+				actor_id        = pq.cell_string(res, i, 2),
+				device_token_id = pq.cell_string(res, i, 3),
+				platform        = pq.cell_string(res, i, 4),
+				device_token    = pq.cell_string(res, i, 5),
+				blind_wake      = pq.cell_bool(res, i, 6),
+				created_at      = pq.cell_i64(res, i, 7),
+			}
+			s.push_devices[pd.id] = pd
 		}
 	}
 

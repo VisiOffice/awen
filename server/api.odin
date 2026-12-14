@@ -3,8 +3,21 @@ package server
 import "core:encoding/json"
 import "core:strconv"
 import "core:strings"
+import "core:sync"
 
 import "awen:protocol"
+
+Auth_Context :: struct {
+	actor:           protocol.Actor,
+	user:            protocol.User,
+	has_user:        bool,
+	session_id:      string,
+	device_token_id: string,
+	is_cookie:       bool,
+	ok:              bool,
+	err_status:      int,
+	err_msg:         string,
+}
 
 json_response :: proc(status: int, payload: any) -> Http_Response {
 	data, err := json.marshal(payload, allocator = context.temp_allocator)
@@ -21,22 +34,164 @@ json_error :: proc(status: int, message: string) -> Http_Response {
 	return json_response(status, Err_Body{error = message})
 }
 
+@(private)
+resolve_workspace_for_user :: proc(srv: ^Server, user: protocol.User, ws_hint: string) -> (actor: protocol.Actor, ok: bool, status: int, err_msg: string) {
+	ws_id := ws_hint
+	if ws_id == "" {
+		list := store_list_user_workspaces(&srv.store, user.id)
+		if len(list) == 0 {
+			return {}, false, 403, "no workspace membership"
+		}
+		ws_id = list[0].id
+	}
+	wm, act, ws, found := store_get_workspace_member(&srv.store, ws_id, user.id)
+	if !found {
+		return {}, false, 403, "not a member of workspace"
+	}
+	if !ensure_org_membership_fresh(srv, user, ws, wm) {
+		return {}, false, 403, "organisation membership revoked"
+	}
+	return act, true, 200, ""
+}
+
+// Authenticates either a Bearer token (actor/agent token or native device token)
+// OR an HttpOnly browser session cookie (with SameOrigin CSRF protection on unsafe methods).
+authenticate_request :: proc(srv: ^Server, req: Http_Request, ws_hint := "", check_csrf := true) -> Auth_Context {
+	ws_id := ws_hint
+	if ws_id == "" {
+		if h, ok := req.headers["x-awen-workspace"]; ok && h != "" {
+			ws_id = h
+		} else if q := query_param(req.query, "workspace_id"); q != "" {
+			ws_id = q
+		}
+	}
+
+	// 1. Bearer token path (AI agents, awen CLI/MCP, local dev, native device tokens).
+	token := extract_bearer_token(req)
+	if token != "" {
+		if strings.has_prefix(token, "awen_dev_") {
+			if user, dt, dok := store_authenticate_device_token(&srv.store, token); dok {
+				act, aok, st, emsg := resolve_workspace_for_user(srv, user, ws_id)
+				if !aok {
+					return Auth_Context{user = user, has_user = true, device_token_id = dt.id, ok = false, err_status = st, err_msg = emsg}
+				}
+				return Auth_Context{actor = act, user = user, has_user = true, device_token_id = dt.id, ok = true}
+			}
+			return Auth_Context{ok = false, err_status = 401, err_msg = "unauthorized"}
+		}
+
+		if actor, aok := store_authenticate(&srv.store, token); aok {
+			return Auth_Context{actor = actor, ok = true}
+		}
+		return Auth_Context{ok = false, err_status = 401, err_msg = "unauthorized"}
+	}
+
+	// 2. Host-only HttpOnly browser session cookie path (OIDC redirect flow).
+	raw_cookie := get_cookie(req, session_cookie_name(srv.cfg))
+	if raw_cookie != "" {
+		if check_csrf && req.method != "GET" && req.method != "HEAD" && req.method != "OPTIONS" {
+			if !is_same_origin(srv, req) {
+				return Auth_Context{ok = false, err_status = 403, err_msg = "cross-origin request forbidden"}
+			}
+		}
+		if sess, user, sok := store_get_session(&srv.store, raw_cookie); sok {
+			act, aok, st, emsg := resolve_workspace_for_user(srv, user, ws_id)
+			if !aok {
+				return Auth_Context{user = user, has_user = true, session_id = sess.id, is_cookie = true, ok = false, err_status = st, err_msg = emsg}
+			}
+			return Auth_Context{actor = act, user = user, has_user = true, session_id = sess.id, is_cookie = true, ok = true}
+		}
+	}
+
+	return Auth_Context{ok = false, err_status = 401, err_msg = "unauthorized"}
+}
+
+@(private)
+infer_workspace_from_path :: proc(srv: ^Server, segs: []string) -> string {
+	if len(segs) < 3 || segs[0] != "v1" {
+		return ""
+	}
+	switch segs[1] {
+	case "workspaces":
+		if segs[2] != "by-slug" {
+			return segs[2]
+		}
+		if len(segs) >= 4 {
+			if ws, ok := store_get_workspace_by_slug(&srv.store, segs[3]); ok {
+				return ws.id
+			}
+		}
+	case "channels":
+		sync.mutex_lock(&srv.store.mu)
+		defer sync.mutex_unlock(&srv.store.mu)
+		if ch, ok := srv.store.channels[segs[2]]; ok {
+			return ch.workspace_id
+		}
+	case "messages":
+		sync.mutex_lock(&srv.store.mu)
+		defer sync.mutex_unlock(&srv.store.mu)
+		if m, ok := srv.store.messages[segs[2]]; ok {
+			return m.workspace_id
+		}
+	case "attachments":
+		sync.mutex_lock(&srv.store.mu)
+		defer sync.mutex_unlock(&srv.store.mu)
+		if att, ok := srv.store.attachments[segs[2]]; ok {
+			return att.workspace_id
+		}
+	case "jams":
+		sync.mutex_lock(&srv.store.mu)
+		defer sync.mutex_unlock(&srv.store.mu)
+		if j, ok := srv.store.jams[segs[2]]; ok {
+			return j.workspace_id
+		}
+	}
+	return ""
+}
+
 dispatch_api :: proc(srv: ^Server, req: Http_Request) -> Http_Response {
 	if req.method == "OPTIONS" {
 		return Http_Response{status = 204, body = ""}
 	}
 
-	// Public endpoints.
+	// --- Suite OIDC / Auth Routes ---
+	if req.method == "GET" && req.path == "/auth/login" {
+		return handle_auth_login(srv, req, false)
+	}
+	if req.method == "GET" && req.path == "/auth/signup" {
+		return handle_auth_login(srv, req, true)
+	}
+	if req.method == "GET" && req.path == "/auth/callback" {
+		return handle_auth_callback(srv, req)
+	}
+	if req.method == "POST" && (req.path == "/auth/logout" || req.path == "/api/auth/logout") {
+		return handle_auth_logout(srv, req)
+	}
+	if req.method == "GET" && req.path == "/api/auth/session" {
+		return handle_auth_session(srv, req)
+	}
+	if req.method == "POST" && req.path == "/auth/backchannel-logout" {
+		return handle_backchannel_logout(srv, req)
+	}
+	if req.method == "POST" && req.path == "/auth/native/exchange" {
+		return handle_native_exchange(srv, req)
+	}
+
+	// --- Public API Routes ---
 	if req.method == "GET" && req.path == "/v1/health" {
 		Health :: struct {
-			ok:      bool   `json:"ok"`,
-			service: string `json:"service"`,
-			version: string `json:"version"`,
+			ok:        bool   `json:"ok"`,
+			service:   string `json:"service"`,
+			version:   string `json:"version"`,
+			auth_mode: string `json:"auth_mode"`,
 		}
-		return json_response(200, Health{ok = true, service = "awen", version = protocol.VERSION})
+		return json_response(200, Health{ok = true, service = "awen", version = protocol.VERSION, auth_mode = srv.cfg.auth_mode})
 	}
 
 	if req.method == "POST" && req.path == "/v1/auth/bootstrap" {
+		if srv.cfg.auth_mode == "oidc" {
+			return json_error(403, "local bootstrap is disabled in OIDC mode; sign in via /auth/login")
+		}
 		Body :: struct {
 			slug:           string `json:"slug"`,
 			workspace_name: string `json:"workspace_name"`,
@@ -54,30 +209,65 @@ dispatch_api :: proc(srv: ^Server, req: Http_Request) -> Http_Response {
 		return json_response(201, res)
 	}
 
-	// LiveKit server webhooks (authenticated via LiveKit HS256 JWT in Authorization header).
+	// LiveKit server webhooks (authenticated via LiveKit HS256 JWT).
 	if req.method == "POST" && req.path == "/v1/webhooks/livekit" {
 		return handle_livekit_webhook(srv, req)
 	}
 
-	// Authenticated routes.
-	token := extract_bearer_token(req)
-	actor, authed := store_authenticate(&srv.store, token)
-	if !authed {
-		return json_error(401, "unauthorized")
-	}
-
-	if req.method == "GET" && req.path == "/v1/me" {
-		Me_Resp :: struct {
-			actor:     protocol.Actor     `json:"actor"`,
-			workspace: protocol.Workspace `json:"workspace"`,
+	// Serve built web SPA for non-API GET routes when AWEN_STATIC_DIR is configured.
+	if req.method == "GET" && !strings.has_prefix(req.path, "/v1/") && !strings.has_prefix(req.path, "/auth/") && !strings.has_prefix(req.path, "/api/") {
+		if static_resp, ok := serve_static_spa(srv.cfg.static_dir, req.path); ok {
+			return static_resp
 		}
-		ws, _ := store_get_workspace(&srv.store, actor.workspace_id)
-		return json_response(200, Me_Resp{actor = actor, workspace = ws})
 	}
 
 	segs := split_path(req.path)
 	if len(segs) < 2 || segs[0] != "v1" {
 		return json_error(404, "not found")
+	}
+
+	// Workspace list endpoint works even when a user has 0 workspaces yet!
+	if req.method == "GET" && req.path == "/v1/workspaces" {
+		auth_ctx := authenticate_request(srv, req, "", check_csrf = false)
+		Resp :: struct {
+			workspaces: []protocol.Workspace `json:"workspaces"`,
+		}
+		if auth_ctx.has_user {
+			return json_response(200, Resp{workspaces = store_list_user_workspaces(&srv.store, auth_ctx.user.id)})
+		}
+		if auth_ctx.ok {
+			if ws, wok := store_get_workspace(&srv.store, auth_ctx.actor.workspace_id); wok {
+				return json_response(200, Resp{workspaces = {ws}})
+			}
+		}
+		return json_error(401, "unauthorized")
+	}
+
+	ws_hint := infer_workspace_from_path(srv, segs)
+	auth_ctx := authenticate_request(srv, req, ws_hint)
+	if !auth_ctx.ok {
+		return json_error(auth_ctx.err_status, auth_ctx.err_msg)
+	}
+	actor := auth_ctx.actor
+
+	if req.method == "GET" && req.path == "/v1/me" {
+		Me_Resp :: struct {
+			actor:      protocol.Actor       `json:"actor"`,
+			workspace:  protocol.Workspace   `json:"workspace"`,
+			workspaces: []protocol.Workspace `json:"workspaces,omitempty"`,
+		}
+		ws, _ := store_get_workspace(&srv.store, actor.workspace_id)
+		ws_list: []protocol.Workspace
+		if auth_ctx.has_user {
+			ws_list = store_list_user_workspaces(&srv.store, auth_ctx.user.id)
+		} else {
+			ws_list = {ws}
+		}
+		return json_response(200, Me_Resp{actor = actor, workspace = ws, workspaces = ws_list})
+	}
+
+	if segs[1] == "me" && len(segs) >= 3 && segs[2] == "push-devices" {
+		return handle_push_devices_route(srv, req, auth_ctx, segs)
 	}
 
 	switch segs[1] {
@@ -106,7 +296,55 @@ split_path :: proc(path: string) -> []string {
 }
 
 @(private)
+handle_push_devices_route :: proc(srv: ^Server, req: Http_Request, auth_ctx: Auth_Context, segs: []string) -> Http_Response {
+	if len(segs) == 3 && req.method == "GET" {
+		Resp :: struct {
+			devices: []protocol.Push_Device `json:"devices"`,
+		}
+		return json_response(200, Resp{devices = store_list_push_devices(&srv.store, auth_ctx.actor)})
+	}
+	if len(segs) == 3 && req.method == "POST" {
+		Body :: struct {
+			platform:     string `json:"platform"`,
+			device_token: string `json:"device_token"`,
+			blind_wake:   Maybe(bool) `json:"blind_wake"`,
+		}
+		b: Body
+		if err := json.unmarshal(transmute([]byte)req.body, &b, allocator = context.temp_allocator); err != nil {
+			return json_error(400, "invalid JSON body")
+		}
+		blind := true
+		if bv, has_b := b.blind_wake.?; has_b {
+			blind = bv
+		}
+		pd, serr := store_register_push_device(&srv.store, auth_ctx.actor, b.platform, b.device_token, auth_ctx.device_token_id, blind)
+		if serr != "" {
+			return json_error(400, serr)
+		}
+		return json_response(201, pd)
+	}
+	if len(segs) == 4 && req.method == "DELETE" {
+		if !store_delete_push_device(&srv.store, auth_ctx.actor, segs[3]) {
+			return json_error(404, "push device not found")
+		}
+		Ok :: struct {
+			ok: bool `json:"ok"`,
+		}
+		return json_response(200, Ok{ok = true})
+	}
+	return json_error(404, "not found")
+}
+
+@(private)
 handle_workspaces_route :: proc(srv: ^Server, req: Http_Request, actor: protocol.Actor, segs: []string) -> Http_Response {
+	if len(segs) == 4 && segs[2] == "by-slug" && req.method == "GET" {
+		ws, ok := store_get_workspace_by_slug(&srv.store, segs[3])
+		if !ok || ws.id != actor.workspace_id {
+			return json_error(404, "workspace not found")
+		}
+		return json_response(200, ws)
+	}
+
 	if len(segs) < 4 {
 		return json_error(404, "not found")
 	}
@@ -176,6 +414,25 @@ handle_workspaces_route :: proc(srv: ^Server, req: Http_Request, actor: protocol
 			}
 			hub_broadcast_event(&srv.hub, evt)
 			return json_response(201, ch)
+		}
+
+	case "dms":
+		if req.method == "POST" && len(segs) == 4 {
+			Body :: struct {
+				participant_actor_ids: []string `json:"participant_actor_ids"`,
+			}
+			b: Body
+			if err := json.unmarshal(transmute([]byte)req.body, &b, allocator = context.temp_allocator); err != nil {
+				return json_error(400, "invalid JSON body")
+			}
+			ch, created, evt, serr := store_create_or_get_dm(&srv.store, actor, ws_id, b.participant_actor_ids)
+			if serr != "" {
+				return json_error(400, serr)
+			}
+			if created {
+				hub_broadcast_event(&srv.hub, evt)
+			}
+			return json_response(201 if created else 200, ch)
 		}
 
 	case "search":
@@ -439,6 +696,16 @@ handle_messages_route :: proc(srv: ^Server, req: Http_Request, actor: protocol.A
 		}
 		hub_broadcast_event(&srv.hub, evt)
 		return json_response(201, rx)
+	}
+
+	if len(segs) == 5 && segs[3] == "reactions" && req.method == "DELETE" {
+		emoji := url_decode(segs[4], context.temp_allocator)
+		evt, serr := store_remove_reaction(&srv.store, actor, msg_id, emoji)
+		if serr != "" {
+			return json_error(404, serr)
+		}
+		hub_broadcast_event(&srv.hub, evt)
+		return json_response(200, evt)
 	}
 
 	return json_error(404, "not found")

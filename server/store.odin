@@ -27,29 +27,72 @@ Channel_Member :: struct {
 	joined_at:    i64,
 }
 
+Workspace_Member :: struct {
+	workspace_id:     string,
+	user_id:          string,
+	actor_id:         string,
+	role:             string,
+	last_verified_at: i64,
+	revoked_at:       i64,
+}
+
+Device_Token :: struct {
+	id:         string,
+	user_id:    string,
+	token_hash: string,
+	platform:   string,
+	label:      string,
+	expires_at: i64,
+	revoked_at: i64,
+	created_at: i64,
+}
+
+Native_Auth_Code :: struct {
+	code_hash:    string,
+	user_id:      string,
+	sid:          string,
+	redirect_uri: string,
+	expires_at:   i64,
+	used_at:      i64,
+	created_at:   i64,
+}
+
 Store :: struct {
-	mu:              sync.Mutex,
-	pg:              ^pq.PGconn,
-	next_seq:        i64,
-	workspaces:      map[string]protocol.Workspace,
-	actors:          map[string]protocol.Actor,
-	tokens_by_hash:  map[string]Token_Record,
-	channels:        map[string]protocol.Channel,
-	members:         map[string]Channel_Member, // key: "<channel_id>:<actor_id>"
-	messages:        map[string]protocol.Message,
-	message_order:   [dynamic]string,
-	nonce_index:     map[string]string, // key: "<actor_id>:<nonce>" -> message_id
-	reactions:       map[string]protocol.Reaction, // key: "<message_id>:<actor_id>:<emoji>"
-	read_cursors:    map[string]protocol.Read_Cursor, // key: "<actor_id>:<channel_id>"
-	attachments:     map[string]protocol.Attachment,
-	jams:            map[string]protocol.Jam,
-	jam_transcripts: [dynamic]protocol.Jam_Transcript,
-	events:          [dynamic]protocol.Event,
+	mu:                    sync.Mutex,
+	pg:                    ^pq.PGconn,
+	next_seq:              i64,
+	workspaces:            map[string]protocol.Workspace,
+	users:                 map[string]protocol.User,
+	user_by_identity:      map[string]string, // "<issuer>|<subject>" -> user_id
+	sessions:              map[string]protocol.Browser_Session, // sha256(raw_cookie) -> session
+	device_tokens_by_hash: map[string]Device_Token,
+	native_auth_codes:     map[string]Native_Auth_Code,
+	workspace_members:     map[string]Workspace_Member, // "<workspace_id>:<user_id>" -> member
+	actors:                map[string]protocol.Actor,
+	tokens_by_hash:        map[string]Token_Record,
+	channels:              map[string]protocol.Channel,
+	members:               map[string]Channel_Member, // key: "<channel_id>:<actor_id>"
+	messages:              map[string]protocol.Message,
+	message_order:         [dynamic]string,
+	nonce_index:           map[string]string, // key: "<actor_id>:<nonce>" -> message_id
+	reactions:             map[string]protocol.Reaction, // key: "<message_id>:<actor_id>:<emoji>"
+	read_cursors:          map[string]protocol.Read_Cursor, // key: "<actor_id>:<channel_id>"
+	attachments:           map[string]protocol.Attachment,
+	jams:                  map[string]protocol.Jam,
+	jam_transcripts:       [dynamic]protocol.Jam_Transcript,
+	push_devices:          map[string]protocol.Push_Device,
+	events:                [dynamic]protocol.Event,
 }
 
 store_init :: proc(s: ^Store, database_url := "") -> (err_msg: string) {
 	s.next_seq = 1
 	s.workspaces = make(map[string]protocol.Workspace)
+	s.users = make(map[string]protocol.User)
+	s.user_by_identity = make(map[string]string)
+	s.sessions = make(map[string]protocol.Browser_Session)
+	s.device_tokens_by_hash = make(map[string]Device_Token)
+	s.native_auth_codes = make(map[string]Native_Auth_Code)
+	s.workspace_members = make(map[string]Workspace_Member)
 	s.actors = make(map[string]protocol.Actor)
 	s.tokens_by_hash = make(map[string]Token_Record)
 	s.channels = make(map[string]protocol.Channel)
@@ -62,6 +105,7 @@ store_init :: proc(s: ^Store, database_url := "") -> (err_msg: string) {
 	s.attachments = make(map[string]protocol.Attachment)
 	s.jams = make(map[string]protocol.Jam)
 	s.jam_transcripts = make([dynamic]protocol.Jam_Transcript)
+	s.push_devices = make(map[string]protocol.Push_Device)
 	s.events = make([dynamic]protocol.Event)
 
 	if database_url != "" {
@@ -90,6 +134,12 @@ store_destroy :: proc(s: ^Store) {
 		s.pg = nil
 	}
 	delete(s.workspaces)
+	delete(s.users)
+	delete(s.user_by_identity)
+	delete(s.sessions)
+	delete(s.device_tokens_by_hash)
+	delete(s.native_auth_codes)
+	delete(s.workspace_members)
 	delete(s.actors)
 	delete(s.tokens_by_hash)
 	delete(s.channels)
@@ -102,6 +152,7 @@ store_destroy :: proc(s: ^Store) {
 	delete(s.attachments)
 	delete(s.jams)
 	delete(s.jam_transcripts)
+	delete(s.push_devices)
 	delete(s.events)
 }
 
@@ -615,7 +666,34 @@ store_list_channels :: proc(
 	}
 	for _, ch in s.channels {
 		if can_access_channel_locked(s, actor, ch) {
-			append(&out, ch)
+			enriched := ch
+			rc_key := fmt.tprintf("%s:%s", actor.id, ch.id)
+			last_read: i64 = 0
+			manual_unread := false
+			if rc, has_rc := s.read_cursors[rc_key]; has_rc {
+				last_read = rc.last_read_seq
+				manual_unread = rc.manual_unread
+			}
+			unread: i32 = 0
+			last_seq: i64 = 0
+			for mid in s.message_order {
+				m := s.messages[mid]
+				if m.channel_id != ch.id || m.deleted_at != 0 || m.thread_root_id != "" {
+					continue
+				}
+				if m.seq > last_seq {
+					last_seq = m.seq
+				}
+				if m.seq > last_read && m.author_id != actor.id {
+					unread += 1
+				}
+			}
+			if manual_unread && unread == 0 {
+				unread = 1
+			}
+			enriched.unread_count = unread
+			enriched.last_message_seq = last_seq
+			append(&out, enriched)
 		}
 	}
 	return out[:]
@@ -874,6 +952,21 @@ store_post_message :: proc(
 	return msg, evt, false, ""
 }
 
+@(private)
+resolve_message_reactions_locked :: proc(
+	s: ^Store,
+	message_id: string,
+	allocator := context.temp_allocator,
+) -> []protocol.Reaction {
+	out := make([dynamic]protocol.Reaction, allocator)
+	for _, rx in s.reactions {
+		if rx.message_id == message_id {
+			append(&out, rx)
+		}
+	}
+	return out[:]
+}
+
 store_list_messages :: proc(
 	s: ^Store,
 	actor: protocol.Actor,
@@ -916,6 +1009,7 @@ store_list_messages :: proc(
 			continue
 		}
 		m.attachments = resolve_message_attachments_locked(s, m.id, s3_cfg, allocator)
+		m.reactions = resolve_message_reactions_locked(s, m.id, allocator)
 		append(&out, m)
 	}
 	slice.reverse(out[:])
@@ -1055,6 +1149,46 @@ store_add_reaction :: proc(
 
 	evt = append_event_locked(s, m.workspace_id, m.channel_id, actor.id, "reaction.added", rx)
 	return rx, evt, ""
+}
+
+store_remove_reaction :: proc(
+	s: ^Store,
+	actor: protocol.Actor,
+	message_id: string,
+	emoji: string,
+) -> (
+	evt: protocol.Event,
+	err_msg: string,
+) {
+	sync.mutex_lock(&s.mu)
+	defer sync.mutex_unlock(&s.mu)
+
+	m, ok := s.messages[message_id]
+	if !ok || m.deleted_at != 0 {
+		return {}, "message not found"
+	}
+	ch, cok := s.channels[m.channel_id]
+	if !cok || !can_access_channel_locked(s, actor, ch) {
+		return {}, "message not found"
+	}
+
+	rk := fmt.tprintf("%s:%s:%s", m.id, actor.id, emoji)
+	rx, exists := s.reactions[rk]
+	if !exists {
+		return {}, "reaction not found"
+	}
+	delete_key(&s.reactions, rk)
+
+	if s.pg != nil {
+		_ = pg_exec_checked(
+			s.pg,
+			"DELETE FROM reactions WHERE message_id = $1 AND actor_id = $2 AND emoji = $3",
+			{m.id, actor.id, emoji},
+		)
+	}
+
+	evt = append_event_locked(s, m.workspace_id, m.channel_id, actor.id, "reaction.removed", rx)
+	return evt, ""
 }
 
 store_update_read_cursor :: proc(

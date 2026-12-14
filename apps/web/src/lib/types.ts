@@ -2,7 +2,27 @@ export interface Workspace {
   id: string;
   slug: string;
   name: string;
+  external_org_id?: string;
+  storage_limit_bytes?: number;
+  session_max_age?: number;
+  role?: string;
   created_at: number;
+}
+
+export interface AuthSessionResponse {
+  signedIn: boolean;
+  authMode: "local" | "oidc";
+  visiofficeOrgs: boolean;
+  accountsConsoleUrl?: string;
+  login?: string;
+  signup?: string;
+  user?: {
+    id: string;
+    name: string;
+    email: string;
+  };
+  expiresAt?: string;
+  workspaces?: Workspace[];
 }
 
 export interface Actor {
@@ -23,6 +43,9 @@ export interface Channel {
   kind: "public" | "private" | "dm" | "group_dm";
   name: string;
   topic: string;
+  dm_key?: string;
+  unread_count?: number;
+  last_message_seq?: number;
   created_by: string;
   created_at: number;
 }
@@ -60,6 +83,7 @@ export interface Message {
   client_nonce?: string;
   reply_count: number;
   attachments?: Attachment[];
+  reactions?: Reaction[];
   edited_at?: number;
   deleted_at?: number;
   created_at: number;
@@ -139,7 +163,8 @@ export interface JamJoinResponse {
 
 export interface SessionConfig {
   serverUrl: string; // "" means use same-origin / Vite proxy
-  token: string;
+  token: string; // "" when authenticated via HttpOnly OIDC cookie
+  mode: "cookie" | "token";
 }
 
 export type WsServerFrame =

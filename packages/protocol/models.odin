@@ -10,15 +10,54 @@ import "core:time"
 VERSION :: "0.1.0"
 
 Workspace :: struct {
-	id:         string `json:"id"`,
-	slug:       string `json:"slug"`,
-	name:       string `json:"name"`,
+	id:                  string `json:"id"`,
+	slug:                string `json:"slug"`,
+	name:                string `json:"name"`,
+	external_org_id:     string `json:"external_org_id,omitempty"`,
+	storage_limit_bytes: i64    `json:"storage_limit_bytes,omitempty"`,
+	session_max_age:     i64    `json:"session_max_age,omitempty"`,
+	role:                string `json:"role,omitempty"`,
+	created_at:          i64    `json:"created_at"`,
+}
+
+User :: struct {
+	id:               string `json:"id"`,
+	issuer:           string `json:"issuer"`,
+	subject:          string `json:"subject"`,
+	email:            string `json:"email"`,
+	display_name:     string `json:"display_name"`,
+	entitlement_json: string `json:"entitlement_json,omitempty"`,
+	created_at:       i64    `json:"created_at"`,
+	updated_at:       i64    `json:"updated_at"`,
+}
+
+Browser_Session :: struct {
+	id:         string `json:"id"`, // SHA-256 hex of raw cookie
+	user_id:    string `json:"user_id"`,
+	issuer:     string `json:"issuer"`,
+	subject:    string `json:"subject"`,
+	sid:        string `json:"sid"`,
+	auth_time:  i64    `json:"auth_time"`,
+	expires_at: i64    `json:"expires_at"`,
+	revoked_at: i64    `json:"revoked_at,omitempty"`,
 	created_at: i64    `json:"created_at"`,
+}
+
+Push_Device :: struct {
+	id:              string `json:"id"`,
+	workspace_id:    string `json:"workspace_id"`,
+	actor_id:        string `json:"actor_id"`,
+	device_token_id: string `json:"device_token_id,omitempty"`,
+	platform:        string `json:"platform"`, // "apns" | "fcm"
+	device_token:    string `json:"device_token"`,
+	blind_wake:      bool   `json:"blind_wake"`,
+	created_at:      i64    `json:"created_at"`,
 }
 
 Actor :: struct {
 	id:             string `json:"id"`,
 	workspace_id:   string `json:"workspace_id"`,
+	user_id:        string `json:"user_id,omitempty"`,
 	kind:           string `json:"kind"`, // "human" | "agent"
 	handle:         string `json:"handle"`,
 	display_name:   string `json:"display_name"`,
@@ -29,13 +68,16 @@ Actor :: struct {
 }
 
 Channel :: struct {
-	id:           string `json:"id"`,
-	workspace_id: string `json:"workspace_id"`,
-	kind:         string `json:"kind"`, // "public" | "private" | "dm" | "group_dm"
-	name:         string `json:"name"`,
-	topic:        string `json:"topic"`,
-	created_by:   string `json:"created_by"`,
-	created_at:   i64    `json:"created_at"`,
+	id:               string `json:"id"`,
+	workspace_id:     string `json:"workspace_id"`,
+	kind:             string `json:"kind"`, // "public" | "private" | "dm" | "group_dm"
+	name:             string `json:"name"`,
+	topic:            string `json:"topic"`,
+	dm_key:           string `json:"dm_key,omitempty"`,
+	unread_count:     i32    `json:"unread_count"`,
+	last_message_seq: i64    `json:"last_message_seq"`,
+	created_by:       string `json:"created_by"`,
+	created_at:       i64    `json:"created_at"`,
 }
 
 Attachment :: struct {
@@ -66,6 +108,7 @@ Message :: struct {
 	client_nonce:   string       `json:"client_nonce,omitempty"`,
 	reply_count:    i32          `json:"reply_count"`,
 	attachments:    []Attachment `json:"attachments,omitempty"`,
+	reactions:      []Reaction   `json:"reactions,omitempty"`,
 	edited_at:      i64          `json:"edited_at,omitempty"`,
 	deleted_at:     i64          `json:"deleted_at,omitempty"`,
 	created_at:     i64          `json:"created_at"`,

@@ -10,6 +10,7 @@ export interface AwenSocketHandlers {
 export class AwenSocket {
   private readonly serverUrl: string;
   private readonly token: string;
+  private readonly workspaceId: string;
   private readonly handlers: AwenSocketHandlers;
   private ws: WebSocket | null = null;
   private closed = false;
@@ -18,9 +19,10 @@ export class AwenSocket {
   private pingTimer: number | null = null;
   private subscribed = new Set<string>();
 
-  constructor(serverUrl: string, token: string, handlers: AwenSocketHandlers) {
+  constructor(serverUrl: string, token: string, handlers: AwenSocketHandlers, workspaceId = "") {
     this.serverUrl = serverUrl;
     this.token = token;
+    this.workspaceId = workspaceId;
     this.handlers = handlers;
   }
 
@@ -94,13 +96,16 @@ export class AwenSocket {
   }
 
   private buildWsUrl(): string {
-    const encoded = encodeURIComponent(this.token);
+    const params = new URLSearchParams();
+    if (this.token) params.set("token", this.token);
+    if (this.workspaceId) params.set("workspace_id", this.workspaceId);
+    const qs = params.toString() ? `?${params.toString()}` : "";
     if (this.serverUrl) {
       const clean = this.serverUrl.replace(/\/+$/, "");
       const wsBase = clean.replace(/^http:\/\//i, "ws://").replace(/^https:\/\//i, "wss://");
-      return `${wsBase}/v1/ws?token=${encoded}`;
+      return `${wsBase}/v1/ws${qs}`;
     }
     const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
-    return `${proto}//${window.location.host}/v1/ws?token=${encoded}`;
+    return `${proto}//${window.location.host}/v1/ws${qs}`;
   }
 }

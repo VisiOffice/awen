@@ -1,0 +1,112 @@
+package httpclient
+
+import "base:runtime"
+import c "core:c/libc"
+import "core:encoding/base64"
+import "core:fmt"
+import "core:strings"
+import "vendor:curl"
+
+Response :: struct {
+	status: int,
+	body:   string,
+	err:    string,
+}
+
+@(private)
+Write_State :: struct {
+	buf: ^[dynamic]byte,
+	ctx: runtime.Context,
+}
+
+@(private)
+write_callback :: proc "c" (ptr: rawptr, size: c.size_t, nmemb: c.size_t, userdata: rawptr) -> c.size_t {
+	total := int(size * nmemb)
+	if total <= 0 || userdata == nil {
+		return 0
+	}
+	st := cast(^Write_State)userdata
+	context = st.ctx
+	// Cap response size at 4 MiB to prevent unbounded memory growth from untrusted upstream.
+	if len(st.buf) + total > 4 * 1024 * 1024 {
+		return 0
+	}
+	src := ([^]byte)(ptr)[:total]
+	append(st.buf, ..src)
+	return size * nmemb
+}
+
+basic_auth_header :: proc(user, pass: string, allocator := context.temp_allocator) -> string {
+	raw := strings.concatenate({user, ":", pass}, context.temp_allocator)
+	encoded := base64.encode(transmute([]byte)raw, base64.ENC_TABLE, context.temp_allocator)
+	return strings.concatenate({"Authorization: Basic ", encoded}, allocator)
+}
+
+do_request :: proc(
+	method: string,
+	url: string,
+	headers: []string = nil,
+	body: string = "",
+	timeout_secs: int = 10,
+	allocator := context.temp_allocator,
+) -> Response {
+	handle := curl.easy_init()
+	if handle == nil {
+		return Response{err = "curl_easy_init failed"}
+	}
+	defer curl.easy_cleanup(handle)
+
+	buf := make([dynamic]byte, 0, 2048, allocator)
+	state := Write_State{buf = &buf, ctx = context}
+
+	curl_url := strings.clone_to_cstring(url, context.temp_allocator)
+	curl.easy_setopt(handle, .URL, curl_url)
+	curl.easy_setopt(handle, .WRITEFUNCTION, write_callback)
+	curl.easy_setopt(handle, .WRITEDATA, &state)
+	curl.easy_setopt(handle, .TIMEOUT, c.long(timeout_secs))
+	curl.easy_setopt(handle, .FOLLOWLOCATION, c.long(0))
+
+	if method != "GET" {
+		cmethod := strings.clone_to_cstring(method, context.temp_allocator)
+		curl.easy_setopt(handle, .CUSTOMREQUEST, cmethod)
+	}
+	if len(body) > 0 {
+		curl.easy_setopt(handle, .POSTFIELDS, raw_data(body))
+		curl.easy_setopt(handle, .POSTFIELDSIZE, c.long(len(body)))
+	}
+
+	slist: ^curl.slist = nil
+	for h in headers {
+		ch := strings.clone_to_cstring(h, context.temp_allocator)
+		slist = curl.slist_append(slist, ch)
+	}
+	if slist != nil {
+		curl.easy_setopt(handle, .HTTPHEADER, slist)
+	}
+	defer if slist != nil {
+		curl.slist_free_all(slist)
+	}
+
+	res := curl.easy_perform(handle)
+	if res != .E_OK {
+		return Response{err = fmt.aprintf("curl perform failed: %v", res, allocator = allocator)}
+	}
+
+	code: c.long = 0
+	curl.easy_getinfo(handle, .RESPONSE_CODE, &code)
+	return Response{status = int(code), body = string(buf[:])}
+}
+
+get :: proc(url: string, headers: []string = nil, timeout_secs: int = 10, allocator := context.temp_allocator) -> Response {
+	return do_request("GET", url, headers, "", timeout_secs, allocator)
+}
+
+post :: proc(
+	url: string,
+	body: string,
+	headers: []string = nil,
+	timeout_secs: int = 10,
+	allocator := context.temp_allocator,
+) -> Response {
+	return do_request("POST", url, headers, body, timeout_secs, allocator)
+}

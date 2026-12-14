@@ -13,6 +13,7 @@ Ws_Client :: struct {
 	send_mu:      sync.Mutex,
 	workspace_id: string,
 	actor_id:     string,
+	session_id:   string,
 	presence:     string,
 	channels:     map[string]bool,
 	closed:       bool,
@@ -41,11 +42,12 @@ hub_destroy :: proc(h: ^Hub) {
 	sync.mutex_unlock(&h.mu)
 }
 
-hub_register :: proc(h: ^Hub, sock: net.TCP_Socket, actor: protocol.Actor) -> ^Ws_Client {
+hub_register :: proc(h: ^Hub, sock: net.TCP_Socket, actor: protocol.Actor, session_id := "") -> ^Ws_Client {
 	c := new(Ws_Client)
 	c.sock = sock
 	c.workspace_id = strings.clone(actor.workspace_id)
 	c.actor_id = strings.clone(actor.id)
+	c.session_id = strings.clone(session_id)
 	c.presence = "online"
 	c.channels = make(map[string]bool)
 
@@ -65,6 +67,7 @@ hub_unregister :: proc(h: ^Hub, c: ^Ws_Client) {
 	delete(c.channels)
 	delete(c.workspace_id)
 	delete(c.actor_id)
+	delete(c.session_id)
 	free(c)
 }
 
@@ -190,6 +193,36 @@ hub_disconnect_actors :: proc(h: ^Hub, actor_ids: []string) {
 	for _, c in h.clients {
 		for aid in actor_ids {
 			if c.actor_id == aid {
+				append(&targets, c)
+				break
+			}
+		}
+	}
+	sync.mutex_unlock(&h.mu)
+
+	close_frame := protocol.encode_ws_frame(.Close, nil, nil, context.temp_allocator)
+	for c in targets {
+		sync.mutex_lock(&c.send_mu)
+		c.closed = true
+		_ = protocol.send_all(c.sock, close_frame)
+		_ = net.shutdown(c.sock, .Both)
+		net.close(c.sock)
+		sync.mutex_unlock(&c.send_mu)
+	}
+}
+
+hub_disconnect_sessions :: proc(h: ^Hub, session_ids: []string) {
+	if len(session_ids) == 0 {
+		return
+	}
+	sync.mutex_lock(&h.mu)
+	targets := make([dynamic]^Ws_Client, context.temp_allocator)
+	for _, c in h.clients {
+		if c.session_id == "" {
+			continue
+		}
+		for sid in session_ids {
+			if c.session_id == sid {
 				append(&targets, c)
 				break
 			}

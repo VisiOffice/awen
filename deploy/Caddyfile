@@ -1,0 +1,20 @@
+{$AWEN_DOMAIN:chat.visioffice.app} {
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=63072000; includeSubDomains; preload"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "no-referrer"
+	}
+
+	reverse_proxy awen:8080 {
+		flush_interval -1
+	}
+}
+
+{$AWEN_LIVEKIT_DOMAIN:rtc.chat.visioffice.app} {
+	reverse_proxy livekit:7880 {
+		flush_interval -1
+	}
+}

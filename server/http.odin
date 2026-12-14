@@ -3,6 +3,7 @@ package server
 import "core:encoding/json"
 import "core:fmt"
 import "core:net"
+import "core:os"
 import "core:strconv"
 import "core:strings"
 import "core:sync"
@@ -16,6 +17,15 @@ MAX_HTTP_BODY_BYTES :: 2 * 1024 * 1024
 Config :: struct {
 	host:               string,
 	port:               int,
+	public_url:         string,
+	auth_mode:          string, // "local" | "oidc"
+	oidc_issuer:        string,
+	oidc_client_id:     string,
+	oidc_client_secret: string,
+	visioffice_orgs:    bool,
+	org_recheck_secs:   i64,
+	cookie_prefix:      string,
+	static_dir:         string,
 	database_url:       string,
 	livekit_url:        string,
 	livekit_api_key:    string,
@@ -27,6 +37,7 @@ Server :: struct {
 	cfg:         Config,
 	store:       Store,
 	hub:         Hub,
+	oidc:        OIDC_Manager,
 	listen_sock: net.TCP_Socket,
 	bound_port:  int,
 	running:     bool,
@@ -45,12 +56,19 @@ Http_Response :: struct {
 	status:       int,
 	content_type: string,
 	body:         string,
+	headers:      [][2]string,
 }
 
 server_init :: proc(srv: ^Server, cfg: Config) -> string {
 	srv.cfg = cfg
 	if srv.cfg.host == "" {
 		srv.cfg.host = "127.0.0.1"
+	}
+	if srv.cfg.auth_mode == "" {
+		srv.cfg.auth_mode = "local"
+	}
+	if srv.cfg.cookie_prefix == "" {
+		srv.cfg.cookie_prefix = "awen"
 	}
 	if srv.cfg.livekit_url == "" {
 		srv.cfg.livekit_url = "ws://localhost:7880"
@@ -98,6 +116,17 @@ server_init :: proc(srv: ^Server, cfg: Config) -> string {
 	} else {
 		srv.bound_port = srv.cfg.port
 	}
+	if srv.cfg.public_url == "" {
+		srv.cfg.public_url = fmt.aprintf("http://%s:%d", srv.cfg.host, srv.bound_port)
+	}
+
+	if oerr := oidc_init(&srv.oidc, srv.cfg); oerr != "" {
+		net.close(srv.listen_sock)
+		hub_destroy(&srv.hub)
+		store_destroy(&srv.store)
+		return oerr
+	}
+
 	srv.running = true
 	return ""
 }
@@ -119,6 +148,7 @@ server_stop :: proc(srv: ^Server) {
 		thread.destroy(srv.accept_thr)
 		srv.accept_thr = nil
 	}
+	oidc_destroy(&srv.oidc)
 	hub_destroy(&srv.hub)
 	store_destroy(&srv.store)
 }
@@ -216,7 +246,15 @@ read_http_request :: proc(sock: net.TCP_Socket) -> (req: Http_Request, ok: bool)
 		if colon := strings.index_byte(line, ':'); colon > 0 {
 			k := strings.to_lower(strings.trim_space(line[:colon]), context.temp_allocator)
 			v := strings.trim_space(line[colon + 1:])
-			req.headers[k] = v
+			if k == "cookie" {
+				if prev, exists := req.headers[k]; exists {
+					req.headers[k] = strings.concatenate({prev, "; ", v}, context.temp_allocator)
+				} else {
+					req.headers[k] = v
+				}
+			} else {
+				req.headers[k] = v
+			}
 			if k == "content-length" {
 				if parsed, pok := strconv.parse_int(v); pok && parsed >= 0 {
 					content_length = parsed
@@ -254,6 +292,10 @@ status_reason :: proc(code: int) -> string {
 		return "Created"
 	case 204:
 		return "No Content"
+	case 302:
+		return "Found"
+	case 303:
+		return "See Other"
 	case 400:
 		return "Bad Request"
 	case 401:
@@ -266,6 +308,10 @@ status_reason :: proc(code: int) -> string {
 		return "Method Not Allowed"
 	case 409:
 		return "Conflict"
+	case 501:
+		return "Not Implemented"
+	case 503:
+		return "Service Unavailable"
 	case:
 		return "Internal Server Error"
 	}
@@ -274,17 +320,63 @@ status_reason :: proc(code: int) -> string {
 @(private)
 write_http_response :: proc(sock: net.TCP_Socket, resp: Http_Response) {
 	ct := resp.content_type if resp.content_type != "" else "application/json; charset=utf-8"
-	header := fmt.tprintf(
-		"HTTP/1.1 %d %s\r\nContent-Type: %s\r\nContent-Length: %d\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: Authorization, Content-Type\r\nAccess-Control-Allow-Methods: GET, POST, PATCH, DELETE, OPTIONS\r\nConnection: close\r\n\r\n",
+	b := strings.builder_make(0, 512, context.temp_allocator)
+	fmt.sbprintf(
+		&b,
+		"HTTP/1.1 %d %s\r\nContent-Type: %s\r\nContent-Length: %d\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: Authorization, Content-Type, X-Awen-Workspace\r\nAccess-Control-Allow-Methods: GET, POST, PATCH, DELETE, OPTIONS\r\nConnection: close\r\n",
 		resp.status,
 		status_reason(resp.status),
 		ct,
 		len(resp.body),
 	)
+	for h in resp.headers {
+		fmt.sbprintf(&b, "%s: %s\r\n", h[0], h[1])
+	}
+	strings.write_string(&b, "\r\n")
+
+	header := strings.to_string(b)
 	_ = protocol.send_all(sock, transmute([]byte)header)
 	if len(resp.body) > 0 {
 		_ = protocol.send_all(sock, transmute([]byte)resp.body)
 	}
+}
+
+get_cookie :: proc(req: Http_Request, name: string) -> string {
+	raw, ok := req.headers["cookie"]
+	if !ok || raw == "" {
+		return ""
+	}
+	parts := strings.split(raw, ";", context.temp_allocator)
+	for p in parts {
+		trimmed := strings.trim_space(p)
+		if eq := strings.index_byte(trimmed, '='); eq > 0 {
+			if trimmed[:eq] == name {
+				return trimmed[eq + 1:]
+			}
+		}
+	}
+	return ""
+}
+
+// Same-origin CSRF guard for cookie-authenticated unsafe requests (matches webauth.SameOrigin).
+is_same_origin :: proc(srv: ^Server, req: Http_Request) -> bool {
+	pub := strings.trim_right(srv.cfg.public_url, "/")
+	if origin, has_origin := req.headers["origin"]; has_origin && origin != "" {
+		o := strings.trim_right(origin, "/")
+		if o == pub {
+			return true
+		}
+		if host, has_host := req.headers["host"]; has_host && host != "" {
+			if o == fmt.tprintf("https://%s", host) || o == fmt.tprintf("http://%s", host) {
+				return true
+			}
+		}
+		return false
+	}
+	if sec_fetch, has_sf := req.headers["sec-fetch-site"]; has_sf && sec_fetch != "" {
+		return sec_fetch == "same-origin" || sec_fetch == "none"
+	}
+	return true
 }
 
 @(private)
@@ -351,15 +443,54 @@ url_decode :: proc(s: string, allocator := context.temp_allocator) -> string {
 }
 
 @(private)
+serve_static_spa :: proc(static_dir: string, req_path: string) -> (resp: Http_Response, ok: bool) {
+	if static_dir == "" || strings.contains(req_path, "..") {
+		return {}, false
+	}
+	clean := strings.trim_left(req_path, "/")
+	if clean == "" {
+		clean = "index.html"
+	}
+	full := fmt.tprintf("%s/%s", strings.trim_right(static_dir, "/"), clean)
+	data, err := os.read_entire_file(full, context.temp_allocator)
+	if err != nil {
+		// SPA fallback to index.html for client-side routes (/<org-slug>/c/<channel>).
+		index_path := fmt.tprintf("%s/index.html", strings.trim_right(static_dir, "/"))
+		idx_data, ierr := os.read_entire_file(index_path, context.temp_allocator)
+		if ierr != nil {
+			return {}, false
+		}
+		return Http_Response{status = 200, content_type = "text/html; charset=utf-8", body = string(idx_data)}, true
+	}
+
+	ct := "application/octet-stream"
+	if strings.has_suffix(full, ".html") {
+		ct = "text/html; charset=utf-8"
+	} else if strings.has_suffix(full, ".js") {
+		ct = "application/javascript; charset=utf-8"
+	} else if strings.has_suffix(full, ".css") {
+		ct = "text/css; charset=utf-8"
+	} else if strings.has_suffix(full, ".svg") {
+		ct = "image/svg+xml"
+	} else if strings.has_suffix(full, ".png") {
+		ct = "image/png"
+	} else if strings.has_suffix(full, ".json") {
+		ct = "application/json; charset=utf-8"
+	}
+	return Http_Response{status = 200, content_type = ct, body = string(data)}, true
+}
+
+@(private)
 handle_websocket_upgrade :: proc(srv: ^Server, sock: net.TCP_Socket, req: Http_Request) {
 	defer net.close(sock)
 
-	token := extract_bearer_token(req)
-	actor, authed := store_authenticate(&srv.store, token)
-	if !authed {
-		write_http_response(sock, json_error(401, "unauthorized"))
+	ws_id_hint := query_param(req.query, "workspace_id")
+	auth_ctx := authenticate_request(srv, req, ws_id_hint, check_csrf = false)
+	if !auth_ctx.ok {
+		write_http_response(sock, json_error(auth_ctx.err_status, auth_ctx.err_msg))
 		return
 	}
+	actor := auth_ctx.actor
 
 	ws_key, has_key := req.headers["sec-websocket-key"]
 	if !has_key || ws_key == "" {
@@ -376,7 +507,7 @@ handle_websocket_upgrade :: proc(srv: ^Server, sock: net.TCP_Socket, req: Http_R
 		return
 	}
 
-	client := hub_register(&srv.hub, sock, actor)
+	client := hub_register(&srv.hub, sock, actor, auth_ctx.session_id)
 	defer hub_unregister(&srv.hub, client)
 
 	Hello_Frame :: struct {

@@ -1,13 +1,14 @@
 import { useState, type FormEvent } from "react";
 import { AwenApi } from "../lib/api";
-import type { SessionConfig } from "../lib/types";
+import type { AuthSessionResponse, SessionConfig } from "../lib/types";
 
 interface AuthScreenProps {
   initialServerUrl: string;
+  authProbe: AuthSessionResponse | null;
   onAuthenticated: (session: SessionConfig) => void;
 }
 
-export function AuthScreen({ initialServerUrl, onAuthenticated }: AuthScreenProps) {
+export function AuthScreen({ initialServerUrl, authProbe, onAuthenticated }: AuthScreenProps) {
   const [mode, setMode] = useState<"bootstrap" | "token">("bootstrap");
   const [serverUrl, setServerUrl] = useState(initialServerUrl);
   const [slug, setSlug] = useState("awen-hq");
@@ -17,6 +18,10 @@ export function AuthScreen({ initialServerUrl, onAuthenticated }: AuthScreenProp
   const [token, setToken] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+
+  const isOidc = authProbe?.authMode === "oidc";
+  const signinFailed = new URLSearchParams(window.location.search).get("signin") === "failed";
+  const returnParam = encodeURIComponent(window.location.pathname || "/");
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
@@ -32,17 +37,50 @@ export function AuthScreen({ initialServerUrl, onAuthenticated }: AuthScreenProp
           handle.trim(),
           displayName.trim() || handle.trim(),
         );
-        onAuthenticated({ serverUrl: cleanUrl, token: res.token });
+        onAuthenticated({ serverUrl: cleanUrl, token: res.token, mode: "token" });
       } else {
         const api = new AwenApi(cleanUrl, token.trim());
         await api.me();
-        onAuthenticated({ serverUrl: cleanUrl, token: token.trim() });
+        onAuthenticated({ serverUrl: cleanUrl, token: token.trim(), mode: "token" });
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to connect to Awen server");
     } finally {
       setBusy(false);
     }
+  }
+
+  if (isOidc) {
+    const loginHref = `${authProbe?.login || "/auth/login"}?return=${returnParam}`;
+    const signupHref = `${authProbe?.signup || "/auth/signup"}?return=${returnParam}`;
+    return (
+      <div className="auth-page">
+        <div className="auth-card">
+          <div className="brand-row">
+            <div className="brand-mark">A</div>
+            <h1 className="auth-title">Awen</h1>
+          </div>
+          <p className="auth-subtitle">
+            Humans and AI agents building in the same rooms, threads, and live-transcribed Jams.
+          </p>
+
+          {signinFailed && (
+            <div className="error-banner">
+              Sign-in did not complete. Please try again.
+            </div>
+          )}
+
+          <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+            <a className="btn btn-primary btn-full" href={loginHref} style={{ textDecoration: "none" }}>
+              Sign in with VisiOffice
+            </a>
+            <a className="btn btn-full" href={signupHref} style={{ textDecoration: "none" }}>
+              Create Account
+            </a>
+          </div>
+        </div>
+      </div>
+    );
   }
 
   return (
@@ -95,37 +133,19 @@ export function AuthScreen({ initialServerUrl, onAuthenticated }: AuthScreenProp
           <>
             <div className="field">
               <label>Workspace Slug</label>
-              <input
-                className="input"
-                required
-                value={slug}
-                onChange={(e) => setSlug(e.target.value)}
-              />
+              <input className="input" required value={slug} onChange={(e) => setSlug(e.target.value)} />
             </div>
             <div className="field">
               <label>Workspace Name</label>
-              <input
-                className="input"
-                value={workspaceName}
-                onChange={(e) => setWorkspaceName(e.target.value)}
-              />
+              <input className="input" value={workspaceName} onChange={(e) => setWorkspaceName(e.target.value)} />
             </div>
             <div className="field">
               <label>Your Handle</label>
-              <input
-                className="input"
-                required
-                value={handle}
-                onChange={(e) => setHandle(e.target.value)}
-              />
+              <input className="input" required value={handle} onChange={(e) => setHandle(e.target.value)} />
             </div>
             <div className="field">
               <label>Display Name</label>
-              <input
-                className="input"
-                value={displayName}
-                onChange={(e) => setDisplayName(e.target.value)}
-              />
+              <input className="input" value={displayName} onChange={(e) => setDisplayName(e.target.value)} />
             </div>
           </>
         ) : (

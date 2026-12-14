@@ -1,12 +1,24 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ClipboardEvent,
+  type DragEvent,
+  type KeyboardEvent,
+} from "react";
 import {
   Bot,
+  ExternalLink,
   FileText,
   Hash,
   Lock,
   LogOut,
+  MessageCircle,
   MessageSquare,
   Paperclip,
+  Pencil,
   Plus,
   Radio,
   Search,
@@ -17,12 +29,14 @@ import {
 } from "lucide-react";
 import { AuthScreen } from "./components/AuthScreen";
 import { JamPanel } from "./components/JamPanel";
+import { MarkdownBody } from "./components/MarkdownBody";
 import { AddMemberModal, CreateChannelModal, SearchModal, SpawnAgentModal } from "./components/Modals";
 import { ThreadPanel } from "./components/ThreadPanel";
 import { AwenApi } from "./lib/api";
 import type {
   Actor,
   Attachment,
+  AuthSessionResponse,
   AwenEvent,
   Channel,
   Jam,
@@ -39,18 +53,26 @@ import { AwenSocket, type WsStatus } from "./lib/ws";
 const SESSION_KEY = "awen_web_session_v1";
 const QUICK_REACTIONS = ["👍", "🚀", "🔥", "👀", "✅"];
 
-function loadSession(): SessionConfig | null {
+function loadLocalSession(): SessionConfig | null {
   try {
     const raw = localStorage.getItem(SESSION_KEY);
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as SessionConfig;
+    const parsed = JSON.parse(raw) as Partial<SessionConfig>;
     if (parsed && typeof parsed.token === "string" && parsed.token) {
-      return { serverUrl: parsed.serverUrl || "", token: parsed.token };
+      return { serverUrl: parsed.serverUrl || "", token: parsed.token, mode: "token" };
     }
   } catch {
     // ignore corrupt storage
   }
   return null;
+}
+
+function parseUrlPath(): { orgSlug: string; channelName: string } {
+  const parts = window.location.pathname.split("/").filter(Boolean);
+  if (parts.length === 0) return { orgSlug: "", channelName: "" };
+  const orgSlug = decodeURIComponent(parts[0]);
+  const channelName = parts[1] === "c" && parts[2] ? decodeURIComponent(parts[2]) : "";
+  return { orgSlug, channelName };
 }
 
 function formatTime(unixSec: number): string {
@@ -65,10 +87,13 @@ function formatBytes(bytes: number): string {
 }
 
 export function App() {
-  const [session, setSession] = useState<SessionConfig | null>(() => loadSession());
+  const [authProbe, setAuthProbe] = useState<AuthSessionResponse | null>(null);
+  const [probing, setProbing] = useState(true);
+  const [session, setSession] = useState<SessionConfig | null>(null);
   const [wsStatus, setWsStatus] = useState<WsStatus>("disconnected");
   const [me, setMe] = useState<Actor | null>(null);
-  const [workspace, setWorkspace] = useState<Workspace | null>(null);
+  const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
+  const [activeWorkspaceId, setActiveWorkspaceId] = useState<string>("");
   const [actors, setActors] = useState<Actor[]>([]);
   const [channels, setChannels] = useState<Channel[]>([]);
   const [activeChannelId, setActiveChannelId] = useState<string>("");
@@ -84,8 +109,10 @@ export function App() {
   const [joinedJam, setJoinedJam] = useState<JamJoinResponse | null>(null);
   const [jamTranscripts, setJamTranscripts] = useState<JamTranscript[]>([]);
 
-  // Composer & modals
+  // Composer, inline editing & modals
   const [draft, setDraft] = useState("");
+  const [editingMsgId, setEditingMsgId] = useState<string | null>(null);
+  const [editingDraft, setEditingDraft] = useState("");
   const [pendingAttachments, setPendingAttachments] = useState<Attachment[]>([]);
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState("");
@@ -101,9 +128,49 @@ export function App() {
   const lastTypingSentRef = useRef<number>(0);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
 
+  // Initial probe of /api/auth/session (detects OIDC cookie session OR local mode).
+  useEffect(() => {
+    let cancelled = false;
+    const probeApi = new AwenApi("", "");
+    probeApi
+      .getAuthSession()
+      .then((res) => {
+        if (cancelled) return;
+        setAuthProbe(res);
+        if (res.signedIn) {
+          setSession({ serverUrl: "", token: "", mode: "cookie" });
+          if (res.workspaces && res.workspaces.length > 0) {
+            setWorkspaces(res.workspaces);
+            const { orgSlug } = parseUrlPath();
+            const match = res.workspaces.find((w) => w.slug === orgSlug);
+            setActiveWorkspaceId(match ? match.id : res.workspaces[0].id);
+          }
+        } else if (res.authMode === "local") {
+          const saved = loadLocalSession();
+          if (saved) setSession(saved);
+        }
+      })
+      .catch(() => {
+        if (cancelled) return;
+        const saved = loadLocalSession();
+        if (saved) setSession(saved);
+      })
+      .finally(() => {
+        if (!cancelled) setProbing(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   const api = useMemo(
     () => (session ? new AwenApi(session.serverUrl, session.token) : null),
     [session],
+  );
+
+  const workspace = useMemo(
+    () => workspaces.find((w) => w.id === activeWorkspaceId) ?? workspaces[0] ?? null,
+    [workspaces, activeWorkspaceId],
   );
 
   const actorsById = useMemo(() => {
@@ -127,20 +194,46 @@ export function App() {
     return activeMessages.find((m) => m.id === openThreadId) ?? null;
   }, [openThreadId, activeMessages]);
 
-  const handleSignOut = useCallback(() => {
-    localStorage.removeItem(SESSION_KEY);
+  // Sync browser URL path to /<org-slug>/c/<channel-name> (path-based org routing).
+  useEffect(() => {
+    if (!workspace) return;
+    const desired = activeChannel
+      ? `/${encodeURIComponent(workspace.slug)}/c/${encodeURIComponent(activeChannel.name)}`
+      : `/${encodeURIComponent(workspace.slug)}`;
+    if (window.location.pathname !== desired) {
+      window.history.replaceState(null, "", desired);
+    }
+  }, [workspace, activeChannel]);
+
+  const handleSignOut = useCallback(async () => {
     socketRef.current?.close();
     socketRef.current = null;
+
+    if (session?.mode === "cookie" && api) {
+      try {
+        const res = await api.logout();
+        if (res.signout_url && res.signout_url !== "/") {
+          window.location.href = res.signout_url;
+          return;
+        }
+      } catch {
+        // fall through to local cleanup
+      }
+    }
+
+    localStorage.removeItem(SESSION_KEY);
     setSession(null);
     setMe(null);
-    setWorkspace(null);
+    setWorkspaces([]);
+    setActiveWorkspaceId("");
     setActors([]);
     setChannels([]);
     setActiveChannelId("");
     setMessagesByChannel({});
+    setReactionsByMsg({});
     setJoinedJam(null);
     setOpenThreadId(null);
-  }, []);
+  }, [session, api]);
 
   // Global Cmd/Ctrl+K search shortcut
   useEffect(() => {
@@ -175,7 +268,7 @@ export function App() {
     return () => window.clearInterval(timer);
   }, []);
 
-  // Load workspace bootstrap data on session change
+  // Load active workspace data on session or activeWorkspaceId change
   useEffect(() => {
     if (!api || !session) return;
     let cancelled = false;
@@ -183,21 +276,45 @@ export function App() {
 
     async function hydrate() {
       try {
-        const identity = await api!.me();
+        const identity = await api!.me(activeWorkspaceId || undefined);
         if (cancelled) return;
         setMe(identity.actor);
-        setWorkspace(identity.workspace);
+        const wsList =
+          identity.workspaces && identity.workspaces.length > 0 ? identity.workspaces : [identity.workspace];
+        setWorkspaces(wsList);
+        if (!activeWorkspaceId) {
+          const { orgSlug } = parseUrlPath();
+          const match = wsList.find((w) => w.slug === orgSlug);
+          setActiveWorkspaceId(match ? match.id : identity.workspace.id);
+        }
 
+        const wsId = identity.workspace.id;
         const [actorRes, channelRes] = await Promise.all([
-          api!.listActors(identity.workspace.id),
-          api!.listChannels(identity.workspace.id),
+          api!.listActors(wsId),
+          api!.listChannels(wsId),
         ]);
         if (cancelled) return;
         setActors(actorRes.actors ?? []);
         const chs = channelRes.channels ?? [];
         setChannels(chs);
+
+        // Hydrate server-computed unread counts!
+        const unreads: Record<string, number> = {};
+        for (const ch of chs) {
+          if (ch.unread_count && ch.unread_count > 0) {
+            unreads[ch.id] = ch.unread_count;
+          }
+        }
+        setUnreadByChannel(unreads);
+
         if (chs.length > 0) {
-          setActiveChannelId((prev) => (prev && chs.some((c) => c.id === prev) ? prev : chs[0].id));
+          const { channelName } = parseUrlPath();
+          const byUrl = channelName ? chs.find((c) => c.name === channelName) : undefined;
+          setActiveChannelId((prev) =>
+            prev && chs.some((c) => c.id === prev) ? prev : (byUrl?.id ?? chs[0].id),
+          );
+        } else {
+          setActiveChannelId("");
         }
       } catch (err) {
         if (!cancelled) {
@@ -210,9 +327,9 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, [api, session]);
+  }, [api, session, activeWorkspaceId]);
 
-  // Load messages & active Jam whenever activeChannelId changes
+  // Load messages, hydrated reactions, active Jam, and mark-read when activeChannelId changes
   useEffect(() => {
     if (!api || !activeChannelId) return;
     let cancelled = false;
@@ -230,11 +347,23 @@ export function App() {
     ])
       .then(([msgRes, jamRes]) => {
         if (cancelled) return;
-        setMessagesByChannel((prev) => ({ ...prev, [activeChannelId]: msgRes.messages ?? [] }));
+        const msgs = msgRes.messages ?? [];
+        setMessagesByChannel((prev) => ({ ...prev, [activeChannelId]: msgs }));
+        setReactionsByMsg((prev) => {
+          const next = { ...prev };
+          for (const m of msgs) {
+            if (m.reactions) next[m.id] = m.reactions;
+          }
+          return next;
+        });
         setActiveJamByChannel((prev) => ({
           ...prev,
           [activeChannelId]: jamRes.active ? jamRes.jam : null,
         }));
+        const lastSeq = msgs.length > 0 ? msgs[msgs.length - 1].seq : 0;
+        if (lastSeq > 0) {
+          void api.markRead(activeChannelId, lastSeq).catch(() => {});
+        }
       })
       .catch(() => {
         // handled by UI
@@ -295,131 +424,153 @@ export function App() {
   const meRef = useRef(me);
   meRef.current = me;
 
-  const handleEvent = useCallback((evt: AwenEvent) => {
-    let payload: unknown = null;
-    try {
-      payload = JSON.parse(evt.payload_json);
-    } catch {
-      return;
-    }
-
-    switch (evt.type) {
-      case "channel.created": {
-        const ch = payload as Channel;
-        setChannels((prev) => (prev.some((c) => c.id === ch.id) ? prev : [...prev, ch]));
-        socketRef.current?.subscribe([ch.id]);
-        break;
+  const handleEvent = useCallback(
+    (evt: AwenEvent) => {
+      let payload: unknown = null;
+      try {
+        payload = JSON.parse(evt.payload_json);
+      } catch {
+        return;
       }
 
-      case "message.created": {
-        const msg = payload as Message;
-        if (msg.thread_root_id) {
-          setMessagesByChannel((prev) => {
-            const list = prev[msg.channel_id] ?? [];
+      switch (evt.type) {
+        case "channel.created": {
+          const ch = payload as Channel;
+          setChannels((prev) => (prev.some((c) => c.id === ch.id) ? prev : [...prev, ch]));
+          socketRef.current?.subscribe([ch.id]);
+          break;
+        }
+
+        case "message.created": {
+          const msg = payload as Message;
+          if (msg.thread_root_id) {
+            setMessagesByChannel((prev) => {
+              const list = prev[msg.channel_id] ?? [];
+              return {
+                ...prev,
+                [msg.channel_id]: list.map((m) =>
+                  m.id === msg.thread_root_id ? { ...m, reply_count: m.reply_count + 1 } : m,
+                ),
+              };
+            });
+            if (openThreadRef.current === msg.thread_root_id) {
+              setThreadReplies((prev) => (prev.some((r) => r.id === msg.id) ? prev : [...prev, msg]));
+            }
+          } else {
+            setMessagesByChannel((prev) => {
+              const list = prev[msg.channel_id] ?? [];
+              if (list.some((m) => m.id === msg.id)) return prev;
+              return { ...prev, [msg.channel_id]: [...list, msg] };
+            });
+            if (msg.channel_id === activeChannelRef.current) {
+              void api?.markRead(msg.channel_id, msg.seq).catch(() => {});
+            } else if (msg.author_id !== meRef.current?.id) {
+              setUnreadByChannel((prev) => ({
+                ...prev,
+                [msg.channel_id]: (prev[msg.channel_id] ?? 0) + 1,
+              }));
+            }
+          }
+          break;
+        }
+
+        case "message.updated": {
+          const msg = payload as Message;
+          setMessagesByChannel((prev) => ({
+            ...prev,
+            [msg.channel_id]: (prev[msg.channel_id] ?? []).map((m) => (m.id === msg.id ? msg : m)),
+          }));
+          break;
+        }
+
+        case "message.deleted": {
+          const del = payload as { message_id: string; channel_id: string };
+          setMessagesByChannel((prev) => ({
+            ...prev,
+            [del.channel_id]: (prev[del.channel_id] ?? []).filter((m) => m.id !== del.message_id),
+          }));
+          break;
+        }
+
+        case "reaction.added": {
+          const rx = payload as Reaction;
+          setReactionsByMsg((prev) => {
+            const list = prev[rx.message_id] ?? [];
+            if (list.some((r) => r.actor_id === rx.actor_id && r.emoji === rx.emoji)) return prev;
+            return { ...prev, [rx.message_id]: [...list, rx] };
+          });
+          break;
+        }
+
+        case "reaction.removed": {
+          const rx = payload as Reaction;
+          setReactionsByMsg((prev) => {
+            const list = prev[rx.message_id] ?? [];
             return {
               ...prev,
-              [msg.channel_id]: list.map((m) =>
-                m.id === msg.thread_root_id ? { ...m, reply_count: m.reply_count + 1 } : m,
-              ),
+              [rx.message_id]: list.filter((r) => !(r.actor_id === rx.actor_id && r.emoji === rx.emoji)),
             };
           });
-          if (openThreadRef.current === msg.thread_root_id) {
-            setThreadReplies((prev) => (prev.some((r) => r.id === msg.id) ? prev : [...prev, msg]));
+          break;
+        }
+
+        case "jam.started": {
+          const jam = payload as Jam;
+          setActiveJamByChannel((prev) => ({ ...prev, [jam.channel_id]: jam }));
+          break;
+        }
+
+        case "jam.ended": {
+          const jam = payload as Jam;
+          setActiveJamByChannel((prev) => ({ ...prev, [jam.channel_id]: null }));
+          if (joinedJamRef.current?.jam.id === jam.id) {
+            setJoinedJam(null);
           }
-        } else {
-          setMessagesByChannel((prev) => {
-            const list = prev[msg.channel_id] ?? [];
-            if (list.some((m) => m.id === msg.id)) return prev;
-            return { ...prev, [msg.channel_id]: [...list, msg] };
-          });
-          if (msg.channel_id !== activeChannelRef.current && msg.author_id !== meRef.current?.id) {
-            setUnreadByChannel((prev) => ({
+          break;
+        }
+
+        case "jam.transcript": {
+          const tr = payload as JamTranscript;
+          if (joinedJamRef.current?.jam.id === tr.jam_id) {
+            setJamTranscripts((prev) => (prev.some((x) => x.id === tr.id) ? prev : [...prev, tr]));
+          }
+          break;
+        }
+      }
+    },
+    [api],
+  );
+
+  // Connect live WebSocket when session + workspace are ready
+  useEffect(() => {
+    if (!session || !workspace) return;
+    const sock = new AwenSocket(
+      session.serverUrl,
+      session.token,
+      {
+        onStatus: setWsStatus,
+        onFrame: (frame: WsServerFrame) => {
+          if (frame.op === "event") {
+            handleEvent(frame.event);
+          } else if (frame.op === "ephemeral" && frame.type === "typing" && frame.channel_id) {
+            if (frame.actor_id === meRef.current?.id) return;
+            const cid = frame.channel_id;
+            setTypingByChannel((prev) => ({
               ...prev,
-              [msg.channel_id]: (prev[msg.channel_id] ?? 0) + 1,
+              [cid]: { ...(prev[cid] ?? {}), [frame.actor_id]: Date.now() },
             }));
           }
-        }
-        break;
-      }
-
-      case "message.updated": {
-        const msg = payload as Message;
-        setMessagesByChannel((prev) => ({
-          ...prev,
-          [msg.channel_id]: (prev[msg.channel_id] ?? []).map((m) => (m.id === msg.id ? msg : m)),
-        }));
-        break;
-      }
-
-      case "message.deleted": {
-        const del = payload as { message_id: string; channel_id: string };
-        setMessagesByChannel((prev) => ({
-          ...prev,
-          [del.channel_id]: (prev[del.channel_id] ?? []).filter((m) => m.id !== del.message_id),
-        }));
-        break;
-      }
-
-      case "reaction.added": {
-        const rx = payload as Reaction;
-        setReactionsByMsg((prev) => {
-          const list = prev[rx.message_id] ?? [];
-          if (list.some((r) => r.actor_id === rx.actor_id && r.emoji === rx.emoji)) return prev;
-          return { ...prev, [rx.message_id]: [...list, rx] };
-        });
-        break;
-      }
-
-      case "jam.started": {
-        const jam = payload as Jam;
-        setActiveJamByChannel((prev) => ({ ...prev, [jam.channel_id]: jam }));
-        break;
-      }
-
-      case "jam.ended": {
-        const jam = payload as Jam;
-        setActiveJamByChannel((prev) => ({ ...prev, [jam.channel_id]: null }));
-        if (joinedJamRef.current?.jam.id === jam.id) {
-          setJoinedJam(null);
-        }
-        break;
-      }
-
-      case "jam.transcript": {
-        const tr = payload as JamTranscript;
-        if (joinedJamRef.current?.jam.id === tr.jam_id) {
-          setJamTranscripts((prev) => (prev.some((x) => x.id === tr.id) ? prev : [...prev, tr]));
-        }
-        break;
-      }
-    }
-  }, []);
-
-  // Connect live WebSocket when session is active
-  useEffect(() => {
-    if (!session) return;
-    const sock = new AwenSocket(session.serverUrl, session.token, {
-      onStatus: setWsStatus,
-      onFrame: (frame: WsServerFrame) => {
-        if (frame.op === "event") {
-          handleEvent(frame.event);
-        } else if (frame.op === "ephemeral" && frame.type === "typing" && frame.channel_id) {
-          if (frame.actor_id === meRef.current?.id) return;
-          const cid = frame.channel_id;
-          setTypingByChannel((prev) => ({
-            ...prev,
-            [cid]: { ...(prev[cid] ?? {}), [frame.actor_id]: Date.now() },
-          }));
-        }
+        },
       },
-    });
+      workspace.id,
+    );
     socketRef.current = sock;
     sock.connect();
     return () => {
       sock.close();
       socketRef.current = null;
     };
-  }, [session, handleEvent]);
+  }, [session, workspace?.id, handleEvent]);
 
   // Auto-scroll timeline on new messages
   useEffect(() => {
@@ -479,6 +630,35 @@ export function App() {
     }
   }
 
+  async function saveEdit(msgId: string) {
+    if (!api || !editingDraft.trim()) return;
+    const updated = await api.editMessage(msgId, editingDraft.trim());
+    setMessagesByChannel((prev) => ({
+      ...prev,
+      [updated.channel_id]: (prev[updated.channel_id] ?? []).map((m) => (m.id === updated.id ? updated : m)),
+    }));
+    setEditingMsgId(null);
+    setEditingDraft("");
+  }
+
+  async function toggleReaction(msgId: string, emoji: string) {
+    if (!api || !me) return;
+    const existing = (reactionsByMsg[msgId] ?? []).some((r) => r.actor_id === me.id && r.emoji === emoji);
+    if (existing) {
+      await api.removeReaction(msgId, emoji);
+    } else {
+      await api.addReaction(msgId, emoji);
+    }
+  }
+
+  async function openDirectMessage(targetActor: Actor) {
+    if (!api || !workspace || targetActor.id === me?.id) return;
+    const dm = await api.createOrGetDm(workspace.id, [targetActor.id]);
+    setChannels((prev) => (prev.some((c) => c.id === dm.id) ? prev : [...prev, dm]));
+    setActiveChannelId(dm.id);
+    setOpenThreadId(null);
+  }
+
   function onComposerKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
@@ -500,12 +680,23 @@ export function App() {
     setActiveJamByChannel((prev) => ({ ...prev, [activeChannel.id]: res.jam }));
   }
 
+  if (probing) {
+    return (
+      <div className="auth-page">
+        <div style={{ color: "var(--text-secondary)", fontSize: 14 }}>Loading Awen...</div>
+      </div>
+    );
+  }
+
   if (!session) {
     return (
       <AuthScreen
         initialServerUrl=""
+        authProbe={authProbe}
         onAuthenticated={(cfg) => {
-          localStorage.setItem(SESSION_KEY, JSON.stringify(cfg));
+          if (cfg.mode === "token") {
+            localStorage.setItem(SESSION_KEY, JSON.stringify(cfg));
+          }
           setSession(cfg);
         }}
       />
@@ -521,9 +712,9 @@ export function App() {
           </h2>
           <div className="error-banner">{bootError}</div>
           <p className="auth-subtitle">
-            Make sure <code>./build/awen-server</code> is running, or sign in with a fresh workspace/token.
+            Make sure <code>awen-server</code> is reachable, or sign in again.
           </p>
-          <button type="button" className="btn btn-primary btn-full" onClick={handleSignOut}>
+          <button type="button" className="btn btn-primary btn-full" onClick={() => void handleSignOut()}>
             Back to Sign In
           </button>
         </div>
@@ -531,6 +722,8 @@ export function App() {
     );
   }
 
+  const roomChannels = channels.filter((c) => c.kind === "public" || c.kind === "private");
+  const dmChannels = channels.filter((c) => c.kind === "dm" || c.kind === "group_dm");
   const humans = actors.filter((a) => a.kind === "human");
   const agents = actors.filter((a) => a.kind === "agent");
   const typingNames = Object.keys(typingByChannel[activeChannelId] ?? {}).map(
@@ -543,11 +736,31 @@ export function App() {
       {/* Left Sidebar */}
       <aside className="sidebar">
         <div className="sidebar-header">
-          <div style={{ minWidth: 0 }}>
-            <div className="ws-name">{workspace?.name ?? "Loading..."}</div>
+          <div style={{ minWidth: 0, flex: 1 }}>
+            {workspaces.length > 1 ? (
+              <select
+                className="ws-select"
+                value={workspace?.id ?? ""}
+                onChange={(e) => {
+                  setActiveWorkspaceId(e.target.value);
+                  setActiveChannelId("");
+                  setOpenThreadId(null);
+                  setJoinedJam(null);
+                }}
+              >
+                {workspaces.map((w) => (
+                  <option key={w.id} value={w.id}>
+                    {w.name}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <div className="ws-name">{workspace?.name ?? "Loading..."}</div>
+            )}
             <div className="ws-status">
               <span className={`status-dot ${wsStatus}`} />
               <span>{wsStatus === "connected" ? "Live WS" : wsStatus}</span>
+              {workspace?.role && <span>· {workspace.role}</span>}
             </div>
           </div>
           <div className="brand-mark" style={{ width: 28, height: 28, fontSize: 13 }}>
@@ -569,7 +782,7 @@ export function App() {
               <Plus size={14} />
             </button>
           </div>
-          {channels.map((ch) => {
+          {roomChannels.map((ch) => {
             const unread = unreadByChannel[ch.id] ?? 0;
             const liveJam = activeJamByChannel[ch.id];
             return (
@@ -590,6 +803,32 @@ export function App() {
             );
           })}
 
+          {dmChannels.length > 0 && (
+            <>
+              <div className="section-header" style={{ marginTop: 10 }}>
+                <span>Direct Messages</span>
+              </div>
+              {dmChannels.map((ch) => {
+                const unread = unreadByChannel[ch.id] ?? 0;
+                return (
+                  <button
+                    key={ch.id}
+                    type="button"
+                    className={`nav-item ${ch.id === activeChannelId ? "active" : ""}`}
+                    onClick={() => {
+                      setActiveChannelId(ch.id);
+                      setOpenThreadId(null);
+                    }}
+                  >
+                    <MessageCircle size={14} />
+                    <span className="nav-label">{ch.name}</span>
+                    {unread > 0 && <span className="unread-pill">{unread}</span>}
+                  </button>
+                );
+              })}
+            </>
+          )}
+
           <div className="section-header" style={{ marginTop: 10 }}>
             <span>AI Agents ({agents.length})</span>
             {me?.kind === "human" && (
@@ -604,25 +843,48 @@ export function App() {
             </div>
           ) : (
             agents.map((a) => (
-              <div key={a.id} className={`actor-row ${a.status === "revoked" ? "revoked" : ""}`}>
+              <button
+                key={a.id}
+                type="button"
+                className={`actor-row actor-btn ${a.status === "revoked" ? "revoked" : ""}`}
+                title="Click to DM agent"
+                onClick={() => void openDirectMessage(a)}
+              >
                 <div className="avatar agent">
                   <Bot size={13} />
                 </div>
                 <span className="nav-label">{a.display_name}</span>
                 <span className="badge badge-agent">@{a.handle}</span>
-              </div>
+              </button>
             ))
           )}
 
           <div className="section-header" style={{ marginTop: 10 }}>
-            <span>Humans ({humans.length})</span>
+            <span>People ({humans.length})</span>
+            {authProbe?.visiofficeOrgs && authProbe.accountsConsoleUrl && (
+              <a
+                href={authProbe.accountsConsoleUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="icon-btn"
+                title="Manage people & invites on accounts.visioffice.app"
+              >
+                <ExternalLink size={12} />
+              </a>
+            )}
           </div>
           {humans.map((h) => (
-            <div key={h.id} className={`actor-row ${h.status === "revoked" ? "revoked" : ""}`}>
+            <button
+              key={h.id}
+              type="button"
+              className={`actor-row actor-btn ${h.status === "revoked" ? "revoked" : ""}`}
+              title={h.id === me?.id ? "You" : `Click to DM ${h.display_name}`}
+              onClick={() => void openDirectMessage(h)}
+            >
               <div className="avatar">{h.display_name.slice(0, 1).toUpperCase()}</div>
               <span className="nav-label">{h.display_name}</span>
               <span style={{ fontSize: 11, color: "var(--text-muted)" }}>@{h.handle}</span>
-            </div>
+            </button>
           ))}
         </div>
 
@@ -638,30 +900,34 @@ export function App() {
               <div style={{ fontSize: 11, color: "var(--text-muted)" }}>@{me?.handle}</div>
             </div>
           </div>
-          <button type="button" className="icon-btn" title="Sign Out" onClick={handleSignOut}>
+          <button type="button" className="icon-btn" title="Sign Out" onClick={() => void handleSignOut()}>
             <LogOut size={15} />
           </button>
         </div>
       </aside>
 
       {/* Main Channel Stage */}
-      <main
-        className="main-stage"
-        onDragOver={(e) => e.preventDefault()}
-        onDrop={handleDrop}
-      >
+      <main className="main-stage" onDragOver={(e) => e.preventDefault()} onDrop={handleDrop}>
         <header className="channel-header">
           <div className="channel-title-wrap">
-            {activeChannel?.kind === "private" ? <Lock size={16} /> : <Hash size={16} />}
+            {activeChannel?.kind === "dm" || activeChannel?.kind === "group_dm" ? (
+              <MessageCircle size={16} />
+            ) : activeChannel?.kind === "private" ? (
+              <Lock size={16} />
+            ) : (
+              <Hash size={16} />
+            )}
             <span className="channel-name">{activeChannel?.name ?? "Select a channel"}</span>
             {activeChannel?.topic && <span className="channel-topic">— {activeChannel.topic}</span>}
           </div>
 
           {activeChannel && (
             <div className="header-actions">
-              <button type="button" className="btn btn-sm" onClick={() => setShowAddMember(true)}>
-                <UserPlus size={14} /> Add Member
-              </button>
+              {(activeChannel.kind === "public" || activeChannel.kind === "private") && (
+                <button type="button" className="btn btn-sm" onClick={() => setShowAddMember(true)}>
+                  <UserPlus size={14} /> Add Member
+                </button>
+              )}
               <button
                 type="button"
                 className={`btn btn-sm ${activeJamInChannel ? "btn-green" : ""}`}
@@ -688,10 +954,10 @@ export function App() {
         <div className="messages-scroll">
           {activeMessages.length === 0 ? (
             <div className="empty-state">
-              <h3>Welcome to #{activeChannel?.name ?? "awen"}</h3>
+              <h3>Welcome to {activeChannel?.kind === "dm" ? activeChannel.name : `#${activeChannel?.name ?? "awen"}`}</h3>
               <p>
-                Post a message, start a LiveKit Jam, or spawn an AI agent from the sidebar and connect it via{" "}
-                <code>awen mcp</code>.
+                Post a message (Markdown &amp; fenced code supported), drag/paste files, start a LiveKit Jam, or spawn an
+                AI agent via <code>awen mcp</code>.
               </p>
             </div>
           ) : (
@@ -699,9 +965,12 @@ export function App() {
               const author = actorsById[msg.author_id];
               const isAgent = author?.kind === "agent";
               const msgReactions = reactionsByMsg[msg.id] ?? [];
-              const grouped = new Map<string, number>();
+              const grouped = new Map<string, { count: number; mine: boolean }>();
               for (const r of msgReactions) {
-                grouped.set(r.emoji, (grouped.get(r.emoji) ?? 0) + 1);
+                const cur = grouped.get(r.emoji) ?? { count: 0, mine: false };
+                cur.count += 1;
+                if (r.actor_id === me?.id) cur.mine = true;
+                grouped.set(r.emoji, cur);
               }
 
               return (
@@ -720,7 +989,29 @@ export function App() {
                       <span className="message-time">{formatTime(msg.created_at)}</span>
                       {msg.edited_at ? <span className="message-time">(edited)</span> : null}
                     </div>
-                    {msg.body && <div className="message-body">{msg.body}</div>}
+
+                    {editingMsgId === msg.id ? (
+                      <div style={{ display: "flex", gap: 6, marginTop: 4 }}>
+                        <input
+                          className="input"
+                          autoFocus
+                          value={editingDraft}
+                          onChange={(e) => setEditingDraft(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") void saveEdit(msg.id);
+                            if (e.key === "Escape") setEditingMsgId(null);
+                          }}
+                        />
+                        <button type="button" className="btn btn-primary btn-sm" onClick={() => void saveEdit(msg.id)}>
+                          Save
+                        </button>
+                        <button type="button" className="btn btn-sm" onClick={() => setEditingMsgId(null)}>
+                          Cancel
+                        </button>
+                      </div>
+                    ) : (
+                      msg.body && <MarkdownBody text={msg.body} />
+                    )}
 
                     {msg.attachments && msg.attachments.length > 0 && (
                       <div className="attachments-grid">
@@ -757,15 +1048,15 @@ export function App() {
 
                     {(grouped.size > 0 || msg.reply_count > 0) && (
                       <div className="message-footer">
-                        {Array.from(grouped.entries()).map(([emoji, count]) => (
+                        {Array.from(grouped.entries()).map(([emoji, info]) => (
                           <button
                             key={emoji}
                             type="button"
-                            className="reaction-pill"
-                            onClick={() => void api?.addReaction(msg.id, emoji)}
+                            className={`reaction-pill ${info.mine ? "mine" : ""}`}
+                            onClick={() => void toggleReaction(msg.id, emoji)}
                           >
                             <span>{emoji}</span>
-                            <span>{count}</span>
+                            <span>{info.count}</span>
                           </button>
                         ))}
                         {msg.reply_count > 0 && (
@@ -792,7 +1083,7 @@ export function App() {
                         type="button"
                         className="icon-btn"
                         title={`React ${emoji}`}
-                        onClick={() => void api?.addReaction(msg.id, emoji)}
+                        onClick={() => void toggleReaction(msg.id, emoji)}
                       >
                         <span style={{ fontSize: 13 }}>{emoji}</span>
                       </button>
@@ -809,14 +1100,27 @@ export function App() {
                       <MessageSquare size={14} />
                     </button>
                     {msg.author_id === me?.id && (
-                      <button
-                        type="button"
-                        className="icon-btn"
-                        title="Delete Message"
-                        onClick={() => void api?.deleteMessage(msg.id)}
-                      >
-                        <Trash2 size={14} />
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          title="Edit Message"
+                          onClick={() => {
+                            setEditingMsgId(msg.id);
+                            setEditingDraft(msg.body);
+                          }}
+                        >
+                          <Pencil size={13} />
+                        </button>
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          title="Delete Message"
+                          onClick={() => void api?.deleteMessage(msg.id)}
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      </>
                     )}
                   </div>
                 </div>
@@ -881,7 +1185,7 @@ export function App() {
               rows={1}
               placeholder={
                 activeChannel
-                  ? `Message #${activeChannel.name} (Enter to send, paste/drop files)`
+                  ? `Message ${activeChannel.kind === "dm" ? activeChannel.name : `#${activeChannel.name}`} (Enter to send, paste/drop files)`
                   : "Select a channel"
               }
               value={draft}

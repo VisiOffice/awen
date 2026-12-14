@@ -954,3 +954,50 @@ button {
   font-size: 12px;
 }
 
+.inline-code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12.5px;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  color: #c7d2fe;
+}
+
+.msg-link {
+  color: #7dd3fc;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.actor-btn {
+  width: 100%;
+  border: none;
+  background: transparent;
+  text-align: left;
+  transition: background 0.1s;
+}
+
+.actor-btn:hover {
+  background: var(--bg-surface);
+  color: var(--text-primary);
+}
+
+.ws-select {
+  width: 100%;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 4px 7px;
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--text-primary);
+  outline: none;
+}
+
+.reaction-pill.mine {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+

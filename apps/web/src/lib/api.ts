@@ -1,6 +1,7 @@
 import type {
   Actor,
   AgentCreateResponse,
+  AuthSessionResponse,
   AwenEvent,
   BootstrapResponse,
   Channel,
@@ -23,17 +24,21 @@ export class AwenApi {
     this.token = token;
   }
 
-  private async request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  private async request<T>(method: string, path: string, body?: unknown, workspaceId?: string): Promise<T> {
     const headers: Record<string, string> = {
       "Content-Type": "application/json",
     };
     if (this.token) {
       headers.Authorization = `Bearer ${this.token}`;
     }
+    if (workspaceId) {
+      headers["X-Awen-Workspace"] = workspaceId;
+    }
 
     const res = await fetch(`${this.baseUrl}${path}`, {
       method,
       headers,
+      credentials: "include",
       body: body !== undefined ? JSON.stringify(body) : undefined,
     });
 
@@ -43,6 +48,18 @@ export class AwenApi {
       throw new Error(parsed?.error || `HTTP ${res.status}`);
     }
     return parsed as T;
+  }
+
+  getAuthSession() {
+    return this.request<AuthSessionResponse>("GET", "/api/auth/session");
+  }
+
+  logout() {
+    return this.request<{ ok: boolean; signout_url: string }>("POST", "/auth/logout", {});
+  }
+
+  listWorkspaces() {
+    return this.request<{ workspaces: Workspace[] }>("GET", "/v1/workspaces");
   }
 
   health() {
@@ -58,8 +75,13 @@ export class AwenApi {
     });
   }
 
-  me() {
-    return this.request<{ actor: Actor; workspace: Workspace }>("GET", "/v1/me");
+  me(workspaceId?: string) {
+    return this.request<{ actor: Actor; workspace: Workspace; workspaces?: Workspace[] }>(
+      "GET",
+      "/v1/me",
+      undefined,
+      workspaceId,
+    );
   }
 
   listActors(workspaceId: string) {
@@ -89,6 +111,12 @@ export class AwenApi {
       name,
       kind,
       topic,
+    });
+  }
+
+  createOrGetDm(workspaceId: string, participant_actor_ids: string[]) {
+    return this.request<Channel>("POST", `/v1/workspaces/${workspaceId}/dms`, {
+      participant_actor_ids,
     });
   }
 
@@ -154,6 +182,10 @@ export class AwenApi {
 
   addReaction(messageId: string, emoji: string) {
     return this.request<Reaction>("POST", `/v1/messages/${messageId}/reactions`, { emoji });
+  }
+
+  removeReaction(messageId: string, emoji: string) {
+    return this.request<AwenEvent>("DELETE", `/v1/messages/${messageId}/reactions/${encodeURIComponent(emoji)}`);
   }
 
   sendTyping(channelId: string) {

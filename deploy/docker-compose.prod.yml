@@ -1,0 +1,77 @@
+services:
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      AWEN_DOMAIN: ${AWEN_DOMAIN:-chat.visioffice.app}
+      AWEN_LIVEKIT_DOMAIN: ${AWEN_LIVEKIT_DOMAIN:-rtc.chat.visioffice.app}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - awen
+      - livekit
+
+  awen:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment:
+      AWEN_HOST: 0.0.0.0
+      AWEN_PORT: 8080
+      AWEN_PUBLIC_URL: ${AWEN_PUBLIC_URL:-https://chat.visioffice.app}
+      AWEN_AUTH_MODE: ${AWEN_AUTH_MODE:-oidc}
+      AWEN_OIDC_ISSUER: ${AWEN_OIDC_ISSUER:-https://accounts.visioffice.app}
+      AWEN_OIDC_CLIENT_ID: ${AWEN_OIDC_CLIENT_ID:?AWEN_OIDC_CLIENT_ID required}
+      AWEN_OIDC_CLIENT_SECRET: ${AWEN_OIDC_CLIENT_SECRET:?AWEN_OIDC_CLIENT_SECRET required}
+      AWEN_VISIOFFICE_ORGS: ${AWEN_VISIOFFICE_ORGS:-true}
+      AWEN_ORG_RECHECK_SECS: ${AWEN_ORG_RECHECK_SECS:-600}
+      AWEN_COOKIE_PREFIX: ${AWEN_COOKIE_PREFIX:-awen}
+      AWEN_DATABASE_URL: postgres://awen:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD required}@postgres:5432/awen
+      AWEN_LIVEKIT_URL: ${AWEN_LIVEKIT_URL:-wss://rtc.chat.visioffice.app}
+      AWEN_LIVEKIT_API_KEY: ${AWEN_LIVEKIT_API_KEY:?AWEN_LIVEKIT_API_KEY required}
+      AWEN_LIVEKIT_API_SECRET: ${AWEN_LIVEKIT_API_SECRET:?AWEN_LIVEKIT_API_SECRET required}
+      AWEN_S3_ENDPOINT: ${AWEN_S3_ENDPOINT:?AWEN_S3_ENDPOINT required}
+      AWEN_S3_BUCKET: ${AWEN_S3_BUCKET:-awen-media}
+      AWEN_S3_REGION: ${AWEN_S3_REGION:-us-east-1}
+      AWEN_S3_ACCESS_KEY: ${AWEN_S3_ACCESS_KEY:?AWEN_S3_ACCESS_KEY required}
+      AWEN_S3_SECRET_KEY: ${AWEN_S3_SECRET_KEY:?AWEN_S3_SECRET_KEY required}
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: awen
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD required}
+      POSTGRES_DB: awen
+    volumes:
+      - awen_pg_prod:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U awen -d awen"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  livekit:
+    image: livekit/livekit-server:latest
+    restart: unless-stopped
+    command: --config /etc/livekit.yaml
+    ports:
+      - "7881:7881"
+      - "50000-50050:50000-50050/udp"
+    volumes:
+      - ./livekit.prod.yaml:/etc/livekit.yaml:ro
+
+volumes:
+  caddy_data:
+  caddy_config:
+  awen_pg_prod:
