@@ -1,0 +1,430 @@
+package server
+
+import "core:encoding/json"
+import "core:fmt"
+import "core:net"
+import "core:strconv"
+import "core:strings"
+import "core:sync"
+import "core:thread"
+
+import "awen:protocol"
+
+MAX_HTTP_HEADER_BYTES :: 32 * 1024
+MAX_HTTP_BODY_BYTES :: 2 * 1024 * 1024
+
+Config :: struct {
+	host:               string,
+	port:               int,
+	database_url:       string,
+	livekit_url:        string,
+	livekit_api_key:    string,
+	livekit_api_secret: string,
+}
+
+Server :: struct {
+	cfg:         Config,
+	store:       Store,
+	hub:         Hub,
+	listen_sock: net.TCP_Socket,
+	bound_port:  int,
+	running:     bool,
+	accept_thr:  ^thread.Thread,
+}
+
+Http_Request :: struct {
+	method:  string,
+	path:    string,
+	query:   string,
+	headers: map[string]string,
+	body:    string,
+}
+
+Http_Response :: struct {
+	status:       int,
+	content_type: string,
+	body:         string,
+}
+
+server_init :: proc(srv: ^Server, cfg: Config) -> string {
+	srv.cfg = cfg
+	if srv.cfg.host == "" {
+		srv.cfg.host = "127.0.0.1"
+	}
+	if srv.cfg.livekit_url == "" {
+		srv.cfg.livekit_url = "ws://localhost:7880"
+	}
+	if srv.cfg.livekit_api_key == "" {
+		srv.cfg.livekit_api_key = "awen_dev_key"
+	}
+	if srv.cfg.livekit_api_secret == "" {
+		srv.cfg.livekit_api_secret = "awen_dev_secret_change_in_production_32chars"
+	}
+
+	if err := store_init(&srv.store, cfg.database_url); err != "" {
+		return err
+	}
+	hub_init(&srv.hub)
+
+	addr, aok := net.parse_ip4_address(srv.cfg.host)
+	if !aok {
+		addr = net.IP4_Loopback
+	}
+	ep := net.Endpoint{address = addr, port = srv.cfg.port}
+	sock, lerr := net.listen_tcp(ep)
+	if lerr != nil {
+		return fmt.aprintf("listen_tcp failed: %v", lerr)
+	}
+	srv.listen_sock = sock
+	bound, berr := net.bound_endpoint(sock)
+	if berr == nil {
+		srv.bound_port = bound.port
+	} else {
+		srv.bound_port = srv.cfg.port
+	}
+	srv.running = true
+	return ""
+}
+
+server_start_async :: proc(srv: ^Server) {
+	srv.accept_thr = thread.create_and_start_with_poly_data(srv, accept_loop)
+}
+
+server_run_blocking :: proc(srv: ^Server) {
+	accept_loop(srv)
+}
+
+server_stop :: proc(srv: ^Server) {
+	sync.atomic_store(&srv.running, false)
+	_ = net.shutdown(srv.listen_sock, .Both)
+	net.close(srv.listen_sock)
+	if srv.accept_thr != nil {
+		thread.join(srv.accept_thr)
+		thread.destroy(srv.accept_thr)
+		srv.accept_thr = nil
+	}
+	hub_destroy(&srv.hub)
+	store_destroy(&srv.store)
+}
+
+@(private)
+Conn_Arg :: struct {
+	srv:  ^Server,
+	sock: net.TCP_Socket,
+}
+
+@(private)
+accept_loop :: proc(srv: ^Server) {
+	for sync.atomic_load(&srv.running) {
+		client_sock, _, err := net.accept_tcp(srv.listen_sock)
+		if err != nil {
+			if !sync.atomic_load(&srv.running) {
+				break
+			}
+			continue
+		}
+		arg := new(Conn_Arg)
+		arg.srv = srv
+		arg.sock = client_sock
+		_ = thread.create_and_start_with_poly_data(arg, handle_connection_thread, self_cleanup = true)
+	}
+}
+
+@(private)
+handle_connection_thread :: proc(arg: ^Conn_Arg) {
+	srv := arg.srv
+	sock := arg.sock
+	free(arg)
+	defer free_all(context.temp_allocator)
+
+	req, ok := read_http_request(sock)
+	if !ok {
+		net.close(sock)
+		return
+	}
+
+	if req.method == "GET" && req.path == "/v1/ws" {
+		handle_websocket_upgrade(srv, sock, req)
+		return
+	}
+
+	resp := dispatch_api(srv, req)
+	write_http_response(sock, resp)
+	net.close(sock)
+}
+
+@(private)
+read_http_request :: proc(sock: net.TCP_Socket) -> (req: Http_Request, ok: bool) {
+	buf := make([dynamic]byte, 0, 4096, context.temp_allocator)
+	tmp: [4096]byte
+	header_end := -1
+
+	for len(buf) < MAX_HTTP_HEADER_BYTES {
+		n, err := net.recv_tcp(sock, tmp[:])
+		if err != nil || n <= 0 {
+			return {}, false
+		}
+		append(&buf, ..tmp[:n])
+		if idx := strings.index(string(buf[:]), "\r\n\r\n"); idx >= 0 {
+			header_end = idx
+			break
+		}
+	}
+	if header_end < 0 {
+		return {}, false
+	}
+
+	header_text := string(buf[:header_end])
+	lines := strings.split(header_text, "\r\n", context.temp_allocator)
+	if len(lines) == 0 {
+		return {}, false
+	}
+	req_parts := strings.split(lines[0], " ", context.temp_allocator)
+	if len(req_parts) < 2 {
+		return {}, false
+	}
+
+	req.method = req_parts[0]
+	target := req_parts[1]
+	if qidx := strings.index_byte(target, '?'); qidx >= 0 {
+		req.path = target[:qidx]
+		req.query = target[qidx + 1:]
+	} else {
+		req.path = target
+	}
+
+	req.headers = make(map[string]string, 16, context.temp_allocator)
+	content_length := 0
+	for i := 1; i < len(lines); i += 1 {
+		line := lines[i]
+		if colon := strings.index_byte(line, ':'); colon > 0 {
+			k := strings.to_lower(strings.trim_space(line[:colon]), context.temp_allocator)
+			v := strings.trim_space(line[colon + 1:])
+			req.headers[k] = v
+			if k == "content-length" {
+				if parsed, pok := strconv.parse_int(v); pok && parsed >= 0 {
+					content_length = parsed
+				}
+			}
+		}
+	}
+
+	if content_length > MAX_HTTP_BODY_BYTES {
+		return {}, false
+	}
+
+	body_start := header_end + 4
+	for len(buf) - body_start < content_length {
+		n, err := net.recv_tcp(sock, tmp[:])
+		if err != nil || n <= 0 {
+			return {}, false
+		}
+		append(&buf, ..tmp[:n])
+	}
+	if content_length > 0 {
+		req.body = string(buf[body_start:body_start + content_length])
+	}
+	return req, true
+}
+
+@(private)
+status_reason :: proc(code: int) -> string {
+	switch code {
+	case 101:
+		return "Switching Protocols"
+	case 200:
+		return "OK"
+	case 201:
+		return "Created"
+	case 204:
+		return "No Content"
+	case 400:
+		return "Bad Request"
+	case 401:
+		return "Unauthorized"
+	case 403:
+		return "Forbidden"
+	case 404:
+		return "Not Found"
+	case 405:
+		return "Method Not Allowed"
+	case 409:
+		return "Conflict"
+	case:
+		return "Internal Server Error"
+	}
+}
+
+@(private)
+write_http_response :: proc(sock: net.TCP_Socket, resp: Http_Response) {
+	ct := resp.content_type if resp.content_type != "" else "application/json; charset=utf-8"
+	header := fmt.tprintf(
+		"HTTP/1.1 %d %s\r\nContent-Type: %s\r\nContent-Length: %d\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: Authorization, Content-Type\r\nAccess-Control-Allow-Methods: GET, POST, PATCH, DELETE, OPTIONS\r\nConnection: close\r\n\r\n",
+		resp.status,
+		status_reason(resp.status),
+		ct,
+		len(resp.body),
+	)
+	_ = protocol.send_all(sock, transmute([]byte)header)
+	if len(resp.body) > 0 {
+		_ = protocol.send_all(sock, transmute([]byte)resp.body)
+	}
+}
+
+@(private)
+extract_bearer_token :: proc(req: Http_Request) -> string {
+	if auth, ok := req.headers["authorization"]; ok {
+		if strings.has_prefix(auth, "Bearer ") || strings.has_prefix(auth, "bearer ") {
+			return strings.trim_space(auth[7:])
+		}
+	}
+	if tok := query_param(req.query, "token"); tok != "" {
+		return tok
+	}
+	return ""
+}
+
+query_param :: proc(query: string, key: string) -> string {
+	if query == "" {
+		return ""
+	}
+	pairs := strings.split(query, "&", context.temp_allocator)
+	for p in pairs {
+		if eq := strings.index_byte(p, '='); eq >= 0 {
+			if p[:eq] == key {
+				return url_decode(p[eq + 1:], context.temp_allocator)
+			}
+		}
+	}
+	return ""
+}
+
+@(private)
+hex_val :: proc(c: byte) -> (byte, bool) {
+	switch c {
+	case '0' ..= '9':
+		return c - '0', true
+	case 'a' ..= 'f':
+		return c - 'a' + 10, true
+	case 'A' ..= 'F':
+		return c - 'A' + 10, true
+	}
+	return 0, false
+}
+
+url_decode :: proc(s: string, allocator := context.temp_allocator) -> string {
+	b := strings.builder_make(0, len(s), allocator)
+	for i := 0; i < len(s); i += 1 {
+		c := s[i]
+		if c == '+' {
+			strings.write_byte(&b, ' ')
+		} else if c == '%' && i + 2 < len(s) {
+			hi, ok1 := hex_val(s[i + 1])
+			lo, ok2 := hex_val(s[i + 2])
+			if ok1 && ok2 {
+				strings.write_byte(&b, (hi << 4) | lo)
+				i += 2
+			} else {
+				strings.write_byte(&b, c)
+			}
+		} else {
+			strings.write_byte(&b, c)
+		}
+	}
+	return strings.to_string(b)
+}
+
+@(private)
+handle_websocket_upgrade :: proc(srv: ^Server, sock: net.TCP_Socket, req: Http_Request) {
+	defer net.close(sock)
+
+	token := extract_bearer_token(req)
+	actor, authed := store_authenticate(&srv.store, token)
+	if !authed {
+		write_http_response(sock, json_error(401, "unauthorized"))
+		return
+	}
+
+	ws_key, has_key := req.headers["sec-websocket-key"]
+	if !has_key || ws_key == "" {
+		write_http_response(sock, json_error(400, "missing Sec-WebSocket-Key"))
+		return
+	}
+
+	accept := protocol.compute_ws_accept(ws_key, context.temp_allocator)
+	handshake := fmt.tprintf(
+		"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: %s\r\n\r\n",
+		accept,
+	)
+	if !protocol.send_all(sock, transmute([]byte)handshake) {
+		return
+	}
+
+	client := hub_register(&srv.hub, sock, actor)
+	defer hub_unregister(&srv.hub, client)
+
+	Hello_Frame :: struct {
+		op:           string `json:"op"`,
+		actor_id:     string `json:"actor_id"`,
+		workspace_id: string `json:"workspace_id"`,
+		latest_seq:   i64    `json:"latest_seq"`,
+	}
+	hello_bytes, _ := json.marshal(
+		Hello_Frame{
+			op           = "hello",
+			actor_id     = actor.id,
+			workspace_id = actor.workspace_id,
+			latest_seq   = store_latest_seq(&srv.store),
+		},
+		allocator = context.temp_allocator,
+	)
+	_ = ws_send_text(client, string(hello_bytes))
+
+	Client_Cmd :: struct {
+		op:          string   `json:"op"`,
+		channel_ids: []string `json:"channel_ids"`,
+		channel_id:  string   `json:"channel_id"`,
+		status:      string   `json:"status"`,
+		ts:          i64      `json:"ts"`,
+	}
+
+	for sync.atomic_load(&srv.running) {
+		free_all(context.temp_allocator)
+		frame, ok := protocol.read_ws_frame(sock, context.temp_allocator)
+		if !ok {
+			break
+		}
+		#partial switch frame.opcode {
+		case .Close:
+			break
+		case .Ping:
+			_ = ws_send_pong(client, frame.payload)
+		case .Text:
+			cmd: Client_Cmd
+			if uerr := json.unmarshal(frame.payload, &cmd, allocator = context.temp_allocator); uerr == nil {
+				switch cmd.op {
+				case "subscribe":
+					hub_subscribe(&srv.hub, client, cmd.channel_ids)
+				case "unsubscribe":
+					hub_unsubscribe(&srv.hub, client, cmd.channel_ids)
+				case "typing":
+					if cmd.channel_id != "" {
+						hub_broadcast_ephemeral(&srv.hub, actor.workspace_id, cmd.channel_id, "typing", actor.id)
+					}
+				case "presence":
+					hub_broadcast_ephemeral(&srv.hub, actor.workspace_id, "", "presence", actor.id)
+				case "ping":
+					Pong_Frame :: struct {
+						op: string `json:"op"`,
+						ts: i64    `json:"ts"`,
+					}
+					pbytes, _ := json.marshal(Pong_Frame{op = "pong", ts = cmd.ts}, allocator = context.temp_allocator)
+					_ = ws_send_text(client, string(pbytes))
+				}
+			}
+		}
+		if frame.opcode == .Close {
+			break
+		}
+	}
+}

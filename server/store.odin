@@ -1,0 +1,1250 @@
+package server
+
+import "core:encoding/json"
+import "core:fmt"
+import "core:slice"
+import "core:strings"
+import "core:sync"
+
+import "awen:pq"
+import "awen:protocol"
+
+Token_Record :: struct {
+	id:           string,
+	workspace_id: string,
+	actor_id:     string,
+	token_hash:   string,
+	label:        string,
+	revoked:      bool,
+	created_at:   i64,
+}
+
+Channel_Member :: struct {
+	workspace_id: string,
+	channel_id:   string,
+	actor_id:     string,
+	role:         string,
+	joined_at:    i64,
+}
+
+Store :: struct {
+	mu:              sync.Mutex,
+	pg:              ^pq.PGconn,
+	next_seq:        i64,
+	workspaces:      map[string]protocol.Workspace,
+	actors:          map[string]protocol.Actor,
+	tokens_by_hash:  map[string]Token_Record,
+	channels:        map[string]protocol.Channel,
+	members:         map[string]Channel_Member, // key: "<channel_id>:<actor_id>"
+	messages:        map[string]protocol.Message,
+	message_order:   [dynamic]string,
+	nonce_index:     map[string]string, // key: "<actor_id>:<nonce>" -> message_id
+	reactions:       map[string]protocol.Reaction, // key: "<message_id>:<actor_id>:<emoji>"
+	read_cursors:    map[string]protocol.Read_Cursor, // key: "<actor_id>:<channel_id>"
+	jams:            map[string]protocol.Jam,
+	jam_transcripts: [dynamic]protocol.Jam_Transcript,
+	events:          [dynamic]protocol.Event,
+}
+
+store_init :: proc(s: ^Store, database_url := "") -> (err_msg: string) {
+	s.next_seq = 1
+	s.workspaces = make(map[string]protocol.Workspace)
+	s.actors = make(map[string]protocol.Actor)
+	s.tokens_by_hash = make(map[string]Token_Record)
+	s.channels = make(map[string]protocol.Channel)
+	s.members = make(map[string]Channel_Member)
+	s.messages = make(map[string]protocol.Message)
+	s.message_order = make([dynamic]string)
+	s.nonce_index = make(map[string]string)
+	s.reactions = make(map[string]protocol.Reaction)
+	s.read_cursors = make(map[string]protocol.Read_Cursor)
+	s.jams = make(map[string]protocol.Jam)
+	s.jam_transcripts = make([dynamic]protocol.Jam_Transcript)
+	s.events = make([dynamic]protocol.Event)
+
+	if database_url != "" {
+		conn, cerr := pq.connect(database_url)
+		if cerr != "" {
+			return cerr
+		}
+		s.pg = conn
+		if merr := pg_run_migrations(s.pg); merr != "" {
+			pq.close(s.pg)
+			s.pg = nil
+			return fmt.tprintf("migrations failed: %s", merr)
+		}
+		if herr := store_hydrate_from_pg(s); herr != "" {
+			pq.close(s.pg)
+			s.pg = nil
+			return herr
+		}
+	}
+	return ""
+}
+
+store_destroy :: proc(s: ^Store) {
+	if s.pg != nil {
+		pq.close(s.pg)
+		s.pg = nil
+	}
+	delete(s.workspaces)
+	delete(s.actors)
+	delete(s.tokens_by_hash)
+	delete(s.channels)
+	delete(s.members)
+	delete(s.messages)
+	delete(s.message_order)
+	delete(s.nonce_index)
+	delete(s.reactions)
+	delete(s.read_cursors)
+	delete(s.jams)
+	delete(s.jam_transcripts)
+	delete(s.events)
+}
+
+@(private)
+member_key :: proc(channel_id, actor_id: string, allocator := context.temp_allocator) -> string {
+	return fmt.aprintf("%s:%s", channel_id, actor_id, allocator = allocator)
+}
+
+@(private)
+append_event_locked :: proc(
+	s: ^Store,
+	workspace_id: string,
+	channel_id: string,
+	actor_id: string,
+	event_type: string,
+	payload: any,
+) -> protocol.Event {
+	seq := s.next_seq
+	s.next_seq += 1
+	payload_bytes, _ := json.marshal(payload, allocator = context.temp_allocator)
+	evt := protocol.Event{
+		seq          = seq,
+		id           = protocol.new_id("evt"),
+		workspace_id = strings.clone(workspace_id),
+		channel_id   = strings.clone(channel_id),
+		actor_id     = strings.clone(actor_id),
+		type         = strings.clone(event_type),
+		payload_json = strings.clone(string(payload_bytes)),
+		created_at   = protocol.now_unix(),
+	}
+	append(&s.events, evt)
+
+	if s.pg != nil {
+		_ = pg_exec_checked(
+			s.pg,
+			"INSERT INTO events (seq, id, workspace_id, channel_id, actor_id, type, payload, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8)",
+			{
+				fmt.tprintf("%d", evt.seq),
+				evt.id,
+				evt.workspace_id,
+				pq.opt_str(evt.channel_id),
+				evt.actor_id,
+				evt.type,
+				evt.payload_json,
+				fmt.tprintf("%d", evt.created_at),
+			},
+		)
+	}
+	return evt
+}
+
+@(private)
+issue_token_locked :: proc(s: ^Store, workspace_id, actor_id, label: string) -> string {
+	raw := fmt.aprintf("awen_%s", protocol.random_hex(24, context.temp_allocator))
+	thash := protocol.hash_token(raw)
+	rec := Token_Record{
+		id           = protocol.new_id("tok"),
+		workspace_id = strings.clone(workspace_id),
+		actor_id     = strings.clone(actor_id),
+		token_hash   = thash,
+		label        = strings.clone(label),
+		revoked      = false,
+		created_at   = protocol.now_unix(),
+	}
+	s.tokens_by_hash[thash] = rec
+
+	if s.pg != nil {
+		if res, ok := pq.exec_params(
+			s.pg,
+			"INSERT INTO actor_tokens (id, workspace_id, actor_id, token_hash, label, created_at) VALUES ($1, $2, $3, $4, $5, $6)",
+			{rec.id, rec.workspace_id, rec.actor_id, rec.token_hash, rec.label, fmt.tprintf("%d", rec.created_at)},
+		); res != nil {
+			pq.PQclear(res)
+			_ = ok
+		}
+	}
+	return raw
+}
+
+Bootstrap_Result :: struct {
+	workspace: protocol.Workspace `json:"workspace"`,
+	actor:     protocol.Actor     `json:"actor"`,
+	channel:   protocol.Channel   `json:"default_channel"`,
+	token:     string             `json:"token"`,
+}
+
+store_bootstrap :: proc(
+	s: ^Store,
+	slug: string,
+	workspace_name: string,
+	handle: string,
+	display_name: string,
+) -> (
+	res: Bootstrap_Result,
+	err_msg: string,
+) {
+	sync.mutex_lock(&s.mu)
+	defer sync.mutex_unlock(&s.mu)
+
+	if slug == "" || handle == "" {
+		return {}, "slug and handle are required"
+	}
+	for _, w in s.workspaces {
+		if w.slug == slug {
+			return {}, "workspace slug already exists"
+		}
+	}
+
+	now := protocol.now_unix()
+	ws := protocol.Workspace{
+		id         = protocol.new_id("ws"),
+		slug       = strings.clone(slug),
+		name       = strings.clone(workspace_name if workspace_name != "" else slug),
+		created_at = now,
+	}
+	s.workspaces[ws.id] = ws
+
+	actor := protocol.Actor{
+		id           = protocol.new_id("act"),
+		workspace_id = strings.clone(ws.id),
+		kind         = "human",
+		handle       = strings.clone(handle),
+		display_name = strings.clone(display_name if display_name != "" else handle),
+		avatar_url   = "",
+		status       = "active",
+		created_at   = now,
+	}
+	s.actors[actor.id] = actor
+
+	ch := protocol.Channel{
+		id           = protocol.new_id("ch"),
+		workspace_id = strings.clone(ws.id),
+		kind         = "public",
+		name         = "general",
+		topic        = "Workspace-wide announcements and collaboration",
+		created_by   = strings.clone(actor.id),
+		created_at   = now,
+	}
+	s.channels[ch.id] = ch
+
+	mk := member_key(ch.id, actor.id, context.allocator)
+	s.members[mk] = Channel_Member{
+		workspace_id = strings.clone(ws.id),
+		channel_id   = strings.clone(ch.id),
+		actor_id     = strings.clone(actor.id),
+		role         = "owner",
+		joined_at    = now,
+	}
+
+	if s.pg != nil {
+		if r, _ := pq.exec_params(
+			s.pg,
+			"INSERT INTO workspaces (id, slug, name, created_at) VALUES ($1, $2, $3, $4)",
+			{ws.id, ws.slug, ws.name, fmt.tprintf("%d", ws.created_at)},
+		); r != nil {
+			pq.PQclear(r)
+		}
+		if r, _ := pq.exec_params(
+			s.pg,
+			"INSERT INTO actors (id, workspace_id, kind, handle, display_name, status, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7)",
+			{actor.id, actor.workspace_id, actor.kind, actor.handle, actor.display_name, actor.status, fmt.tprintf("%d", actor.created_at)},
+		); r != nil {
+			pq.PQclear(r)
+		}
+		if r, _ := pq.exec_params(
+			s.pg,
+			"INSERT INTO channels (id, workspace_id, kind, name, topic, created_by, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7)",
+			{ch.id, ch.workspace_id, ch.kind, ch.name, ch.topic, ch.created_by, fmt.tprintf("%d", ch.created_at)},
+		); r != nil {
+			pq.PQclear(r)
+		}
+		if r, _ := pq.exec_params(
+			s.pg,
+			"INSERT INTO channel_members (workspace_id, channel_id, actor_id, role, joined_at) VALUES ($1, $2, $3, $4, $5)",
+			{ws.id, ch.id, actor.id, "owner", fmt.tprintf("%d", now)},
+		); r != nil {
+			pq.PQclear(r)
+		}
+	}
+
+	_ = append_event_locked(s, ws.id, ch.id, actor.id, "channel.created", ch)
+	token := issue_token_locked(s, ws.id, actor.id, "bootstrap")
+
+	return Bootstrap_Result{workspace = ws, actor = actor, channel = ch, token = token}, ""
+}
+
+store_authenticate :: proc(s: ^Store, raw_token: string) -> (actor: protocol.Actor, ok: bool) {
+	if raw_token == "" {
+		return {}, false
+	}
+	thash := protocol.hash_token(raw_token, context.temp_allocator)
+
+	sync.mutex_lock(&s.mu)
+	defer sync.mutex_unlock(&s.mu)
+
+	rec, found := s.tokens_by_hash[thash]
+	if !found || rec.revoked {
+		return {}, false
+	}
+	act, aok := s.actors[rec.actor_id]
+	if !aok || act.status != "active" {
+		return {}, false
+	}
+	// Cascading owner check: if an agent's human owner was revoked, deny immediately.
+	if act.kind == "agent" && act.owner_actor_id != "" {
+		owner, ook := s.actors[act.owner_actor_id]
+		if !ook || owner.status != "active" {
+			return {}, false
+		}
+	}
+	return act, true
+}
+
+Agent_Result :: struct {
+	actor: protocol.Actor `json:"actor"`,
+	token: string         `json:"token"`,
+}
+
+store_create_agent :: proc(
+	s: ^Store,
+	owner: protocol.Actor,
+	workspace_id: string,
+	handle: string,
+	display_name: string,
+) -> (
+	res: Agent_Result,
+	err_msg: string,
+) {
+	sync.mutex_lock(&s.mu)
+	defer sync.mutex_unlock(&s.mu)
+
+	if owner.workspace_id != workspace_id {
+		return {}, "forbidden: workspace mismatch"
+	}
+	if owner.kind != "human" {
+		return {}, "forbidden: only human actors can spawn agents"
+	}
+	if handle == "" {
+		return {}, "handle is required"
+	}
+	for _, existing in s.actors {
+		if existing.workspace_id == workspace_id && existing.handle == handle {
+			return {}, "handle already exists in workspace"
+		}
+	}
+
+	now := protocol.now_unix()
+	agent := protocol.Actor{
+		id             = protocol.new_id("agt"),
+		workspace_id   = strings.clone(workspace_id),
+		kind           = "agent",
+		handle         = strings.clone(handle),
+		display_name   = strings.clone(display_name if display_name != "" else handle),
+		avatar_url     = "",
+		owner_actor_id = strings.clone(owner.id),
+		status         = "active",
+		created_at     = now,
+	}
+	s.actors[agent.id] = agent
+
+	if s.pg != nil {
+		if r, _ := pq.exec_params(
+			s.pg,
+			"INSERT INTO actors (id, workspace_id, kind, handle, display_name, owner_actor_id, status, created_at) VALUES ($1, $2, 'agent', $3, $4, $5, 'active', $6)",
+			{agent.id, agent.workspace_id, agent.handle, agent.display_name, agent.owner_actor_id, fmt.tprintf("%d", now)},
+		); r != nil {
+			pq.PQclear(r)
+		}
+	}
+
+	token := issue_token_locked(s, workspace_id, agent.id, "agent-primary")
+	return Agent_Result{actor = agent, token = token}, ""
+}
+
+store_revoke_actor :: proc(
+	s: ^Store,
+	requester: protocol.Actor,
+	workspace_id: string,
+	target_id: string,
+	allocator := context.temp_allocator,
+) -> (
+	revoked_ids: []string,
+	err_msg: string,
+) {
+	sync.mutex_lock(&s.mu)
+	defer sync.mutex_unlock(&s.mu)
+
+	if requester.workspace_id != workspace_id || requester.kind != "human" {
+		return nil, "forbidden"
+	}
+	target, ok := s.actors[target_id]
+	if !ok || target.workspace_id != workspace_id {
+		return nil, "actor not found"
+	}
+
+	ids := make([dynamic]string, allocator)
+	target.status = "revoked"
+	s.actors[target_id] = target
+	append(&ids, target_id)
+
+	// Cascade revocation from human owner to all owned agents.
+	if target.kind == "human" {
+		for aid, a in s.actors {
+			if a.workspace_id == workspace_id && a.owner_actor_id == target_id && a.status != "revoked" {
+				updated := a
+				updated.status = "revoked"
+				s.actors[aid] = updated
+				append(&ids, aid)
+			}
+		}
+	}
+
+	if s.pg != nil {
+		now_str := fmt.tprintf("%d", protocol.now_unix())
+		_ = pg_exec_checked(
+			s.pg,
+			"UPDATE actors SET status = 'revoked' WHERE id = $1 OR owner_actor_id = $1",
+			{target_id},
+		)
+		_ = pg_exec_checked(
+			s.pg,
+			"UPDATE actor_tokens SET revoked_at = $2 WHERE actor_id IN (SELECT id FROM actors WHERE id = $1 OR owner_actor_id = $1)",
+			{target_id, now_str},
+		)
+	}
+
+	return ids[:], ""
+}
+
+store_list_actors :: proc(
+	s: ^Store,
+	workspace_id: string,
+	allocator := context.temp_allocator,
+) -> []protocol.Actor {
+	sync.mutex_lock(&s.mu)
+	defer sync.mutex_unlock(&s.mu)
+
+	out := make([dynamic]protocol.Actor, allocator)
+	for _, a in s.actors {
+		if a.workspace_id == workspace_id {
+			append(&out, a)
+		}
+	}
+	return out[:]
+}
+
+store_get_workspace :: proc(s: ^Store, workspace_id: string) -> (protocol.Workspace, bool) {
+	sync.mutex_lock(&s.mu)
+	defer sync.mutex_unlock(&s.mu)
+	w, ok := s.workspaces[workspace_id]
+	return w, ok
+}
+
+store_latest_seq :: proc(s: ^Store) -> i64 {
+	sync.mutex_lock(&s.mu)
+	defer sync.mutex_unlock(&s.mu)
+	return s.next_seq - 1
+}
+
+@(private)
+can_access_channel_locked :: proc(s: ^Store, actor: protocol.Actor, ch: protocol.Channel) -> bool {
+	if ch.workspace_id != actor.workspace_id {
+		return false
+	}
+	if ch.kind == "public" {
+		return true
+	}
+	mk := member_key(ch.id, actor.id)
+	_, is_member := s.members[mk]
+	return is_member
+}
+
+store_create_channel :: proc(
+	s: ^Store,
+	actor: protocol.Actor,
+	workspace_id: string,
+	kind: string,
+	name: string,
+	topic: string,
+) -> (
+	ch: protocol.Channel,
+	evt: protocol.Event,
+	err_msg: string,
+) {
+	sync.mutex_lock(&s.mu)
+	defer sync.mutex_unlock(&s.mu)
+
+	if actor.workspace_id != workspace_id {
+		return {}, {}, "forbidden: workspace mismatch"
+	}
+	if name == "" {
+		return {}, {}, "channel name is required"
+	}
+	ckind := kind if kind != "" else "public"
+	if ckind != "public" && ckind != "private" && ckind != "dm" && ckind != "group_dm" {
+		return {}, {}, "invalid channel kind"
+	}
+
+	now := protocol.now_unix()
+	ch = protocol.Channel{
+		id           = protocol.new_id("ch"),
+		workspace_id = strings.clone(workspace_id),
+		kind         = strings.clone(ckind),
+		name         = strings.clone(name),
+		topic        = strings.clone(topic),
+		created_by   = strings.clone(actor.id),
+		created_at   = now,
+	}
+	s.channels[ch.id] = ch
+
+	mk := member_key(ch.id, actor.id, context.allocator)
+	s.members[mk] = Channel_Member{
+		workspace_id = strings.clone(workspace_id),
+		channel_id   = strings.clone(ch.id),
+		actor_id     = strings.clone(actor.id),
+		role         = "owner",
+		joined_at    = now,
+	}
+
+	if s.pg != nil {
+		if r, _ := pq.exec_params(
+			s.pg,
+			"INSERT INTO channels (id, workspace_id, kind, name, topic, created_by, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7)",
+			{ch.id, ch.workspace_id, ch.kind, ch.name, ch.topic, ch.created_by, fmt.tprintf("%d", now)},
+		); r != nil {
+			pq.PQclear(r)
+		}
+		if r, _ := pq.exec_params(
+			s.pg,
+			"INSERT INTO channel_members (workspace_id, channel_id, actor_id, role, joined_at) VALUES ($1, $2, $3, 'owner', $4)",
+			{workspace_id, ch.id, actor.id, fmt.tprintf("%d", now)},
+		); r != nil {
+			pq.PQclear(r)
+		}
+	}
+
+	evt = append_event_locked(s, workspace_id, ch.id, actor.id, "channel.created", ch)
+	return ch, evt, ""
+}
+
+store_add_member :: proc(
+	s: ^Store,
+	requester: protocol.Actor,
+	channel_id: string,
+	target_actor_id: string,
+	role: string,
+) -> (
+	evt: protocol.Event,
+	err_msg: string,
+) {
+	sync.mutex_lock(&s.mu)
+	defer sync.mutex_unlock(&s.mu)
+
+	ch, ok := s.channels[channel_id]
+	if !ok || !can_access_channel_locked(s, requester, ch) {
+		return {}, "channel not found"
+	}
+	target, tok := s.actors[target_actor_id]
+	if !tok || target.workspace_id != ch.workspace_id || target.status != "active" {
+		return {}, "target actor not found"
+	}
+	mrole := role if role != "" else "member"
+	now := protocol.now_unix()
+	mk := member_key(ch.id, target.id, context.allocator)
+	s.members[mk] = Channel_Member{
+		workspace_id = strings.clone(ch.workspace_id),
+		channel_id   = strings.clone(ch.id),
+		actor_id     = strings.clone(target.id),
+		role         = strings.clone(mrole),
+		joined_at    = now,
+	}
+
+	if s.pg != nil {
+		if r, _ := pq.exec_params(
+			s.pg,
+			"INSERT INTO channel_members (workspace_id, channel_id, actor_id, role, joined_at) VALUES ($1, $2, $3, $4, $5) ON CONFLICT (channel_id, actor_id) DO UPDATE SET role = EXCLUDED.role",
+			{ch.workspace_id, ch.id, target.id, mrole, fmt.tprintf("%d", now)},
+		); r != nil {
+			pq.PQclear(r)
+		}
+	}
+
+	Payload :: struct {
+		channel_id: string `json:"channel_id"`,
+		actor_id:   string `json:"actor_id"`,
+		role:       string `json:"role"`,
+	}
+	evt = append_event_locked(
+		s,
+		ch.workspace_id,
+		ch.id,
+		requester.id,
+		"member.joined",
+		Payload{channel_id = ch.id, actor_id = target.id, role = mrole},
+	)
+	return evt, ""
+}
+
+store_list_channels :: proc(
+	s: ^Store,
+	actor: protocol.Actor,
+	workspace_id: string,
+	allocator := context.temp_allocator,
+) -> []protocol.Channel {
+	sync.mutex_lock(&s.mu)
+	defer sync.mutex_unlock(&s.mu)
+
+	out := make([dynamic]protocol.Channel, allocator)
+	if actor.workspace_id != workspace_id {
+		return out[:]
+	}
+	for _, ch in s.channels {
+		if can_access_channel_locked(s, actor, ch) {
+			append(&out, ch)
+		}
+	}
+	return out[:]
+}
+
+store_post_message :: proc(
+	s: ^Store,
+	actor: protocol.Actor,
+	channel_id: string,
+	body: string,
+	thread_root_id: string,
+	client_nonce: string,
+) -> (
+	msg: protocol.Message,
+	evt: protocol.Event,
+	is_duplicate: bool,
+	err_msg: string,
+) {
+	sync.mutex_lock(&s.mu)
+	defer sync.mutex_unlock(&s.mu)
+
+	ch, ok := s.channels[channel_id]
+	if !ok || !can_access_channel_locked(s, actor, ch) {
+		return {}, {}, false, "channel not found"
+	}
+	if strings.trim_space(body) == "" {
+		return {}, {}, false, "message body is required"
+	}
+
+	if client_nonce != "" {
+		nk := fmt.tprintf("%s:%s", actor.id, client_nonce)
+		if existing_id, dup := s.nonce_index[nk]; dup {
+			if existing_msg, mok := s.messages[existing_id]; mok {
+				return existing_msg, {}, true, ""
+			}
+		}
+	}
+
+	if thread_root_id != "" {
+		root, rok := s.messages[thread_root_id]
+		if !rok || root.channel_id != channel_id || root.deleted_at != 0 {
+			return {}, {}, false, "thread_root_id not found in channel"
+		}
+		root.reply_count += 1
+		s.messages[thread_root_id] = root
+	}
+
+	now := protocol.now_unix()
+	msg = protocol.Message{
+		id             = protocol.new_id("msg"),
+		seq            = s.next_seq,
+		workspace_id   = strings.clone(ch.workspace_id),
+		channel_id     = strings.clone(ch.id),
+		thread_root_id = strings.clone(thread_root_id),
+		author_id      = strings.clone(actor.id),
+		body           = strings.clone(body),
+		client_nonce   = strings.clone(client_nonce),
+		reply_count    = 0,
+		created_at     = now,
+	}
+	s.messages[msg.id] = msg
+	append(&s.message_order, msg.id)
+
+	if client_nonce != "" {
+		nk_owned := fmt.aprintf("%s:%s", actor.id, client_nonce)
+		s.nonce_index[nk_owned] = msg.id
+	}
+
+	if s.pg != nil {
+		_ = pg_exec_checked(
+			s.pg,
+			"INSERT INTO messages (id, seq, workspace_id, channel_id, thread_root_id, author_id, body, client_nonce, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+			{
+				msg.id,
+				fmt.tprintf("%d", msg.seq),
+				msg.workspace_id,
+				msg.channel_id,
+				pq.opt_str(msg.thread_root_id),
+				msg.author_id,
+				msg.body,
+				pq.opt_str(msg.client_nonce),
+				fmt.tprintf("%d", now),
+			},
+		)
+		if thread_root_id != "" {
+			_ = pg_exec_checked(
+				s.pg,
+				"UPDATE messages SET reply_count = reply_count + 1, last_reply_at = $2 WHERE id = $1",
+				{thread_root_id, fmt.tprintf("%d", now)},
+			)
+		}
+	}
+
+	evt = append_event_locked(s, ch.workspace_id, ch.id, actor.id, "message.created", msg)
+	return msg, evt, false, ""
+}
+
+store_list_messages :: proc(
+	s: ^Store,
+	actor: protocol.Actor,
+	channel_id: string,
+	thread_root_id: string,
+	before_seq: i64,
+	limit: int,
+	allocator := context.temp_allocator,
+) -> (
+	msgs: []protocol.Message,
+	err_msg: string,
+) {
+	sync.mutex_lock(&s.mu)
+	defer sync.mutex_unlock(&s.mu)
+
+	ch, ok := s.channels[channel_id]
+	if !ok || !can_access_channel_locked(s, actor, ch) {
+		return nil, "channel not found"
+	}
+
+	max_items := limit if (limit > 0 && limit <= 200) else 50
+	out := make([dynamic]protocol.Message, allocator)
+
+	for i := len(s.message_order) - 1; i >= 0 && len(out) < max_items; i -= 1 {
+		m := s.messages[s.message_order[i]]
+		if m.channel_id != channel_id || m.deleted_at != 0 {
+			continue
+		}
+		if thread_root_id != "" {
+			if m.thread_root_id != thread_root_id {
+				continue
+			}
+		} else {
+			if m.thread_root_id != "" {
+				continue
+			}
+		}
+		if before_seq > 0 && m.seq >= before_seq {
+			continue
+		}
+		append(&out, m)
+	}
+	slice.reverse(out[:])
+	return out[:], ""
+}
+
+store_edit_message :: proc(
+	s: ^Store,
+	actor: protocol.Actor,
+	message_id: string,
+	new_body: string,
+) -> (
+	msg: protocol.Message,
+	evt: protocol.Event,
+	err_msg: string,
+) {
+	sync.mutex_lock(&s.mu)
+	defer sync.mutex_unlock(&s.mu)
+
+	m, ok := s.messages[message_id]
+	if !ok || m.workspace_id != actor.workspace_id || m.deleted_at != 0 {
+		return {}, {}, "message not found"
+	}
+	if m.author_id != actor.id {
+		return {}, {}, "forbidden: only author can edit message"
+	}
+	if strings.trim_space(new_body) == "" {
+		return {}, {}, "body is required"
+	}
+	m.body = strings.clone(new_body)
+	m.edited_at = protocol.now_unix()
+	s.messages[message_id] = m
+
+	if s.pg != nil {
+		if r, _ := pq.exec_params(
+			s.pg,
+			"UPDATE messages SET body = $2, edited_at = $3 WHERE id = $1",
+			{m.id, m.body, fmt.tprintf("%d", m.edited_at)},
+		); r != nil {
+			pq.PQclear(r)
+		}
+	}
+
+	evt = append_event_locked(s, m.workspace_id, m.channel_id, actor.id, "message.updated", m)
+	return m, evt, ""
+}
+
+store_delete_message :: proc(
+	s: ^Store,
+	actor: protocol.Actor,
+	message_id: string,
+) -> (
+	evt: protocol.Event,
+	err_msg: string,
+) {
+	sync.mutex_lock(&s.mu)
+	defer sync.mutex_unlock(&s.mu)
+
+	m, ok := s.messages[message_id]
+	if !ok || m.workspace_id != actor.workspace_id || m.deleted_at != 0 {
+		return {}, "message not found"
+	}
+	if m.author_id != actor.id {
+		return {}, "forbidden: only author can delete message"
+	}
+	m.deleted_at = protocol.now_unix()
+	s.messages[message_id] = m
+
+	if s.pg != nil {
+		if r, _ := pq.exec_params(
+			s.pg,
+			"UPDATE messages SET deleted_at = $2 WHERE id = $1",
+			{m.id, fmt.tprintf("%d", m.deleted_at)},
+		); r != nil {
+			pq.PQclear(r)
+		}
+	}
+
+	Payload :: struct {
+		message_id: string `json:"message_id"`,
+		channel_id: string `json:"channel_id"`,
+	}
+	evt = append_event_locked(
+		s,
+		m.workspace_id,
+		m.channel_id,
+		actor.id,
+		"message.deleted",
+		Payload{message_id = m.id, channel_id = m.channel_id},
+	)
+	return evt, ""
+}
+
+store_add_reaction :: proc(
+	s: ^Store,
+	actor: protocol.Actor,
+	message_id: string,
+	emoji: string,
+) -> (
+	rx: protocol.Reaction,
+	evt: protocol.Event,
+	err_msg: string,
+) {
+	sync.mutex_lock(&s.mu)
+	defer sync.mutex_unlock(&s.mu)
+
+	m, ok := s.messages[message_id]
+	if !ok || m.deleted_at != 0 {
+		return {}, {}, "message not found"
+	}
+	ch, cok := s.channels[m.channel_id]
+	if !cok || !can_access_channel_locked(s, actor, ch) {
+		return {}, {}, "message not found"
+	}
+	if emoji == "" {
+		return {}, {}, "emoji is required"
+	}
+
+	rk := fmt.aprintf("%s:%s:%s", m.id, actor.id, emoji)
+	rx = protocol.Reaction{
+		message_id = strings.clone(m.id),
+		actor_id   = strings.clone(actor.id),
+		emoji      = strings.clone(emoji),
+		created_at = protocol.now_unix(),
+	}
+	s.reactions[rk] = rx
+
+	if s.pg != nil {
+		if r, _ := pq.exec_params(
+			s.pg,
+			"INSERT INTO reactions (workspace_id, channel_id, message_id, actor_id, emoji, created_at) VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT DO NOTHING",
+			{m.workspace_id, m.channel_id, m.id, actor.id, emoji, fmt.tprintf("%d", rx.created_at)},
+		); r != nil {
+			pq.PQclear(r)
+		}
+	}
+
+	evt = append_event_locked(s, m.workspace_id, m.channel_id, actor.id, "reaction.added", rx)
+	return rx, evt, ""
+}
+
+store_update_read_cursor :: proc(
+	s: ^Store,
+	actor: protocol.Actor,
+	channel_id: string,
+	last_read_seq: i64,
+	manual_unread: bool,
+) -> (
+	rc: protocol.Read_Cursor,
+	err_msg: string,
+) {
+	sync.mutex_lock(&s.mu)
+	defer sync.mutex_unlock(&s.mu)
+
+	ch, ok := s.channels[channel_id]
+	if !ok || !can_access_channel_locked(s, actor, ch) {
+		return {}, "channel not found"
+	}
+	key := fmt.aprintf("%s:%s", actor.id, channel_id)
+	rc = protocol.Read_Cursor{
+		actor_id      = strings.clone(actor.id),
+		channel_id    = strings.clone(channel_id),
+		last_read_seq = last_read_seq,
+		manual_unread = manual_unread,
+		updated_at    = protocol.now_unix(),
+	}
+	s.read_cursors[key] = rc
+
+	if s.pg != nil {
+		if r, _ := pq.exec_params(
+			s.pg,
+			"INSERT INTO read_cursors (workspace_id, actor_id, channel_id, last_read_seq, manual_unread, updated_at) VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (actor_id, channel_id) DO UPDATE SET last_read_seq = EXCLUDED.last_read_seq, manual_unread = EXCLUDED.manual_unread, updated_at = EXCLUDED.updated_at",
+			{
+				ch.workspace_id,
+				actor.id,
+				channel_id,
+				fmt.tprintf("%d", last_read_seq),
+				"true" if manual_unread else "false",
+				fmt.tprintf("%d", rc.updated_at),
+			},
+		); r != nil {
+			pq.PQclear(r)
+		}
+	}
+	return rc, ""
+}
+
+store_search :: proc(
+	s: ^Store,
+	actor: protocol.Actor,
+	workspace_id: string,
+	query: string,
+	channel_filter: string,
+	allocator := context.temp_allocator,
+) -> []protocol.Search_Hit {
+	sync.mutex_lock(&s.mu)
+	defer sync.mutex_unlock(&s.mu)
+
+	hits := make([dynamic]protocol.Search_Hit, allocator)
+	q := strings.to_lower(strings.trim_space(query), context.temp_allocator)
+	if q == "" || actor.workspace_id != workspace_id {
+		return hits[:]
+	}
+
+	if s.pg != nil {
+		if pg_hits, pg_ok := pg_search_locked(s.pg, actor, workspace_id, query, channel_filter, allocator); pg_ok {
+			return pg_hits
+		}
+	}
+
+	// Search messages.
+	for i := len(s.message_order) - 1; i >= 0 && len(hits) < 50; i -= 1 {
+		m := s.messages[s.message_order[i]]
+		if m.workspace_id != workspace_id || m.deleted_at != 0 {
+			continue
+		}
+		if channel_filter != "" && m.channel_id != channel_filter {
+			continue
+		}
+		ch, cok := s.channels[m.channel_id]
+		if !cok || !can_access_channel_locked(s, actor, ch) {
+			continue
+		}
+		lower_body := strings.to_lower(m.body, context.temp_allocator)
+		if strings.contains(lower_body, q) {
+			append(
+				&hits,
+				protocol.Search_Hit{
+					source     = "message",
+					id         = m.id,
+					channel_id = m.channel_id,
+					actor_id   = m.author_id,
+					snippet    = m.body,
+					created_at = m.created_at,
+				},
+			)
+		}
+	}
+
+	// Search live Jam transcripts alongside chat messages!
+	for i := len(s.jam_transcripts) - 1; i >= 0 && len(hits) < 100; i -= 1 {
+		tr := s.jam_transcripts[i]
+		if tr.workspace_id != workspace_id {
+			continue
+		}
+		if channel_filter != "" && tr.channel_id != channel_filter {
+			continue
+		}
+		ch, cok := s.channels[tr.channel_id]
+		if !cok || !can_access_channel_locked(s, actor, ch) {
+			continue
+		}
+		lower_text := strings.to_lower(tr.text, context.temp_allocator)
+		if strings.contains(lower_text, q) {
+			append(
+				&hits,
+				protocol.Search_Hit{
+					source     = "jam_transcript",
+					id         = tr.id,
+					channel_id = tr.channel_id,
+					actor_id   = tr.speaker_actor_id,
+					label      = tr.speaker_label,
+					snippet    = tr.text,
+					created_at = tr.created_at,
+				},
+			)
+		}
+	}
+
+	return hits[:]
+}
+
+store_list_events :: proc(
+	s: ^Store,
+	actor: protocol.Actor,
+	workspace_id: string,
+	after_seq: i64,
+	limit: int,
+	allocator := context.temp_allocator,
+) -> []protocol.Event {
+	sync.mutex_lock(&s.mu)
+	defer sync.mutex_unlock(&s.mu)
+
+	out := make([dynamic]protocol.Event, allocator)
+	if actor.workspace_id != workspace_id {
+		return out[:]
+	}
+	max_items := limit if (limit > 0 && limit <= 500) else 200
+
+	for evt in s.events {
+		if evt.workspace_id != workspace_id || evt.seq <= after_seq {
+			continue
+		}
+		if evt.channel_id != "" {
+			ch, cok := s.channels[evt.channel_id]
+			if !cok || !can_access_channel_locked(s, actor, ch) {
+				continue
+			}
+		}
+		append(&out, evt)
+		if len(out) >= max_items {
+			break
+		}
+	}
+	return out[:]
+}
+
+store_start_or_join_jam :: proc(
+	s: ^Store,
+	actor: protocol.Actor,
+	channel_id: string,
+	title: string,
+) -> (
+	jam: protocol.Jam,
+	created: bool,
+	evt: protocol.Event,
+	err_msg: string,
+) {
+	sync.mutex_lock(&s.mu)
+	defer sync.mutex_unlock(&s.mu)
+
+	ch, ok := s.channels[channel_id]
+	if !ok || !can_access_channel_locked(s, actor, ch) {
+		return {}, false, {}, "channel not found"
+	}
+
+	for _, existing in s.jams {
+		if existing.channel_id == channel_id && existing.status == "active" {
+			return existing, false, {}, ""
+		}
+	}
+
+	now := protocol.now_unix()
+	jid := protocol.new_id("jam")
+	jam = protocol.Jam{
+		id           = jid,
+		workspace_id = strings.clone(ch.workspace_id),
+		channel_id   = strings.clone(ch.id),
+		livekit_room = fmt.aprintf("awen_%s_%s", ch.id, jid),
+		title        = strings.clone(title if title != "" else ch.name),
+		status       = "active",
+		started_by   = strings.clone(actor.id),
+		started_at   = now,
+	}
+	s.jams[jam.id] = jam
+
+	if s.pg != nil {
+		if r, _ := pq.exec_params(
+			s.pg,
+			"INSERT INTO jams (id, workspace_id, channel_id, livekit_room, title, status, started_by, started_at) VALUES ($1, $2, $3, $4, $5, 'active', $6, $7)",
+			{jam.id, jam.workspace_id, jam.channel_id, jam.livekit_room, jam.title, jam.started_by, fmt.tprintf("%d", now)},
+		); r != nil {
+			pq.PQclear(r)
+		}
+	}
+
+	evt = append_event_locked(s, ch.workspace_id, ch.id, actor.id, "jam.started", jam)
+	return jam, true, evt, ""
+}
+
+store_end_jam :: proc(
+	s: ^Store,
+	actor: protocol.Actor,
+	jam_id: string,
+) -> (
+	jam: protocol.Jam,
+	evt: protocol.Event,
+	err_msg: string,
+) {
+	sync.mutex_lock(&s.mu)
+	defer sync.mutex_unlock(&s.mu)
+
+	j, ok := s.jams[jam_id]
+	if !ok {
+		return {}, {}, "jam not found"
+	}
+	ch, cok := s.channels[j.channel_id]
+	if !cok || !can_access_channel_locked(s, actor, ch) {
+		return {}, {}, "jam not found"
+	}
+	j.status = "ended"
+	j.ended_at = protocol.now_unix()
+	s.jams[jam_id] = j
+
+	if s.pg != nil {
+		if r, _ := pq.exec_params(
+			s.pg,
+			"UPDATE jams SET status = 'ended', ended_at = $2 WHERE id = $1",
+			{j.id, fmt.tprintf("%d", j.ended_at)},
+		); r != nil {
+			pq.PQclear(r)
+		}
+	}
+
+	evt = append_event_locked(s, j.workspace_id, j.channel_id, actor.id, "jam.ended", j)
+	return j, evt, ""
+}
+
+store_add_jam_transcript :: proc(
+	s: ^Store,
+	actor: protocol.Actor,
+	jam_id: string,
+	speaker_actor_id: string,
+	speaker_label: string,
+	text: string,
+	start_ms: i64,
+	end_ms: i64,
+	is_final: bool,
+) -> (
+	tr: protocol.Jam_Transcript,
+	evt: protocol.Event,
+	err_msg: string,
+) {
+	sync.mutex_lock(&s.mu)
+	defer sync.mutex_unlock(&s.mu)
+
+	j, ok := s.jams[jam_id]
+	if !ok {
+		return {}, {}, "jam not found"
+	}
+	ch, cok := s.channels[j.channel_id]
+	if !cok || !can_access_channel_locked(s, actor, ch) {
+		return {}, {}, "jam not found"
+	}
+	if strings.trim_space(text) == "" {
+		return {}, {}, "transcript text is required"
+	}
+
+	now := protocol.now_unix()
+	label := speaker_label if speaker_label != "" else actor.display_name
+	tr = protocol.Jam_Transcript{
+		id               = protocol.new_id("tr"),
+		jam_id           = strings.clone(j.id),
+		workspace_id     = strings.clone(j.workspace_id),
+		channel_id       = strings.clone(j.channel_id),
+		speaker_actor_id = strings.clone(speaker_actor_id),
+		speaker_label    = strings.clone(label),
+		text             = strings.clone(text),
+		start_ms         = start_ms,
+		end_ms           = end_ms,
+		is_final         = is_final,
+		created_at       = now,
+	}
+	append(&s.jam_transcripts, tr)
+
+	if s.pg != nil {
+		_ = pg_exec_checked(
+			s.pg,
+			"INSERT INTO jam_transcripts (id, jam_id, workspace_id, channel_id, speaker_actor_id, speaker_label, text, start_ms, end_ms, is_final, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
+			{
+				tr.id,
+				tr.jam_id,
+				tr.workspace_id,
+				tr.channel_id,
+				pq.opt_str(tr.speaker_actor_id),
+				tr.speaker_label,
+				tr.text,
+				fmt.tprintf("%d", tr.start_ms),
+				fmt.tprintf("%d", tr.end_ms),
+				"true" if tr.is_final else "false",
+				fmt.tprintf("%d", now),
+			},
+		)
+	}
+
+	evt = append_event_locked(s, j.workspace_id, j.channel_id, actor.id, "jam.transcript", tr)
+	return tr, evt, ""
+}
+
+store_list_jam_transcripts :: proc(
+	s: ^Store,
+	actor: protocol.Actor,
+	jam_id: string,
+	allocator := context.temp_allocator,
+) -> (
+	items: []protocol.Jam_Transcript,
+	err_msg: string,
+) {
+	sync.mutex_lock(&s.mu)
+	defer sync.mutex_unlock(&s.mu)
+
+	j, ok := s.jams[jam_id]
+	if !ok {
+		return nil, "jam not found"
+	}
+	ch, cok := s.channels[j.channel_id]
+	if !cok || !can_access_channel_locked(s, actor, ch) {
+		return nil, "jam not found"
+	}
+
+	out := make([dynamic]protocol.Jam_Transcript, allocator)
+	for tr in s.jam_transcripts {
+		if tr.jam_id == jam_id {
+			append(&out, tr)
+		}
+	}
+	return out[:], ""
+}

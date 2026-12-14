@@ -1,0 +1,120 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://awenchat.app/schemas/api-v1.json",
+  "title": "Awen API v1 Models",
+  "description": "Canonical model definitions shared across Odin, TypeScript (Web), Swift (iOS), and Kotlin (Android).",
+  "$defs": {
+    "Workspace": {
+      "type": "object",
+      "required": ["id", "slug", "name", "created_at"],
+      "properties": {
+        "id": { "type": "string" },
+        "slug": { "type": "string" },
+        "name": { "type": "string" },
+        "created_at": { "type": "integer" }
+      }
+    },
+    "Actor": {
+      "type": "object",
+      "required": ["id", "workspace_id", "kind", "handle", "display_name", "status", "created_at"],
+      "properties": {
+        "id": { "type": "string" },
+        "workspace_id": { "type": "string" },
+        "kind": { "type": "string", "enum": ["human", "agent"] },
+        "handle": { "type": "string" },
+        "display_name": { "type": "string" },
+        "avatar_url": { "type": "string" },
+        "owner_actor_id": { "type": "string" },
+        "status": { "type": "string", "enum": ["active", "revoked"] },
+        "created_at": { "type": "integer" }
+      }
+    },
+    "Channel": {
+      "type": "object",
+      "required": ["id", "workspace_id", "kind", "name", "topic", "created_by", "created_at"],
+      "properties": {
+        "id": { "type": "string" },
+        "workspace_id": { "type": "string" },
+        "kind": { "type": "string", "enum": ["public", "private", "dm", "group_dm"] },
+        "name": { "type": "string" },
+        "topic": { "type": "string" },
+        "created_by": { "type": "string" },
+        "created_at": { "type": "integer" }
+      }
+    },
+    "Message": {
+      "type": "object",
+      "required": ["id", "seq", "workspace_id", "channel_id", "author_id", "body", "reply_count", "created_at"],
+      "properties": {
+        "id": { "type": "string" },
+        "seq": { "type": "integer" },
+        "workspace_id": { "type": "string" },
+        "channel_id": { "type": "string" },
+        "thread_root_id": { "type": "string" },
+        "author_id": { "type": "string" },
+        "body": { "type": "string" },
+        "client_nonce": { "type": "string" },
+        "reply_count": { "type": "integer" },
+        "edited_at": { "type": "integer" },
+        "deleted_at": { "type": "integer" },
+        "created_at": { "type": "integer" }
+      }
+    },
+    "Reaction": {
+      "type": "object",
+      "required": ["message_id", "actor_id", "emoji", "created_at"],
+      "properties": {
+        "message_id": { "type": "string" },
+        "actor_id": { "type": "string" },
+        "emoji": { "type": "string" },
+        "created_at": { "type": "integer" }
+      }
+    },
+    "Jam": {
+      "type": "object",
+      "required": ["id", "workspace_id", "channel_id", "livekit_room", "title", "status", "started_by", "started_at"],
+      "properties": {
+        "id": { "type": "string" },
+        "workspace_id": { "type": "string" },
+        "channel_id": { "type": "string" },
+        "livekit_room": { "type": "string" },
+        "title": { "type": "string" },
+        "status": { "type": "string", "enum": ["active", "ended"] },
+        "started_by": { "type": "string" },
+        "started_at": { "type": "integer" },
+        "ended_at": { "type": "integer" }
+      }
+    },
+    "JamTranscript": {
+      "type": "object",
+      "required": ["id", "jam_id", "workspace_id", "channel_id", "speaker_label", "text", "start_ms", "end_ms", "is_final", "created_at"],
+      "properties": {
+        "id": { "type": "string" },
+        "jam_id": { "type": "string" },
+        "workspace_id": { "type": "string" },
+        "channel_id": { "type": "string" },
+        "speaker_actor_id": { "type": "string" },
+        "speaker_label": { "type": "string" },
+        "text": { "type": "string" },
+        "start_ms": { "type": "integer" },
+        "end_ms": { "type": "integer" },
+        "is_final": { "type": "boolean" },
+        "created_at": { "type": "integer" }
+      }
+    },
+    "Event": {
+      "type": "object",
+      "required": ["seq", "id", "workspace_id", "actor_id", "type", "payload_json", "created_at"],
+      "properties": {
+        "seq": { "type": "integer" },
+        "id": { "type": "string" },
+        "workspace_id": { "type": "string" },
+        "channel_id": { "type": "string" },
+        "actor_id": { "type": "string" },
+        "type": { "type": "string" },
+        "payload_json": { "type": "string" },
+        "created_at": { "type": "integer" }
+      }
+    }
+  }
+}

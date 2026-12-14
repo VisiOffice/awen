@@ -1,0 +1,14 @@
+port: 7880
+rtc:
+  tcp_port: 7881
+  port_range_start: 50000
+  port_range_end: 50050
+  use_external_ip: false
+keys:
+  awen_dev_key: awen_dev_secret_change_in_production_32chars
+logging:
+  level: info
+webhook:
+  api_key: awen_dev_key
+  urls:
+    - http://host.docker.internal:8080/v1/webhooks/livekit

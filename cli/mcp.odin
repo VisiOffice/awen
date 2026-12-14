@@ -1,0 +1,233 @@
+package cli
+
+import "core:bufio"
+import "core:encoding/json"
+import "core:fmt"
+import "core:os"
+import "core:strings"
+
+// Built-in MCP (Model Context Protocol) JSON-RPC 2.0 server over stdio.
+// Lets Claude Code, Codex, Goose, and other MCP hosts natively read/write Awen channels and Jam transcripts.
+
+run_mcp_server :: proc(client: Client) {
+	reader: bufio.Reader
+	bufio.reader_init(&reader, os.to_stream(os.stdin))
+	defer bufio.reader_destroy(&reader)
+
+	for {
+		free_all(context.temp_allocator)
+		line, err := bufio.reader_read_string(&reader, '\n', context.temp_allocator)
+		if err != nil && len(line) == 0 {
+			break
+		}
+		trimmed := strings.trim_space(line)
+		if trimmed == "" {
+			continue
+		}
+		reply := handle_mcp_line(client, trimmed)
+		if reply != "" {
+			fmt.println(reply)
+		}
+		if err != nil {
+			break
+		}
+	}
+}
+
+@(private)
+format_json_id :: proc(v: json.Value) -> string {
+	switch x in v {
+	case json.Integer:
+		return fmt.tprintf("%d", x)
+	case json.Float:
+		as_int := i64(x)
+		if f64(as_int) == x {
+			return fmt.tprintf("%d", as_int)
+		}
+		return fmt.tprintf("%v", x)
+	case json.String:
+		b, _ := json.marshal(x, allocator = context.temp_allocator)
+		return string(b)
+	case json.Null, json.Boolean, json.Array, json.Object:
+		return "null"
+	}
+	return "null"
+}
+
+@(private)
+mcp_error :: proc(id_json: string, code: string, msg: string) -> string {
+	return strings.concatenate(
+		{`{"jsonrpc":"2.0","id":`, id_json, `,"error":{"code":`, code, `,"message":"`, msg, `"}}`},
+		context.temp_allocator,
+	)
+}
+
+handle_mcp_line :: proc(client: Client, line: string) -> string {
+	val, perr := json.parse(transmute([]byte)line, allocator = context.temp_allocator)
+	if perr != .None {
+		return `{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"parse error"}}`
+	}
+	obj, is_obj := val.(json.Object)
+	if !is_obj {
+		return `{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"invalid request"}}`
+	}
+
+	method_val, has_method := obj["method"]
+	if !has_method {
+		return ""
+	}
+	method, m_ok := method_val.(json.String)
+	if !m_ok {
+		return ""
+	}
+
+	id_val, has_id := obj["id"]
+	if !has_id {
+		// Notification (e.g. notifications/initialized) -> no response.
+		return ""
+	}
+
+	id_json := format_json_id(id_val)
+
+	switch method {
+	case "initialize":
+		return strings.concatenate(
+			{
+				`{"jsonrpc":"2.0","id":`,
+				id_json,
+				`,"result":{"protocolVersion":"2024-11-05","capabilities":{"tools":{}},"serverInfo":{"name":"awen-mcp","version":"0.1.0"}}}`,
+			},
+			context.temp_allocator,
+		)
+
+	case "tools/list":
+		return strings.concatenate(
+			{
+				`{"jsonrpc":"2.0","id":`,
+				id_json,
+				`,"result":{"tools":[`,
+				`{"name":"awen_list_channels","description":"List accessible channels in an Awen workspace","inputSchema":{"type":"object","properties":{"workspace_id":{"type":"string"}},"required":["workspace_id"]}},`,
+				`{"name":"awen_read_messages","description":"Read recent messages or thread replies in a channel","inputSchema":{"type":"object","properties":{"channel_id":{"type":"string"},"thread_root_id":{"type":"string"},"limit":{"type":"integer"}},"required":["channel_id"]}},`,
+				`{"name":"awen_send_message","description":"Post a message or thread reply to an Awen channel","inputSchema":{"type":"object","properties":{"channel_id":{"type":"string"},"body":{"type":"string"},"thread_root_id":{"type":"string"}},"required":["channel_id","body"]}},`,
+				`{"name":"awen_search","description":"Search messages and live Jam call transcripts in a workspace","inputSchema":{"type":"object","properties":{"workspace_id":{"type":"string"},"query":{"type":"string"},"channel_id":{"type":"string"}},"required":["workspace_id","query"]}},`,
+				`{"name":"awen_start_jam","description":"Start or join an active LiveKit Jam call in a channel","inputSchema":{"type":"object","properties":{"channel_id":{"type":"string"},"title":{"type":"string"}},"required":["channel_id"]}},`,
+				`{"name":"awen_get_jam_transcripts","description":"Read live spoken transcript segments from an Awen Jam","inputSchema":{"type":"object","properties":{"jam_id":{"type":"string"}},"required":["jam_id"]}}`,
+				`]}}`,
+			},
+			context.temp_allocator,
+		)
+
+	case "tools/call":
+		params_val, has_params := obj["params"]
+		if !has_params {
+			return mcp_error(id_json, "-32602", "missing params")
+		}
+		params, p_ok := params_val.(json.Object)
+		if !p_ok {
+			return mcp_error(id_json, "-32602", "params must be object")
+		}
+		name_v, has_name := params["name"]
+		tool_name, n_ok := name_v.(json.String)
+		if !has_name || !n_ok {
+			return mcp_error(id_json, "-32602", "missing tool name")
+		}
+		args_obj: json.Object
+		if av, has_a := params["arguments"]; has_a {
+			if ao, a_ok := av.(json.Object); a_ok {
+				args_obj = ao
+			}
+		}
+
+		result_text, is_err := execute_mcp_tool(client, tool_name, args_obj)
+		text_json_bytes, _ := json.marshal(result_text, allocator = context.temp_allocator)
+		err_flag := "true" if is_err else "false"
+		return strings.concatenate(
+			{
+				`{"jsonrpc":"2.0","id":`,
+				id_json,
+				`,"result":{"isError":`,
+				err_flag,
+				`,"content":[{"type":"text","text":`,
+				string(text_json_bytes),
+				`}]}}`,
+			},
+			context.temp_allocator,
+		)
+	}
+
+	return mcp_error(id_json, "-32601", "method not found")
+}
+
+@(private)
+arg_str :: proc(obj: json.Object, key: string) -> string {
+	if v, ok := obj[key]; ok {
+		if s, sok := v.(json.String); sok {
+			return s
+		}
+	}
+	return ""
+}
+
+@(private)
+execute_mcp_tool :: proc(client: Client, tool_name: string, args: json.Object) -> (text: string, is_err: bool) {
+	status: int
+	body: string
+	err: string
+
+	switch tool_name {
+	case "awen_list_channels":
+		ws := arg_str(args, "workspace_id")
+		status, body, err = client_request(client, "GET", fmt.tprintf("/v1/workspaces/%s/channels", ws))
+
+	case "awen_read_messages":
+		ch := arg_str(args, "channel_id")
+		root := arg_str(args, "thread_root_id")
+		path := fmt.tprintf("/v1/channels/%s/messages", ch)
+		if root != "" {
+			path = fmt.tprintf("%s?thread_root_id=%s", path, url_encode_query(root))
+		}
+		status, body, err = client_request(client, "GET", path)
+
+	case "awen_send_message":
+		ch := arg_str(args, "channel_id")
+		Payload :: struct {
+			body:           string `json:"body"`,
+			thread_root_id: string `json:"thread_root_id,omitempty"`,
+		}
+		pb, _ := json.marshal(
+			Payload{body = arg_str(args, "body"), thread_root_id = arg_str(args, "thread_root_id")},
+			allocator = context.temp_allocator,
+		)
+		status, body, err = client_request(client, "POST", fmt.tprintf("/v1/channels/%s/messages", ch), string(pb))
+
+	case "awen_search":
+		ws := arg_str(args, "workspace_id")
+		q := url_encode_query(arg_str(args, "query"))
+		ch := arg_str(args, "channel_id")
+		path := fmt.tprintf("/v1/workspaces/%s/search?q=%s", ws, q)
+		if ch != "" {
+			path = fmt.tprintf("%s&channel_id=%s", path, url_encode_query(ch))
+		}
+		status, body, err = client_request(client, "GET", path)
+
+	case "awen_start_jam":
+		ch := arg_str(args, "channel_id")
+		Payload :: struct {
+			title: string `json:"title,omitempty"`,
+		}
+		pb, _ := json.marshal(Payload{title = arg_str(args, "title")}, allocator = context.temp_allocator)
+		status, body, err = client_request(client, "POST", fmt.tprintf("/v1/channels/%s/jams", ch), string(pb))
+
+	case "awen_get_jam_transcripts":
+		jid := arg_str(args, "jam_id")
+		status, body, err = client_request(client, "GET", fmt.tprintf("/v1/jams/%s/transcripts", jid))
+
+	case:
+		return strings.concatenate({`{"error":"unknown tool: `, tool_name, `"}`}, context.temp_allocator), true
+	}
+
+	if err != "" {
+		return strings.concatenate({`{"error":"`, err, `"}`}, context.temp_allocator), true
+	}
+	return body, status >= 400
+}

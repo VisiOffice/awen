@@ -1,0 +1,49 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  odin-tests:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: awen
+          POSTGRES_PASSWORD: awen_dev_password
+          POSTGRES_DB: awen
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libpq-dev curl tar python3
+
+      - name: Install pinned Odin compiler
+        run: bash scripts/setup-odin.sh
+
+      - name: Build server and CLI
+        run: |
+          mkdir -p build
+          ./scripts/odin.sh build server -collection:awen=packages -out:build/awen-server
+          ./scripts/odin.sh build cli    -collection:awen=packages -out:build/awen
+
+      - name: Run protocol unit tests
+        run: ./scripts/odin.sh test packages/protocol -collection:awen=packages
+
+      - name: Run server HTTP, WebSocket, and Postgres 17 tests
+        env:
+          AWEN_TEST_DATABASE_URL: postgres://awen:awen_dev_password@127.0.0.1:5432/awen
+        run: ./scripts/odin.sh test server -collection:awen=packages

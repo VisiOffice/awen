@@ -1,0 +1,56 @@
+#+test
+package protocol
+
+import "core:encoding/base64"
+import "core:strings"
+import "core:testing"
+
+@(test)
+test_rfc6455_accept_vector :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	// Official RFC 6455 Section 4.2.2 test vector.
+	got := compute_ws_accept("dGhlIHNhbXBsZSBub25jZQ==", context.temp_allocator)
+	testing.expect_value(t, got, "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=")
+}
+
+@(test)
+test_ws_frame_roundtrip_masked_and_medium :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	msg := strings.repeat("awen-hello-", 25, context.temp_allocator) // 275 bytes (>125)
+	mask := [4]byte{0x37, 0xFA, 0x21, 0x3D}
+
+	wire := encode_ws_frame(.Text, transmute([]byte)msg, mask, context.temp_allocator)
+	frame, consumed, ok := decode_ws_frame(wire, context.temp_allocator)
+
+	testing.expect(t, ok, "frame decode should succeed")
+	testing.expect_value(t, consumed, len(wire))
+	testing.expect(t, frame.fin, "fin bit should be set")
+	testing.expect_value(t, frame.opcode, Ws_Opcode.Text)
+	testing.expect_value(t, string(frame.payload), msg)
+}
+
+@(test)
+test_livekit_jwt_mint_and_verify :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	secret := "awen_dev_secret_change_in_production_32chars"
+	tok, ok := mint_livekit_token("awen_dev_key", secret, "act_1", "Ryan", "jam_ch_general", 600, context.temp_allocator)
+	testing.expect(t, ok, "mint_livekit_token should succeed")
+	testing.expect(t, verify_hs256_jwt(tok, secret), "valid secret should verify")
+	testing.expect(t, !verify_hs256_jwt(tok, "wrong_secret"), "wrong secret must fail")
+
+	parts := strings.split(tok, ".", context.temp_allocator)
+	testing.expect_value(t, len(parts), 3)
+	payload, derr := base64.decode(parts[1], base64.DEC_URL_TABLE, context.temp_allocator)
+	testing.expect(t, derr == nil, "payload should decode")
+	testing.expect(t, strings.contains(string(payload), `"room":"jam_ch_general"`), "claims should include room")
+	testing.expect(t, strings.contains(string(payload), `"roomJoin":true`), "claims should include roomJoin")
+}
+
+@(test)
+test_hash_token_deterministic :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	h1 := hash_token("awen_secret_token", context.temp_allocator)
+	h2 := hash_token("awen_secret_token", context.temp_allocator)
+	testing.expect_value(t, len(h1), 64)
+	testing.expect_value(t, h1, h2)
+}

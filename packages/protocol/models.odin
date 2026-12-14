@@ -1,0 +1,139 @@
+package protocol
+
+import "core:crypto"
+import "core:crypto/hash"
+import "core:encoding/hex"
+import "core:fmt"
+import "core:strings"
+import "core:time"
+
+VERSION :: "0.1.0"
+
+Workspace :: struct {
+	id:         string `json:"id"`,
+	slug:       string `json:"slug"`,
+	name:       string `json:"name"`,
+	created_at: i64    `json:"created_at"`,
+}
+
+Actor :: struct {
+	id:             string `json:"id"`,
+	workspace_id:   string `json:"workspace_id"`,
+	kind:           string `json:"kind"`, // "human" | "agent"
+	handle:         string `json:"handle"`,
+	display_name:   string `json:"display_name"`,
+	avatar_url:     string `json:"avatar_url"`,
+	owner_actor_id: string `json:"owner_actor_id,omitempty"`,
+	status:         string `json:"status"`, // "active" | "revoked"
+	created_at:     i64    `json:"created_at"`,
+}
+
+Channel :: struct {
+	id:           string `json:"id"`,
+	workspace_id: string `json:"workspace_id"`,
+	kind:         string `json:"kind"`, // "public" | "private" | "dm" | "group_dm"
+	name:         string `json:"name"`,
+	topic:        string `json:"topic"`,
+	created_by:   string `json:"created_by"`,
+	created_at:   i64    `json:"created_at"`,
+}
+
+Message :: struct {
+	id:             string `json:"id"`,
+	seq:            i64    `json:"seq"`,
+	workspace_id:   string `json:"workspace_id"`,
+	channel_id:     string `json:"channel_id"`,
+	thread_root_id: string `json:"thread_root_id,omitempty"`,
+	author_id:      string `json:"author_id"`,
+	body:           string `json:"body"`,
+	client_nonce:   string `json:"client_nonce,omitempty"`,
+	reply_count:    i32    `json:"reply_count"`,
+	edited_at:      i64    `json:"edited_at,omitempty"`,
+	deleted_at:     i64    `json:"deleted_at,omitempty"`,
+	created_at:     i64    `json:"created_at"`,
+}
+
+Reaction :: struct {
+	message_id: string `json:"message_id"`,
+	actor_id:   string `json:"actor_id"`,
+	emoji:      string `json:"emoji"`,
+	created_at: i64    `json:"created_at"`,
+}
+
+Read_Cursor :: struct {
+	actor_id:      string `json:"actor_id"`,
+	channel_id:    string `json:"channel_id"`,
+	last_read_seq: i64    `json:"last_read_seq"`,
+	manual_unread: bool   `json:"manual_unread"`,
+	updated_at:    i64    `json:"updated_at"`,
+}
+
+Jam :: struct {
+	id:           string `json:"id"`,
+	workspace_id: string `json:"workspace_id"`,
+	channel_id:   string `json:"channel_id"`,
+	livekit_room: string `json:"livekit_room"`,
+	title:        string `json:"title"`,
+	status:       string `json:"status"`, // "active" | "ended"
+	started_by:   string `json:"started_by"`,
+	started_at:   i64    `json:"started_at"`,
+	ended_at:     i64    `json:"ended_at,omitempty"`,
+}
+
+Jam_Transcript :: struct {
+	id:               string `json:"id"`,
+	jam_id:           string `json:"jam_id"`,
+	workspace_id:     string `json:"workspace_id"`,
+	channel_id:       string `json:"channel_id"`,
+	speaker_actor_id: string `json:"speaker_actor_id,omitempty"`,
+	speaker_label:    string `json:"speaker_label"`,
+	text:             string `json:"text"`,
+	start_ms:         i64    `json:"start_ms"`,
+	end_ms:           i64    `json:"end_ms"`,
+	is_final:         bool   `json:"is_final"`,
+	created_at:       i64    `json:"created_at"`,
+}
+
+Event :: struct {
+	seq:          i64    `json:"seq"`,
+	id:           string `json:"id"`,
+	workspace_id: string `json:"workspace_id"`,
+	channel_id:   string `json:"channel_id,omitempty"`,
+	actor_id:     string `json:"actor_id"`,
+	type:         string `json:"type"`,
+	payload_json: string `json:"payload_json"`,
+	created_at:   i64    `json:"created_at"`,
+}
+
+Search_Hit :: struct {
+	source:     string `json:"source"`, // "message" | "jam_transcript"
+	id:         string `json:"id"`,
+	channel_id: string `json:"channel_id"`,
+	actor_id:   string `json:"actor_id,omitempty"`,
+	label:      string `json:"label,omitempty"`,
+	snippet:    string `json:"snippet"`,
+	created_at: i64    `json:"created_at"`,
+}
+
+now_unix :: proc() -> i64 {
+	return time.to_unix_seconds(time.now())
+}
+
+random_hex :: proc(num_bytes: int, allocator := context.allocator) -> string {
+	buf := make([]byte, num_bytes, context.temp_allocator)
+	crypto.rand_bytes(buf)
+	encoded := hex.encode(buf, context.temp_allocator)
+	return strings.to_lower(string(encoded), allocator)
+}
+
+new_id :: proc(prefix: string, allocator := context.allocator) -> string {
+	suffix := random_hex(12, context.temp_allocator)
+	return fmt.aprintf("%s_%s", prefix, suffix, allocator = allocator)
+}
+
+hash_token :: proc(raw_token: string, allocator := context.allocator) -> string {
+	digest: [32]byte
+	hash.hash_string_to_buffer(.SHA256, raw_token, digest[:])
+	encoded := hex.encode(digest[:], context.temp_allocator)
+	return strings.to_lower(string(encoded), allocator)
+}

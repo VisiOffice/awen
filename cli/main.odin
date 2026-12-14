@@ -1,0 +1,200 @@
+package cli
+
+import "core:encoding/json"
+import "core:fmt"
+import "core:os"
+import "core:strings"
+
+env_or :: proc(key, fallback: string) -> string {
+	val, ok := os.lookup_env(key, context.temp_allocator)
+	if !ok || val == "" {
+		return fallback
+	}
+	return val
+}
+
+print_usage :: proc() {
+	fmt.println(`awen — agent-first CLI and MCP server for Awen (awenchat.app)
+
+Environment:
+  AWEN_URL      Server URL (default: http://127.0.0.1:8080)
+  AWEN_TOKEN    Bearer token for human or agent actor
+
+Commands:
+  awen health
+  awen bootstrap <slug> <handle> [display_name]
+  awen me
+  awen agents create <workspace_id> <handle> [display_name]
+  awen channels list <workspace_id>
+  awen channels create <workspace_id> <name> [kind] [topic]
+  awen send <channel_id> <body...>
+  awen messages <channel_id> [thread_root_id]
+  awen react <message_id> <emoji>
+  awen search <workspace_id> <query...>
+  awen jam start <channel_id> [title]
+  awen jam transcripts <jam_id>
+  awen mcp                                     Start MCP JSON-RPC 2.0 server over stdio`)
+}
+
+emit_and_exit :: proc(status: int, body: string, err: string) {
+	if err != "" {
+		fmt.eprintf(`{"error":"%s"}` + "\n", err)
+		os.exit(1)
+	}
+	fmt.println(body)
+	if status >= 400 {
+		os.exit(2)
+	}
+	os.exit(0)
+}
+
+main :: proc() {
+	args := os.args[1:]
+	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" {
+		print_usage()
+		return
+	}
+
+	url := env_or("AWEN_URL", "http://127.0.0.1:8080")
+	token := env_or("AWEN_TOKEN", "")
+	client, cok := client_init(url, token)
+	if !cok {
+		fmt.eprintln(`{"error":"invalid AWEN_URL (local CLI expects http://host:port)"}`)
+		os.exit(1)
+	}
+
+	cmd := args[0]
+	switch cmd {
+	case "mcp":
+		run_mcp_server(client)
+		return
+
+	case "health":
+		st, body, err := client_request(client, "GET", "/v1/health")
+		emit_and_exit(st, body, err)
+
+	case "me":
+		st, body, err := client_request(client, "GET", "/v1/me")
+		emit_and_exit(st, body, err)
+
+	case "bootstrap":
+		if len(args) < 3 {
+			fmt.eprintln(`{"error":"usage: awen bootstrap <slug> <handle> [display_name]"}`)
+			os.exit(1)
+		}
+		Payload :: struct {
+			slug:           string `json:"slug"`,
+			workspace_name: string `json:"workspace_name"`,
+			handle:         string `json:"handle"`,
+			display_name:   string `json:"display_name"`,
+		}
+		dname := args[3] if len(args) >= 4 else args[2]
+		pb, _ := json.marshal(
+			Payload{slug = args[1], workspace_name = args[1], handle = args[2], display_name = dname},
+			allocator = context.temp_allocator,
+		)
+		st, body, err := client_request(client, "POST", "/v1/auth/bootstrap", string(pb))
+		emit_and_exit(st, body, err)
+
+	case "agents":
+		if len(args) >= 4 && args[1] == "create" {
+			Payload :: struct {
+				handle:       string `json:"handle"`,
+				display_name: string `json:"display_name"`,
+			}
+			dname := args[4] if len(args) >= 5 else args[3]
+			pb, _ := json.marshal(Payload{handle = args[3], display_name = dname}, allocator = context.temp_allocator)
+			st, body, err := client_request(client, "POST", fmt.tprintf("/v1/workspaces/%s/agents", args[2]), string(pb))
+			emit_and_exit(st, body, err)
+		}
+		fmt.eprintln(`{"error":"usage: awen agents create <workspace_id> <handle> [display_name]"}`)
+		os.exit(1)
+
+	case "channels":
+		if len(args) >= 3 && args[1] == "list" {
+			st, body, err := client_request(client, "GET", fmt.tprintf("/v1/workspaces/%s/channels", args[2]))
+			emit_and_exit(st, body, err)
+		}
+		if len(args) >= 4 && args[1] == "create" {
+			Payload :: struct {
+				name:  string `json:"name"`,
+				kind:  string `json:"kind"`,
+				topic: string `json:"topic"`,
+			}
+			kind := args[4] if len(args) >= 5 else "public"
+			topic := args[5] if len(args) >= 6 else ""
+			pb, _ := json.marshal(Payload{name = args[3], kind = kind, topic = topic}, allocator = context.temp_allocator)
+			st, body, err := client_request(client, "POST", fmt.tprintf("/v1/workspaces/%s/channels", args[2]), string(pb))
+			emit_and_exit(st, body, err)
+		}
+		fmt.eprintln(`{"error":"usage: awen channels list|create ..."}`)
+		os.exit(1)
+
+	case "send":
+		if len(args) < 3 {
+			fmt.eprintln(`{"error":"usage: awen send <channel_id> <body...>"}`)
+			os.exit(1)
+		}
+		Payload :: struct {
+			body: string `json:"body"`,
+		}
+		msg_body := strings.join(args[2:], " ", context.temp_allocator)
+		pb, _ := json.marshal(Payload{body = msg_body}, allocator = context.temp_allocator)
+		st, body, err := client_request(client, "POST", fmt.tprintf("/v1/channels/%s/messages", args[1]), string(pb))
+		emit_and_exit(st, body, err)
+
+	case "messages":
+		if len(args) < 2 {
+			fmt.eprintln(`{"error":"usage: awen messages <channel_id> [thread_root_id]"}`)
+			os.exit(1)
+		}
+		path := fmt.tprintf("/v1/channels/%s/messages", args[1])
+		if len(args) >= 3 {
+			path = fmt.tprintf("%s?thread_root_id=%s", path, url_encode_query(args[2]))
+		}
+		st, body, err := client_request(client, "GET", path)
+		emit_and_exit(st, body, err)
+
+	case "react":
+		if len(args) < 3 {
+			fmt.eprintln(`{"error":"usage: awen react <message_id> <emoji>"}`)
+			os.exit(1)
+		}
+		Payload :: struct {
+			emoji: string `json:"emoji"`,
+		}
+		pb, _ := json.marshal(Payload{emoji = args[2]}, allocator = context.temp_allocator)
+		st, body, err := client_request(client, "POST", fmt.tprintf("/v1/messages/%s/reactions", args[1]), string(pb))
+		emit_and_exit(st, body, err)
+
+	case "search":
+		if len(args) < 3 {
+			fmt.eprintln(`{"error":"usage: awen search <workspace_id> <query...>"}`)
+			os.exit(1)
+		}
+		q := url_encode_query(strings.join(args[2:], " ", context.temp_allocator))
+		st, body, err := client_request(client, "GET", fmt.tprintf("/v1/workspaces/%s/search?q=%s", args[1], q))
+		emit_and_exit(st, body, err)
+
+	case "jam":
+		if len(args) >= 3 && args[1] == "start" {
+			Payload :: struct {
+				title: string `json:"title,omitempty"`,
+			}
+			title := args[3] if len(args) >= 4 else ""
+			pb, _ := json.marshal(Payload{title = title}, allocator = context.temp_allocator)
+			st, body, err := client_request(client, "POST", fmt.tprintf("/v1/channels/%s/jams", args[2]), string(pb))
+			emit_and_exit(st, body, err)
+		}
+		if len(args) >= 3 && args[1] == "transcripts" {
+			st, body, err := client_request(client, "GET", fmt.tprintf("/v1/jams/%s/transcripts", args[2]))
+			emit_and_exit(st, body, err)
+		}
+		fmt.eprintln(`{"error":"usage: awen jam start <channel_id> [title] | awen jam transcripts <jam_id>"}`)
+		os.exit(1)
+
+	case:
+		fmt.eprintf(`{"error":"unknown command: %s"}` + "\n", cmd)
+		os.exit(1)
+	}
+}
