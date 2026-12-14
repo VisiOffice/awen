@@ -41,6 +41,7 @@ Store :: struct {
 	nonce_index:     map[string]string, // key: "<actor_id>:<nonce>" -> message_id
 	reactions:       map[string]protocol.Reaction, // key: "<message_id>:<actor_id>:<emoji>"
 	read_cursors:    map[string]protocol.Read_Cursor, // key: "<actor_id>:<channel_id>"
+	attachments:     map[string]protocol.Attachment,
 	jams:            map[string]protocol.Jam,
 	jam_transcripts: [dynamic]protocol.Jam_Transcript,
 	events:          [dynamic]protocol.Event,
@@ -58,6 +59,7 @@ store_init :: proc(s: ^Store, database_url := "") -> (err_msg: string) {
 	s.nonce_index = make(map[string]string)
 	s.reactions = make(map[string]protocol.Reaction)
 	s.read_cursors = make(map[string]protocol.Read_Cursor)
+	s.attachments = make(map[string]protocol.Attachment)
 	s.jams = make(map[string]protocol.Jam)
 	s.jam_transcripts = make([dynamic]protocol.Jam_Transcript)
 	s.events = make([dynamic]protocol.Event)
@@ -97,6 +99,7 @@ store_destroy :: proc(s: ^Store) {
 	delete(s.nonce_index)
 	delete(s.reactions)
 	delete(s.read_cursors)
+	delete(s.attachments)
 	delete(s.jams)
 	delete(s.jam_transcripts)
 	delete(s.events)
@@ -618,6 +621,146 @@ store_list_channels :: proc(
 	return out[:]
 }
 
+@(private)
+sanitize_filename :: proc(name: string, allocator := context.temp_allocator) -> string {
+	b := strings.builder_make(0, len(name), allocator)
+	for i := 0; i < len(name); i += 1 {
+		c := name[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '-' || c == '_' {
+			strings.write_byte(&b, c)
+		} else {
+			strings.write_byte(&b, '_')
+		}
+	}
+	res := strings.to_string(b)
+	return res if res != "" else "file"
+}
+
+MAX_UPLOAD_BYTES :: 50 * 1024 * 1024
+
+Upload_Result :: struct {
+	attachment:   protocol.Attachment `json:"attachment"`,
+	upload_url:   string              `json:"upload_url"`,
+	download_url: string              `json:"download_url"`,
+}
+
+store_create_upload :: proc(
+	s: ^Store,
+	actor: protocol.Actor,
+	channel_id: string,
+	filename: string,
+	mime_type: string,
+	byte_size: i64,
+	width: i32,
+	height: i32,
+	s3_cfg: protocol.S3_Config,
+) -> (
+	res: Upload_Result,
+	err_msg: string,
+) {
+	sync.mutex_lock(&s.mu)
+	defer sync.mutex_unlock(&s.mu)
+
+	ch, ok := s.channels[channel_id]
+	if !ok || !can_access_channel_locked(s, actor, ch) {
+		return {}, "channel not found"
+	}
+	if filename == "" {
+		return {}, "filename is required"
+	}
+	if byte_size < 0 || byte_size > MAX_UPLOAD_BYTES {
+		return {}, "file exceeds 50 MiB limit"
+	}
+
+	now := protocol.now_unix()
+	aid := protocol.new_id("att")
+	safe := sanitize_filename(filename)
+	obj_key := fmt.aprintf("%s/%s/%s_%s", ch.workspace_id, ch.id, aid, safe)
+	mime := mime_type if mime_type != "" else "application/octet-stream"
+
+	att := protocol.Attachment{
+		id           = aid,
+		workspace_id = strings.clone(ch.workspace_id),
+		channel_id   = strings.clone(ch.id),
+		uploader_id  = strings.clone(actor.id),
+		object_key   = obj_key,
+		filename     = strings.clone(filename),
+		mime_type    = strings.clone(mime),
+		byte_size    = byte_size,
+		width        = width,
+		height       = height,
+		created_at   = now,
+	}
+	s.attachments[att.id] = att
+
+	if s.pg != nil {
+		_ = pg_exec_checked(
+			s.pg,
+			"INSERT INTO attachments (id, workspace_id, channel_id, uploader_id, object_key, filename, mime_type, byte_size, width, height, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
+			{
+				att.id,
+				att.workspace_id,
+				att.channel_id,
+				att.uploader_id,
+				att.object_key,
+				att.filename,
+				att.mime_type,
+				fmt.tprintf("%d", att.byte_size),
+				fmt.tprintf("%d", att.width),
+				fmt.tprintf("%d", att.height),
+				fmt.tprintf("%d", now),
+			},
+		)
+	}
+
+	upload_url := protocol.presign_s3_url(s3_cfg, "PUT", att.object_key, 900, allocator = context.temp_allocator)
+	download_url := protocol.presign_s3_url(s3_cfg, "GET", att.object_key, 3600, allocator = context.temp_allocator)
+	att.download_url = download_url
+	return Upload_Result{attachment = att, upload_url = upload_url, download_url = download_url}, ""
+}
+
+store_get_attachment :: proc(
+	s: ^Store,
+	actor: protocol.Actor,
+	attachment_id: string,
+	s3_cfg: protocol.S3_Config,
+) -> (
+	att: protocol.Attachment,
+	err_msg: string,
+) {
+	sync.mutex_lock(&s.mu)
+	defer sync.mutex_unlock(&s.mu)
+
+	found, ok := s.attachments[attachment_id]
+	if !ok {
+		return {}, "attachment not found"
+	}
+	ch, cok := s.channels[found.channel_id]
+	if !cok || !can_access_channel_locked(s, actor, ch) {
+		return {}, "attachment not found"
+	}
+	found.download_url = protocol.presign_s3_url(s3_cfg, "GET", found.object_key, 3600, allocator = context.temp_allocator)
+	return found, ""
+}
+
+@(private)
+resolve_message_attachments_locked :: proc(
+	s: ^Store,
+	message_id: string,
+	s3_cfg: protocol.S3_Config,
+	allocator := context.temp_allocator,
+) -> []protocol.Attachment {
+	out := make([dynamic]protocol.Attachment, allocator)
+	for _, att in s.attachments {
+		if att.message_id == message_id {
+			copy_att := att
+			copy_att.download_url = protocol.presign_s3_url(s3_cfg, "GET", att.object_key, 3600, allocator = allocator)
+			append(&out, copy_att)
+		}
+	}
+	return out[:]
+}
+
 store_post_message :: proc(
 	s: ^Store,
 	actor: protocol.Actor,
@@ -625,6 +768,8 @@ store_post_message :: proc(
 	body: string,
 	thread_root_id: string,
 	client_nonce: string,
+	attachment_ids: []string = nil,
+	s3_cfg := protocol.S3_Config{},
 ) -> (
 	msg: protocol.Message,
 	evt: protocol.Event,
@@ -638,14 +783,15 @@ store_post_message :: proc(
 	if !ok || !can_access_channel_locked(s, actor, ch) {
 		return {}, {}, false, "channel not found"
 	}
-	if strings.trim_space(body) == "" {
-		return {}, {}, false, "message body is required"
+	if strings.trim_space(body) == "" && len(attachment_ids) == 0 {
+		return {}, {}, false, "message body or attachments required"
 	}
 
 	if client_nonce != "" {
 		nk := fmt.tprintf("%s:%s", actor.id, client_nonce)
 		if existing_id, dup := s.nonce_index[nk]; dup {
 			if existing_msg, mok := s.messages[existing_id]; mok {
+				existing_msg.attachments = resolve_message_attachments_locked(s, existing_msg.id, s3_cfg)
 				return existing_msg, {}, true, ""
 			}
 		}
@@ -706,6 +852,24 @@ store_post_message :: proc(
 		}
 	}
 
+	// Link attached files to this message.
+	for aid in attachment_ids {
+		if att, aok := s.attachments[aid]; aok && att.channel_id == ch.id && att.workspace_id == ch.workspace_id {
+			att.message_id = strings.clone(msg.id)
+			s.attachments[aid] = att
+			if s.pg != nil {
+				_ = pg_exec_checked(
+					s.pg,
+					"UPDATE attachments SET message_id = $1 WHERE id = $2",
+					{msg.id, aid},
+				)
+			}
+		}
+	}
+	if len(attachment_ids) > 0 {
+		msg.attachments = resolve_message_attachments_locked(s, msg.id, s3_cfg)
+	}
+
 	evt = append_event_locked(s, ch.workspace_id, ch.id, actor.id, "message.created", msg)
 	return msg, evt, false, ""
 }
@@ -717,6 +881,7 @@ store_list_messages :: proc(
 	thread_root_id: string,
 	before_seq: i64,
 	limit: int,
+	s3_cfg := protocol.S3_Config{},
 	allocator := context.temp_allocator,
 ) -> (
 	msgs: []protocol.Message,
@@ -750,6 +915,7 @@ store_list_messages :: proc(
 		if before_seq > 0 && m.seq >= before_seq {
 			continue
 		}
+		m.attachments = resolve_message_attachments_locked(s, m.id, s3_cfg, allocator)
 		append(&out, m)
 	}
 	slice.reverse(out[:])
@@ -1057,6 +1223,30 @@ store_list_events :: proc(
 	return out[:]
 }
 
+store_get_active_jam :: proc(
+	s: ^Store,
+	actor: protocol.Actor,
+	channel_id: string,
+) -> (
+	jam: protocol.Jam,
+	found: bool,
+	err_msg: string,
+) {
+	sync.mutex_lock(&s.mu)
+	defer sync.mutex_unlock(&s.mu)
+
+	ch, ok := s.channels[channel_id]
+	if !ok || !can_access_channel_locked(s, actor, ch) {
+		return {}, false, "channel not found"
+	}
+	for _, existing in s.jams {
+		if existing.channel_id == channel_id && existing.status == "active" {
+			return existing, true, ""
+		}
+	}
+	return {}, false, ""
+}
+
 store_start_or_join_jam :: proc(
 	s: ^Store,
 	actor: protocol.Actor,
@@ -1108,6 +1298,41 @@ store_start_or_join_jam :: proc(
 
 	evt = append_event_locked(s, ch.workspace_id, ch.id, actor.id, "jam.started", jam)
 	return jam, true, evt, ""
+}
+
+store_end_jam_by_room :: proc(s: ^Store, livekit_room: string) -> (jam: protocol.Jam, evt: protocol.Event, found: bool) {
+	sync.mutex_lock(&s.mu)
+	defer sync.mutex_unlock(&s.mu)
+
+	for jid, j in s.jams {
+		if j.livekit_room == livekit_room && j.status == "active" {
+			updated := j
+			updated.status = "ended"
+			updated.ended_at = protocol.now_unix()
+			s.jams[jid] = updated
+			if s.pg != nil {
+				_ = pg_exec_checked(
+					s.pg,
+					"UPDATE jams SET status = 'ended', ended_at = $2 WHERE id = $1",
+					{updated.id, fmt.tprintf("%d", updated.ended_at)},
+				)
+			}
+			evt = append_event_locked(s, updated.workspace_id, updated.channel_id, updated.started_by, "jam.ended", updated)
+			return updated, evt, true
+		}
+	}
+	return {}, {}, false
+}
+
+store_find_active_jam_by_room :: proc(s: ^Store, livekit_room: string) -> (jam: protocol.Jam, found: bool) {
+	sync.mutex_lock(&s.mu)
+	defer sync.mutex_unlock(&s.mu)
+	for _, j in s.jams {
+		if j.livekit_room == livekit_room && j.status == "active" {
+			return j, true
+		}
+	}
+	return {}, false
 }
 
 store_end_jam :: proc(

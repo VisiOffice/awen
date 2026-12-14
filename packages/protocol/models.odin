@@ -38,19 +38,37 @@ Channel :: struct {
 	created_at:   i64    `json:"created_at"`,
 }
 
+Attachment :: struct {
+	id:           string `json:"id"`,
+	workspace_id: string `json:"workspace_id"`,
+	channel_id:   string `json:"channel_id"`,
+	message_id:   string `json:"message_id,omitempty"`,
+	uploader_id:  string `json:"uploader_id"`,
+	object_key:   string `json:"object_key"`,
+	filename:     string `json:"filename"`,
+	mime_type:    string `json:"mime_type"`,
+	byte_size:    i64    `json:"byte_size"`,
+	width:        i32    `json:"width,omitempty"`,
+	height:       i32    `json:"height,omitempty"`,
+	blurhash:     string `json:"blurhash,omitempty"`,
+	download_url: string `json:"download_url,omitempty"`,
+	created_at:   i64    `json:"created_at"`,
+}
+
 Message :: struct {
-	id:             string `json:"id"`,
-	seq:            i64    `json:"seq"`,
-	workspace_id:   string `json:"workspace_id"`,
-	channel_id:     string `json:"channel_id"`,
-	thread_root_id: string `json:"thread_root_id,omitempty"`,
-	author_id:      string `json:"author_id"`,
-	body:           string `json:"body"`,
-	client_nonce:   string `json:"client_nonce,omitempty"`,
-	reply_count:    i32    `json:"reply_count"`,
-	edited_at:      i64    `json:"edited_at,omitempty"`,
-	deleted_at:     i64    `json:"deleted_at,omitempty"`,
-	created_at:     i64    `json:"created_at"`,
+	id:             string       `json:"id"`,
+	seq:            i64          `json:"seq"`,
+	workspace_id:   string       `json:"workspace_id"`,
+	channel_id:     string       `json:"channel_id"`,
+	thread_root_id: string       `json:"thread_root_id,omitempty"`,
+	author_id:      string       `json:"author_id"`,
+	body:           string       `json:"body"`,
+	client_nonce:   string       `json:"client_nonce,omitempty"`,
+	reply_count:    i32          `json:"reply_count"`,
+	attachments:    []Attachment `json:"attachments,omitempty"`,
+	edited_at:      i64          `json:"edited_at,omitempty"`,
+	deleted_at:     i64          `json:"deleted_at,omitempty"`,
+	created_at:     i64          `json:"created_at"`,
 }
 
 Reaction :: struct {

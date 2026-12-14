@@ -20,6 +20,7 @@ Config :: struct {
 	livekit_url:        string,
 	livekit_api_key:    string,
 	livekit_api_secret: string,
+	s3:                 protocol.S3_Config,
 }
 
 Server :: struct {
@@ -59,6 +60,21 @@ server_init :: proc(srv: ^Server, cfg: Config) -> string {
 	}
 	if srv.cfg.livekit_api_secret == "" {
 		srv.cfg.livekit_api_secret = "awen_dev_secret_change_in_production_32chars"
+	}
+	if srv.cfg.s3.endpoint == "" {
+		srv.cfg.s3.endpoint = "http://127.0.0.1:9000"
+	}
+	if srv.cfg.s3.bucket == "" {
+		srv.cfg.s3.bucket = "awen-media"
+	}
+	if srv.cfg.s3.region == "" {
+		srv.cfg.s3.region = "us-east-1"
+	}
+	if srv.cfg.s3.access_key == "" {
+		srv.cfg.s3.access_key = "awen"
+	}
+	if srv.cfg.s3.secret_key == "" {
+		srv.cfg.s3.secret_key = "awen_dev_password"
 	}
 
 	if err := store_init(&srv.store, cfg.database_url); err != "" {

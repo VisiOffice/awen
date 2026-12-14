@@ -243,6 +243,38 @@ store_hydrate_from_pg :: proc(s: ^Store) -> string {
 		}
 	}
 
+	// 8b. Attachments
+	{
+		res, ok := pq.exec_params(
+			s.pg,
+			"SELECT id, workspace_id, channel_id, message_id, uploader_id, object_key, filename, mime_type, byte_size, width, height, blurhash, created_at FROM attachments",
+			nil,
+		)
+		if res == nil || !ok {
+			defer if res != nil { pq.PQclear(res) }
+			return fmt.tprintf("hydrate attachments failed: %s", pq.result_error(res))
+		}
+		defer pq.PQclear(res)
+		for i := 0; i < pq.row_count(res); i += 1 {
+			att := protocol.Attachment{
+				id           = pq.cell_string(res, i, 0),
+				workspace_id = pq.cell_string(res, i, 1),
+				channel_id   = pq.cell_string(res, i, 2),
+				message_id   = pq.cell_string(res, i, 3),
+				uploader_id  = pq.cell_string(res, i, 4),
+				object_key   = pq.cell_string(res, i, 5),
+				filename     = pq.cell_string(res, i, 6),
+				mime_type    = pq.cell_string(res, i, 7),
+				byte_size    = pq.cell_i64(res, i, 8),
+				width        = pq.cell_i32(res, i, 9),
+				height       = pq.cell_i32(res, i, 10),
+				blurhash     = pq.cell_string(res, i, 11),
+				created_at   = pq.cell_i64(res, i, 12),
+			}
+			s.attachments[att.id] = att
+		}
+	}
+
 	// 9. Jams
 	{
 		res, ok := pq.exec_params(

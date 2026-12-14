@@ -4,6 +4,7 @@ package protocol
 import "core:encoding/base64"
 import "core:strings"
 import "core:testing"
+import "core:time"
 
 @(test)
 test_rfc6455_accept_vector :: proc(t: ^testing.T) {
@@ -53,4 +54,32 @@ test_hash_token_deterministic :: proc(t: ^testing.T) {
 	h2 := hash_token("awen_secret_token", context.temp_allocator)
 	testing.expect_value(t, len(h1), 64)
 	testing.expect_value(t, h1, h2)
+}
+
+@(test)
+test_s3_sigv4_presign_deterministic :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	cfg := S3_Config{
+		endpoint   = "http://127.0.0.1:9000",
+		bucket     = "awen-media",
+		region     = "us-east-1",
+		access_key = "awen",
+		secret_key = "awen_dev_password",
+	}
+	// Fixed UTC timestamp: 2026-12-14T12:00:00Z
+	fixed, ok := time.components_to_time(2026, 12, 14, 12, 0, 0)
+	testing.expect(t, ok)
+
+	url := presign_s3_url(cfg, "PUT", "ws_1/ch_1/hello world.png", 900, fixed, context.temp_allocator)
+	testing.expect(t, strings.has_prefix(url, "http://127.0.0.1:9000/awen-media/ws_1/ch_1/hello%20world.png?"))
+	testing.expect(t, strings.contains(url, "X-Amz-Algorithm=AWS4-HMAC-SHA256"))
+	testing.expect(t, strings.contains(url, "X-Amz-Credential=awen%2F20261214%2Fus-east-1%2Fs3%2Faws4_request"))
+	testing.expect(t, strings.contains(url, "X-Amz-Date=20261214T120000Z"))
+	testing.expect(t, strings.contains(url, "X-Amz-Expires=900"))
+	testing.expect(t, strings.contains(url, "X-Amz-SignedHeaders=host"))
+	testing.expect(t, strings.contains(url, "&X-Amz-Signature="))
+
+	// Same inputs must produce identical signature.
+	url2 := presign_s3_url(cfg, "PUT", "ws_1/ch_1/hello world.png", 900, fixed, context.temp_allocator)
+	testing.expect_value(t, url, url2)
 }

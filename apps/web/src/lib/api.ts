@@ -1,0 +1,217 @@
+import type {
+  Actor,
+  AgentCreateResponse,
+  AwenEvent,
+  BootstrapResponse,
+  Channel,
+  Jam,
+  JamJoinResponse,
+  JamTranscript,
+  Message,
+  Reaction,
+  SearchHit,
+  UploadResponse,
+  Workspace,
+} from "./types";
+
+export class AwenApi {
+  readonly baseUrl: string;
+  readonly token: string;
+
+  constructor(serverUrl: string, token: string) {
+    this.baseUrl = serverUrl.replace(/\/+$/, "");
+    this.token = token;
+  }
+
+  private async request<T>(method: string, path: string, body?: unknown): Promise<T> {
+    const headers: Record<string, string> = {
+      "Content-Type": "application/json",
+    };
+    if (this.token) {
+      headers.Authorization = `Bearer ${this.token}`;
+    }
+
+    const res = await fetch(`${this.baseUrl}${path}`, {
+      method,
+      headers,
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+
+    const text = await res.text();
+    const parsed = text ? JSON.parse(text) : {};
+    if (!res.ok) {
+      throw new Error(parsed?.error || `HTTP ${res.status}`);
+    }
+    return parsed as T;
+  }
+
+  health() {
+    return this.request<{ ok: boolean; service: string; version: string }>("GET", "/v1/health");
+  }
+
+  bootstrap(slug: string, workspace_name: string, handle: string, display_name: string) {
+    return this.request<BootstrapResponse>("POST", "/v1/auth/bootstrap", {
+      slug,
+      workspace_name,
+      handle,
+      display_name,
+    });
+  }
+
+  me() {
+    return this.request<{ actor: Actor; workspace: Workspace }>("GET", "/v1/me");
+  }
+
+  listActors(workspaceId: string) {
+    return this.request<{ actors: Actor[] }>("GET", `/v1/workspaces/${workspaceId}/actors`);
+  }
+
+  createAgent(workspaceId: string, handle: string, display_name: string) {
+    return this.request<AgentCreateResponse>("POST", `/v1/workspaces/${workspaceId}/agents`, {
+      handle,
+      display_name,
+    });
+  }
+
+  revokeActor(workspaceId: string, actorId: string) {
+    return this.request<{ revoked_actor_ids: string[] }>(
+      "DELETE",
+      `/v1/workspaces/${workspaceId}/actors/${actorId}`,
+    );
+  }
+
+  listChannels(workspaceId: string) {
+    return this.request<{ channels: Channel[] }>("GET", `/v1/workspaces/${workspaceId}/channels`);
+  }
+
+  createChannel(workspaceId: string, name: string, kind: Channel["kind"], topic: string) {
+    return this.request<Channel>("POST", `/v1/workspaces/${workspaceId}/channels`, {
+      name,
+      kind,
+      topic,
+    });
+  }
+
+  addChannelMember(channelId: string, actor_id: string, role = "member") {
+    return this.request<AwenEvent>("POST", `/v1/channels/${channelId}/members`, {
+      actor_id,
+      role,
+    });
+  }
+
+  listMessages(channelId: string, opts?: { thread_root_id?: string; before_seq?: number; limit?: number }) {
+    const q = new URLSearchParams();
+    if (opts?.thread_root_id) q.set("thread_root_id", opts.thread_root_id);
+    if (opts?.before_seq) q.set("before_seq", String(opts.before_seq));
+    if (opts?.limit) q.set("limit", String(opts.limit));
+    const qs = q.toString() ? `?${q.toString()}` : "";
+    return this.request<{ messages: Message[] }>("GET", `/v1/channels/${channelId}/messages${qs}`);
+  }
+
+  postMessage(
+    channelId: string,
+    body: string,
+    opts?: { thread_root_id?: string; client_nonce?: string; attachment_ids?: string[] },
+  ) {
+    return this.request<Message>("POST", `/v1/channels/${channelId}/messages`, {
+      body,
+      thread_root_id: opts?.thread_root_id ?? "",
+      client_nonce: opts?.client_nonce ?? `web_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+      attachment_ids: opts?.attachment_ids ?? [],
+    });
+  }
+
+  createUpload(
+    channelId: string,
+    meta: { filename: string; mime_type: string; byte_size: number; width?: number; height?: number },
+  ) {
+    return this.request<UploadResponse>("POST", `/v1/channels/${channelId}/uploads`, meta);
+  }
+
+  async uploadFile(channelId: string, file: File): Promise<UploadResponse> {
+    const res = await this.createUpload(channelId, {
+      filename: file.name || "pasted-file",
+      mime_type: file.type || "application/octet-stream",
+      byte_size: file.size,
+    });
+    const put = await fetch(res.upload_url, {
+      method: "PUT",
+      body: file,
+    });
+    if (!put.ok) {
+      throw new Error(`Object storage upload failed (HTTP ${put.status})`);
+    }
+    return res;
+  }
+
+  editMessage(messageId: string, body: string) {
+    return this.request<Message>("PATCH", `/v1/messages/${messageId}`, { body });
+  }
+
+  deleteMessage(messageId: string) {
+    return this.request<AwenEvent>("DELETE", `/v1/messages/${messageId}`);
+  }
+
+  addReaction(messageId: string, emoji: string) {
+    return this.request<Reaction>("POST", `/v1/messages/${messageId}/reactions`, { emoji });
+  }
+
+  sendTyping(channelId: string) {
+    return this.request<{ ok: boolean }>("POST", `/v1/channels/${channelId}/typing`, {});
+  }
+
+  markRead(channelId: string, last_read_seq: number) {
+    return this.request("POST", `/v1/channels/${channelId}/read`, {
+      last_read_seq,
+      manual_unread: false,
+    });
+  }
+
+  search(workspaceId: string, query: string, channelId?: string) {
+    const q = new URLSearchParams({ q: query });
+    if (channelId) q.set("channel_id", channelId);
+    return this.request<{ hits: SearchHit[] }>("GET", `/v1/workspaces/${workspaceId}/search?${q.toString()}`);
+  }
+
+  listEvents(workspaceId: string, afterSeq = 0, limit = 200) {
+    return this.request<{ events: AwenEvent[] }>(
+      "GET",
+      `/v1/workspaces/${workspaceId}/events?after_seq=${afterSeq}&limit=${limit}`,
+    );
+  }
+
+  getActiveJam(channelId: string) {
+    return this.request<{ active: boolean; jam: Jam }>("GET", `/v1/channels/${channelId}/jams`);
+  }
+
+  startOrJoinJam(channelId: string, title?: string) {
+    return this.request<JamJoinResponse>("POST", `/v1/channels/${channelId}/jams`, {
+      title: title ?? "",
+    });
+  }
+
+  endJam(jamId: string) {
+    return this.request<Jam>("POST", `/v1/jams/${jamId}/end`, {});
+  }
+
+  listJamTranscripts(jamId: string) {
+    return this.request<{ transcripts: JamTranscript[] }>("GET", `/v1/jams/${jamId}/transcripts`);
+  }
+
+  postJamTranscript(
+    jamId: string,
+    payload: {
+      speaker_actor_id?: string;
+      speaker_label: string;
+      text: string;
+      start_ms: number;
+      end_ms: number;
+      is_final?: boolean;
+    },
+  ) {
+    return this.request<JamTranscript>("POST", `/v1/jams/${jamId}/transcripts`, {
+      ...payload,
+      is_final: payload.is_final ?? true,
+    });
+  }
+}

@@ -243,6 +243,54 @@ test_end_to_end_http_ws_agent_and_livekit_jam :: proc(t: ^testing.T) {
 	testing.expect_value(t, st, 200)
 	testing.expect(t, strings.contains(body, `"source":"jam_transcript"`), "search must return jam transcripts")
 
+	// 7b. Presigned S3 upload + attach to message + LiveKit webhook room_finished!
+	st, body, ok = test_http_call(
+		port,
+		"POST",
+		fmt.tprintf("/v1/channels/%s/uploads", boot.channel.id),
+		boot.token,
+		`{"filename":"spec.png","mime_type":"image/png","byte_size":1024,"width":800,"height":600}`,
+	)
+	testing.expect(t, ok)
+	testing.expect_value(t, st, 201)
+	up: Upload_Result
+	testing.expect(t, json.unmarshal(transmute([]byte)body, &up, allocator = context.temp_allocator) == nil)
+	testing.expect(t, strings.contains(up.upload_url, "X-Amz-Signature="), "upload_url must be SigV4 signed")
+	testing.expect(t, strings.contains(up.download_url, "X-Amz-Signature="), "download_url must be SigV4 signed")
+
+	Att_Msg_Req :: struct {
+		body:           string   `json:"body"`,
+		attachment_ids: []string `json:"attachment_ids"`,
+	}
+	am_bytes, _ := json.marshal(Att_Msg_Req{body = "Here is the spec screenshot", attachment_ids = {up.attachment.id}}, allocator = context.temp_allocator)
+	st, body, ok = test_http_call(port, "POST", fmt.tprintf("/v1/channels/%s/messages", boot.channel.id), boot.token, string(am_bytes))
+	testing.expect(t, ok)
+	testing.expect_value(t, st, 201)
+	testing.expect(t, strings.contains(body, "spec.png"), "message must include linked attachment")
+
+	// Drain message.created WS event
+	_, _ = protocol.read_ws_frame(ws_sock, context.temp_allocator)
+
+	// LiveKit room_finished webhook auto-ends Jam and broadcasts jam.ended!
+	Lk_Hook :: struct {
+		event: string `json:"event"`,
+		room:  struct {
+			name: string `json:"name"`,
+		} `json:"room"`,
+	}
+	hk_bytes, _ := json.marshal(Lk_Hook{event = "room_finished", room = {name = jr.jam.livekit_room}}, allocator = context.temp_allocator)
+	// Reject invalid signature
+	st, _, ok = test_http_call(port, "POST", "/v1/webhooks/livekit", "bad.jwt.sig", string(hk_bytes))
+	testing.expect(t, ok)
+	testing.expect_value(t, st, 401)
+	// Accept valid HS256 JWT signed with livekit_api_secret
+	st, _, ok = test_http_call(port, "POST", "/v1/webhooks/livekit", jr.token, string(hk_bytes))
+	testing.expect(t, ok)
+	testing.expect_value(t, st, 200)
+	end_evt, end_ok := protocol.read_ws_frame(ws_sock, context.temp_allocator)
+	testing.expect(t, end_ok)
+	testing.expect(t, strings.contains(string(end_evt.payload), `"type":"jam.ended"`))
+
 	// 8. Cascading revocation: revoking human owner immediately invalidates owned agent token!
 	st, _, ok = test_http_call(
 		port,

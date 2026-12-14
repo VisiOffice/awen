@@ -1,0 +1,979 @@
+import { useCallback, useEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent } from "react";
+import {
+  Bot,
+  FileText,
+  Hash,
+  Lock,
+  LogOut,
+  MessageSquare,
+  Paperclip,
+  Plus,
+  Radio,
+  Search,
+  Send,
+  Trash2,
+  UserPlus,
+  X,
+} from "lucide-react";
+import { AuthScreen } from "./components/AuthScreen";
+import { JamPanel } from "./components/JamPanel";
+import { AddMemberModal, CreateChannelModal, SearchModal, SpawnAgentModal } from "./components/Modals";
+import { ThreadPanel } from "./components/ThreadPanel";
+import { AwenApi } from "./lib/api";
+import type {
+  Actor,
+  Attachment,
+  AwenEvent,
+  Channel,
+  Jam,
+  JamJoinResponse,
+  JamTranscript,
+  Message,
+  Reaction,
+  SessionConfig,
+  Workspace,
+  WsServerFrame,
+} from "./lib/types";
+import { AwenSocket, type WsStatus } from "./lib/ws";
+
+const SESSION_KEY = "awen_web_session_v1";
+const QUICK_REACTIONS = ["👍", "🚀", "🔥", "👀", "✅"];
+
+function loadSession(): SessionConfig | null {
+  try {
+    const raw = localStorage.getItem(SESSION_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as SessionConfig;
+    if (parsed && typeof parsed.token === "string" && parsed.token) {
+      return { serverUrl: parsed.serverUrl || "", token: parsed.token };
+    }
+  } catch {
+    // ignore corrupt storage
+  }
+  return null;
+}
+
+function formatTime(unixSec: number): string {
+  if (!unixSec) return "";
+  return new Date(unixSec * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+export function App() {
+  const [session, setSession] = useState<SessionConfig | null>(() => loadSession());
+  const [wsStatus, setWsStatus] = useState<WsStatus>("disconnected");
+  const [me, setMe] = useState<Actor | null>(null);
+  const [workspace, setWorkspace] = useState<Workspace | null>(null);
+  const [actors, setActors] = useState<Actor[]>([]);
+  const [channels, setChannels] = useState<Channel[]>([]);
+  const [activeChannelId, setActiveChannelId] = useState<string>("");
+  const [messagesByChannel, setMessagesByChannel] = useState<Record<string, Message[]>>({});
+  const [reactionsByMsg, setReactionsByMsg] = useState<Record<string, Reaction[]>>({});
+  const [unreadByChannel, setUnreadByChannel] = useState<Record<string, number>>({});
+  const [typingByChannel, setTypingByChannel] = useState<Record<string, Record<string, number>>>({});
+  const [activeJamByChannel, setActiveJamByChannel] = useState<Record<string, Jam | null>>({});
+
+  // Right drawer state
+  const [openThreadId, setOpenThreadId] = useState<string | null>(null);
+  const [threadReplies, setThreadReplies] = useState<Message[]>([]);
+  const [joinedJam, setJoinedJam] = useState<JamJoinResponse | null>(null);
+  const [jamTranscripts, setJamTranscripts] = useState<JamTranscript[]>([]);
+
+  // Composer & modals
+  const [draft, setDraft] = useState("");
+  const [pendingAttachments, setPendingAttachments] = useState<Attachment[]>([]);
+  const [uploading, setUploading] = useState(false);
+  const [uploadError, setUploadError] = useState("");
+  const [sending, setSending] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [showNewChannel, setShowNewChannel] = useState(false);
+  const [showSpawnAgent, setShowSpawnAgent] = useState(false);
+  const [showAddMember, setShowAddMember] = useState(false);
+  const [showSearch, setShowSearch] = useState(false);
+  const [bootError, setBootError] = useState("");
+
+  const socketRef = useRef<AwenSocket | null>(null);
+  const lastTypingSentRef = useRef<number>(0);
+  const messagesEndRef = useRef<HTMLDivElement | null>(null);
+
+  const api = useMemo(
+    () => (session ? new AwenApi(session.serverUrl, session.token) : null),
+    [session],
+  );
+
+  const actorsById = useMemo(() => {
+    const m: Record<string, Actor> = {};
+    for (const a of actors) m[a.id] = a;
+    return m;
+  }, [actors]);
+
+  const channelsById = useMemo(() => {
+    const m: Record<string, Channel> = {};
+    for (const c of channels) m[c.id] = c;
+    return m;
+  }, [channels]);
+
+  const activeChannel = activeChannelId ? channelsById[activeChannelId] ?? null : null;
+  const activeMessages = activeChannelId ? messagesByChannel[activeChannelId] ?? [] : [];
+  const activeJamInChannel = activeChannelId ? activeJamByChannel[activeChannelId] ?? null : null;
+
+  const openThreadRoot = useMemo(() => {
+    if (!openThreadId) return null;
+    return activeMessages.find((m) => m.id === openThreadId) ?? null;
+  }, [openThreadId, activeMessages]);
+
+  const handleSignOut = useCallback(() => {
+    localStorage.removeItem(SESSION_KEY);
+    socketRef.current?.close();
+    socketRef.current = null;
+    setSession(null);
+    setMe(null);
+    setWorkspace(null);
+    setActors([]);
+    setChannels([]);
+    setActiveChannelId("");
+    setMessagesByChannel({});
+    setJoinedJam(null);
+    setOpenThreadId(null);
+  }, []);
+
+  // Global Cmd/Ctrl+K search shortcut
+  useEffect(() => {
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        if (workspace) setShowSearch((prev) => !prev);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [workspace]);
+
+  // Prune expired typing indicators every 2s
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      const cutoff = Date.now() - 5000;
+      setTypingByChannel((prev) => {
+        let changed = false;
+        const next: Record<string, Record<string, number>> = {};
+        for (const [cid, map] of Object.entries(prev)) {
+          const kept: Record<string, number> = {};
+          for (const [aid, ts] of Object.entries(map)) {
+            if (ts > cutoff) kept[aid] = ts;
+            else changed = true;
+          }
+          if (Object.keys(kept).length > 0) next[cid] = kept;
+        }
+        return changed ? next : prev;
+      });
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  // Load workspace bootstrap data on session change
+  useEffect(() => {
+    if (!api || !session) return;
+    let cancelled = false;
+    setBootError("");
+
+    async function hydrate() {
+      try {
+        const identity = await api!.me();
+        if (cancelled) return;
+        setMe(identity.actor);
+        setWorkspace(identity.workspace);
+
+        const [actorRes, channelRes] = await Promise.all([
+          api!.listActors(identity.workspace.id),
+          api!.listChannels(identity.workspace.id),
+        ]);
+        if (cancelled) return;
+        setActors(actorRes.actors ?? []);
+        const chs = channelRes.channels ?? [];
+        setChannels(chs);
+        if (chs.length > 0) {
+          setActiveChannelId((prev) => (prev && chs.some((c) => c.id === prev) ? prev : chs[0].id));
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setBootError(err instanceof Error ? err.message : "Session expired or server unreachable");
+        }
+      }
+    }
+
+    void hydrate();
+    return () => {
+      cancelled = true;
+    };
+  }, [api, session]);
+
+  // Load messages & active Jam whenever activeChannelId changes
+  useEffect(() => {
+    if (!api || !activeChannelId) return;
+    let cancelled = false;
+
+    setUnreadByChannel((prev) => {
+      if (!prev[activeChannelId]) return prev;
+      const copy = { ...prev };
+      delete copy[activeChannelId];
+      return copy;
+    });
+
+    Promise.all([
+      api.listMessages(activeChannelId, { limit: 100 }),
+      api.getActiveJam(activeChannelId),
+    ])
+      .then(([msgRes, jamRes]) => {
+        if (cancelled) return;
+        setMessagesByChannel((prev) => ({ ...prev, [activeChannelId]: msgRes.messages ?? [] }));
+        setActiveJamByChannel((prev) => ({
+          ...prev,
+          [activeChannelId]: jamRes.active ? jamRes.jam : null,
+        }));
+      })
+      .catch(() => {
+        // handled by UI
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [api, activeChannelId]);
+
+  // Load thread replies when openThreadId changes
+  useEffect(() => {
+    if (!api || !activeChannelId || !openThreadId) {
+      setThreadReplies([]);
+      return;
+    }
+    let cancelled = false;
+    api
+      .listMessages(activeChannelId, { thread_root_id: openThreadId, limit: 100 })
+      .then((res) => {
+        if (!cancelled) setThreadReplies(res.messages ?? []);
+      })
+      .catch(() => {
+        if (!cancelled) setThreadReplies([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [api, activeChannelId, openThreadId]);
+
+  // Load persisted Jam transcripts when joinedJam changes
+  useEffect(() => {
+    if (!api || !joinedJam) {
+      setJamTranscripts([]);
+      return;
+    }
+    let cancelled = false;
+    api
+      .listJamTranscripts(joinedJam.jam.id)
+      .then((res) => {
+        if (!cancelled) setJamTranscripts(res.transcripts ?? []);
+      })
+      .catch(() => {
+        if (!cancelled) setJamTranscripts([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [api, joinedJam]);
+
+  // Handle incoming WebSocket events
+  const activeChannelRef = useRef(activeChannelId);
+  activeChannelRef.current = activeChannelId;
+  const openThreadRef = useRef(openThreadId);
+  openThreadRef.current = openThreadId;
+  const joinedJamRef = useRef(joinedJam);
+  joinedJamRef.current = joinedJam;
+  const meRef = useRef(me);
+  meRef.current = me;
+
+  const handleEvent = useCallback((evt: AwenEvent) => {
+    let payload: unknown = null;
+    try {
+      payload = JSON.parse(evt.payload_json);
+    } catch {
+      return;
+    }
+
+    switch (evt.type) {
+      case "channel.created": {
+        const ch = payload as Channel;
+        setChannels((prev) => (prev.some((c) => c.id === ch.id) ? prev : [...prev, ch]));
+        socketRef.current?.subscribe([ch.id]);
+        break;
+      }
+
+      case "message.created": {
+        const msg = payload as Message;
+        if (msg.thread_root_id) {
+          setMessagesByChannel((prev) => {
+            const list = prev[msg.channel_id] ?? [];
+            return {
+              ...prev,
+              [msg.channel_id]: list.map((m) =>
+                m.id === msg.thread_root_id ? { ...m, reply_count: m.reply_count + 1 } : m,
+              ),
+            };
+          });
+          if (openThreadRef.current === msg.thread_root_id) {
+            setThreadReplies((prev) => (prev.some((r) => r.id === msg.id) ? prev : [...prev, msg]));
+          }
+        } else {
+          setMessagesByChannel((prev) => {
+            const list = prev[msg.channel_id] ?? [];
+            if (list.some((m) => m.id === msg.id)) return prev;
+            return { ...prev, [msg.channel_id]: [...list, msg] };
+          });
+          if (msg.channel_id !== activeChannelRef.current && msg.author_id !== meRef.current?.id) {
+            setUnreadByChannel((prev) => ({
+              ...prev,
+              [msg.channel_id]: (prev[msg.channel_id] ?? 0) + 1,
+            }));
+          }
+        }
+        break;
+      }
+
+      case "message.updated": {
+        const msg = payload as Message;
+        setMessagesByChannel((prev) => ({
+          ...prev,
+          [msg.channel_id]: (prev[msg.channel_id] ?? []).map((m) => (m.id === msg.id ? msg : m)),
+        }));
+        break;
+      }
+
+      case "message.deleted": {
+        const del = payload as { message_id: string; channel_id: string };
+        setMessagesByChannel((prev) => ({
+          ...prev,
+          [del.channel_id]: (prev[del.channel_id] ?? []).filter((m) => m.id !== del.message_id),
+        }));
+        break;
+      }
+
+      case "reaction.added": {
+        const rx = payload as Reaction;
+        setReactionsByMsg((prev) => {
+          const list = prev[rx.message_id] ?? [];
+          if (list.some((r) => r.actor_id === rx.actor_id && r.emoji === rx.emoji)) return prev;
+          return { ...prev, [rx.message_id]: [...list, rx] };
+        });
+        break;
+      }
+
+      case "jam.started": {
+        const jam = payload as Jam;
+        setActiveJamByChannel((prev) => ({ ...prev, [jam.channel_id]: jam }));
+        break;
+      }
+
+      case "jam.ended": {
+        const jam = payload as Jam;
+        setActiveJamByChannel((prev) => ({ ...prev, [jam.channel_id]: null }));
+        if (joinedJamRef.current?.jam.id === jam.id) {
+          setJoinedJam(null);
+        }
+        break;
+      }
+
+      case "jam.transcript": {
+        const tr = payload as JamTranscript;
+        if (joinedJamRef.current?.jam.id === tr.jam_id) {
+          setJamTranscripts((prev) => (prev.some((x) => x.id === tr.id) ? prev : [...prev, tr]));
+        }
+        break;
+      }
+    }
+  }, []);
+
+  // Connect live WebSocket when session is active
+  useEffect(() => {
+    if (!session) return;
+    const sock = new AwenSocket(session.serverUrl, session.token, {
+      onStatus: setWsStatus,
+      onFrame: (frame: WsServerFrame) => {
+        if (frame.op === "event") {
+          handleEvent(frame.event);
+        } else if (frame.op === "ephemeral" && frame.type === "typing" && frame.channel_id) {
+          if (frame.actor_id === meRef.current?.id) return;
+          const cid = frame.channel_id;
+          setTypingByChannel((prev) => ({
+            ...prev,
+            [cid]: { ...(prev[cid] ?? {}), [frame.actor_id]: Date.now() },
+          }));
+        }
+      },
+    });
+    socketRef.current = sock;
+    sock.connect();
+    return () => {
+      sock.close();
+      socketRef.current = null;
+    };
+  }, [session, handleEvent]);
+
+  // Auto-scroll timeline on new messages
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [activeMessages.length, activeChannelId]);
+
+  async function handleFilesSelected(files: FileList | File[]) {
+    if (!api || !activeChannelId) return;
+    const arr = Array.from(files);
+    if (arr.length === 0) return;
+    setUploading(true);
+    setUploadError("");
+    try {
+      for (const f of arr) {
+        const uploaded = await api.uploadFile(activeChannelId, f);
+        setPendingAttachments((prev) => [...prev, uploaded.attachment]);
+      }
+    } catch (err) {
+      setUploadError(err instanceof Error ? err.message : "Upload failed");
+    } finally {
+      setUploading(false);
+    }
+  }
+
+  function handlePaste(e: ClipboardEvent<HTMLTextAreaElement>) {
+    const items = e.clipboardData?.files;
+    if (items && items.length > 0) {
+      e.preventDefault();
+      void handleFilesSelected(items);
+    }
+  }
+
+  function handleDrop(e: DragEvent<HTMLElement>) {
+    e.preventDefault();
+    if (e.dataTransfer?.files && e.dataTransfer.files.length > 0) {
+      void handleFilesSelected(e.dataTransfer.files);
+    }
+  }
+
+  async function sendMessage() {
+    if (!api || !activeChannelId || (!draft.trim() && pendingAttachments.length === 0) || sending) return;
+    const body = draft.trim();
+    const attIds = pendingAttachments.map((a) => a.id);
+    setSending(true);
+    try {
+      const created = await api.postMessage(activeChannelId, body, { attachment_ids: attIds });
+      setMessagesByChannel((prev) => {
+        const list = prev[activeChannelId] ?? [];
+        if (list.some((m) => m.id === created.id)) return prev;
+        return { ...prev, [activeChannelId]: [...list, created] };
+      });
+      setDraft("");
+      setPendingAttachments([]);
+      setUploadError("");
+    } finally {
+      setSending(false);
+    }
+  }
+
+  function onComposerKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      void sendMessage();
+      return;
+    }
+    const now = Date.now();
+    if (activeChannelId && now - lastTypingSentRef.current > 2500) {
+      lastTypingSentRef.current = now;
+      socketRef.current?.sendTyping(activeChannelId);
+    }
+  }
+
+  async function handleStartOrJoinJam() {
+    if (!api || !activeChannel) return;
+    const res = await api.startOrJoinJam(activeChannel.id, `${activeChannel.name} Jam`);
+    setOpenThreadId(null);
+    setJoinedJam(res);
+    setActiveJamByChannel((prev) => ({ ...prev, [activeChannel.id]: res.jam }));
+  }
+
+  if (!session) {
+    return (
+      <AuthScreen
+        initialServerUrl=""
+        onAuthenticated={(cfg) => {
+          localStorage.setItem(SESSION_KEY, JSON.stringify(cfg));
+          setSession(cfg);
+        }}
+      />
+    );
+  }
+
+  if (bootError) {
+    return (
+      <div className="auth-page">
+        <div className="auth-card">
+          <h2 className="auth-title" style={{ marginBottom: 10 }}>
+            Connection Issue
+          </h2>
+          <div className="error-banner">{bootError}</div>
+          <p className="auth-subtitle">
+            Make sure <code>./build/awen-server</code> is running, or sign in with a fresh workspace/token.
+          </p>
+          <button type="button" className="btn btn-primary btn-full" onClick={handleSignOut}>
+            Back to Sign In
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  const humans = actors.filter((a) => a.kind === "human");
+  const agents = actors.filter((a) => a.kind === "agent");
+  const typingNames = Object.keys(typingByChannel[activeChannelId] ?? {}).map(
+    (aid) => actorsById[aid]?.display_name ?? aid,
+  );
+  const hasDrawer = Boolean(joinedJam || openThreadRoot);
+
+  return (
+    <div className={`app-shell ${hasDrawer ? "with-drawer" : ""}`}>
+      {/* Left Sidebar */}
+      <aside className="sidebar">
+        <div className="sidebar-header">
+          <div style={{ minWidth: 0 }}>
+            <div className="ws-name">{workspace?.name ?? "Loading..."}</div>
+            <div className="ws-status">
+              <span className={`status-dot ${wsStatus}`} />
+              <span>{wsStatus === "connected" ? "Live WS" : wsStatus}</span>
+            </div>
+          </div>
+          <div className="brand-mark" style={{ width: 28, height: 28, fontSize: 13 }}>
+            A
+          </div>
+        </div>
+
+        <button type="button" className="sidebar-search-btn" onClick={() => setShowSearch(true)}>
+          <span style={{ display: "flex", alignItems: "center", gap: 7 }}>
+            <Search size={13} /> Search Awen...
+          </span>
+          <span className="kbd">⌘K</span>
+        </button>
+
+        <div className="sidebar-scroll">
+          <div className="section-header">
+            <span>Channels</span>
+            <button type="button" className="icon-btn" title="New Channel" onClick={() => setShowNewChannel(true)}>
+              <Plus size={14} />
+            </button>
+          </div>
+          {channels.map((ch) => {
+            const unread = unreadByChannel[ch.id] ?? 0;
+            const liveJam = activeJamByChannel[ch.id];
+            return (
+              <button
+                key={ch.id}
+                type="button"
+                className={`nav-item ${ch.id === activeChannelId ? "active" : ""}`}
+                onClick={() => {
+                  setActiveChannelId(ch.id);
+                  setOpenThreadId(null);
+                }}
+              >
+                {ch.kind === "private" ? <Lock size={14} /> : <Hash size={14} />}
+                <span className="nav-label">{ch.name}</span>
+                {liveJam && <Radio size={13} color="#22c55e" />}
+                {unread > 0 && <span className="unread-pill">{unread}</span>}
+              </button>
+            );
+          })}
+
+          <div className="section-header" style={{ marginTop: 10 }}>
+            <span>AI Agents ({agents.length})</span>
+            {me?.kind === "human" && (
+              <button type="button" className="icon-btn" title="Spawn AI Agent" onClick={() => setShowSpawnAgent(true)}>
+                <Plus size={14} />
+              </button>
+            )}
+          </div>
+          {agents.length === 0 ? (
+            <div style={{ padding: "4px 8px", fontSize: 12, color: "var(--text-muted)" }}>
+              No agents yet — click + to spawn one.
+            </div>
+          ) : (
+            agents.map((a) => (
+              <div key={a.id} className={`actor-row ${a.status === "revoked" ? "revoked" : ""}`}>
+                <div className="avatar agent">
+                  <Bot size={13} />
+                </div>
+                <span className="nav-label">{a.display_name}</span>
+                <span className="badge badge-agent">@{a.handle}</span>
+              </div>
+            ))
+          )}
+
+          <div className="section-header" style={{ marginTop: 10 }}>
+            <span>Humans ({humans.length})</span>
+          </div>
+          {humans.map((h) => (
+            <div key={h.id} className={`actor-row ${h.status === "revoked" ? "revoked" : ""}`}>
+              <div className="avatar">{h.display_name.slice(0, 1).toUpperCase()}</div>
+              <span className="nav-label">{h.display_name}</span>
+              <span style={{ fontSize: 11, color: "var(--text-muted)" }}>@{h.handle}</span>
+            </div>
+          ))}
+        </div>
+
+        <div className="sidebar-footer">
+          <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+            <div className={`avatar ${me?.kind === "agent" ? "agent" : ""}`}>
+              {(me?.display_name ?? "?").slice(0, 1).toUpperCase()}
+            </div>
+            <div style={{ minWidth: 0 }}>
+              <div style={{ fontSize: 12.5, fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis" }}>
+                {me?.display_name ?? "..."}
+              </div>
+              <div style={{ fontSize: 11, color: "var(--text-muted)" }}>@{me?.handle}</div>
+            </div>
+          </div>
+          <button type="button" className="icon-btn" title="Sign Out" onClick={handleSignOut}>
+            <LogOut size={15} />
+          </button>
+        </div>
+      </aside>
+
+      {/* Main Channel Stage */}
+      <main
+        className="main-stage"
+        onDragOver={(e) => e.preventDefault()}
+        onDrop={handleDrop}
+      >
+        <header className="channel-header">
+          <div className="channel-title-wrap">
+            {activeChannel?.kind === "private" ? <Lock size={16} /> : <Hash size={16} />}
+            <span className="channel-name">{activeChannel?.name ?? "Select a channel"}</span>
+            {activeChannel?.topic && <span className="channel-topic">— {activeChannel.topic}</span>}
+          </div>
+
+          {activeChannel && (
+            <div className="header-actions">
+              <button type="button" className="btn btn-sm" onClick={() => setShowAddMember(true)}>
+                <UserPlus size={14} /> Add Member
+              </button>
+              <button
+                type="button"
+                className={`btn btn-sm ${activeJamInChannel ? "btn-green" : ""}`}
+                onClick={() => void handleStartOrJoinJam()}
+              >
+                <Radio size={14} /> {activeJamInChannel ? "Join Live Jam" : "Start Jam"}
+              </button>
+            </div>
+          )}
+        </header>
+
+        {activeJamInChannel && !joinedJam && (
+          <div className="jam-banner">
+            <span style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              <Radio size={15} color="#22c55e" />
+              <strong>{activeJamInChannel.title}</strong> is live with AI transcription enabled.
+            </span>
+            <button type="button" className="btn btn-green btn-sm" onClick={() => void handleStartOrJoinJam()}>
+              Join Jam
+            </button>
+          </div>
+        )}
+
+        <div className="messages-scroll">
+          {activeMessages.length === 0 ? (
+            <div className="empty-state">
+              <h3>Welcome to #{activeChannel?.name ?? "awen"}</h3>
+              <p>
+                Post a message, start a LiveKit Jam, or spawn an AI agent from the sidebar and connect it via{" "}
+                <code>awen mcp</code>.
+              </p>
+            </div>
+          ) : (
+            activeMessages.map((msg) => {
+              const author = actorsById[msg.author_id];
+              const isAgent = author?.kind === "agent";
+              const msgReactions = reactionsByMsg[msg.id] ?? [];
+              const grouped = new Map<string, number>();
+              for (const r of msgReactions) {
+                grouped.set(r.emoji, (grouped.get(r.emoji) ?? 0) + 1);
+              }
+
+              return (
+                <div key={msg.id} className={`message-card ${isAgent ? "from-agent" : ""}`}>
+                  <div className={`avatar lg ${isAgent ? "agent" : ""}`}>
+                    {isAgent ? <Bot size={16} /> : (author?.display_name ?? "?").slice(0, 1).toUpperCase()}
+                  </div>
+                  <div className="message-content">
+                    <div className="message-meta">
+                      <span className="message-author">{author?.display_name ?? msg.author_id}</span>
+                      {isAgent && (
+                        <span className="badge badge-agent">
+                          <Bot size={10} /> Agent
+                        </span>
+                      )}
+                      <span className="message-time">{formatTime(msg.created_at)}</span>
+                      {msg.edited_at ? <span className="message-time">(edited)</span> : null}
+                    </div>
+                    {msg.body && <div className="message-body">{msg.body}</div>}
+
+                    {msg.attachments && msg.attachments.length > 0 && (
+                      <div className="attachments-grid">
+                        {msg.attachments.map((att) =>
+                          att.mime_type.startsWith("image/") && att.download_url ? (
+                            <a
+                              key={att.id}
+                              href={att.download_url}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="attachment-image-link"
+                              title={att.filename}
+                            >
+                              <img src={att.download_url} alt={att.filename} loading="lazy" />
+                            </a>
+                          ) : (
+                            <a
+                              key={att.id}
+                              href={att.download_url || "#"}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="attachment-file-card"
+                            >
+                              <FileText size={15} color="#7c6cff" />
+                              <span>{att.filename}</span>
+                              <span style={{ color: "var(--text-muted)", fontSize: 11 }}>
+                                {formatBytes(att.byte_size)}
+                              </span>
+                            </a>
+                          ),
+                        )}
+                      </div>
+                    )}
+
+                    {(grouped.size > 0 || msg.reply_count > 0) && (
+                      <div className="message-footer">
+                        {Array.from(grouped.entries()).map(([emoji, count]) => (
+                          <button
+                            key={emoji}
+                            type="button"
+                            className="reaction-pill"
+                            onClick={() => void api?.addReaction(msg.id, emoji)}
+                          >
+                            <span>{emoji}</span>
+                            <span>{count}</span>
+                          </button>
+                        ))}
+                        {msg.reply_count > 0 && (
+                          <button
+                            type="button"
+                            className="thread-link"
+                            onClick={() => {
+                              setJoinedJam(null);
+                              setOpenThreadId(msg.id);
+                            }}
+                          >
+                            <MessageSquare size={12} /> {msg.reply_count}{" "}
+                            {msg.reply_count === 1 ? "reply" : "replies"}
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="msg-hover-bar">
+                    {QUICK_REACTIONS.map((emoji) => (
+                      <button
+                        key={emoji}
+                        type="button"
+                        className="icon-btn"
+                        title={`React ${emoji}`}
+                        onClick={() => void api?.addReaction(msg.id, emoji)}
+                      >
+                        <span style={{ fontSize: 13 }}>{emoji}</span>
+                      </button>
+                    ))}
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      title="Reply in Thread"
+                      onClick={() => {
+                        setJoinedJam(null);
+                        setOpenThreadId(msg.id);
+                      }}
+                    >
+                      <MessageSquare size={14} />
+                    </button>
+                    {msg.author_id === me?.id && (
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        title="Delete Message"
+                        onClick={() => void api?.deleteMessage(msg.id)}
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })
+          )}
+          <div ref={messagesEndRef} />
+        </div>
+
+        <div className="composer-wrap">
+          <div className="typing-bar">
+            {uploadError ? (
+              <span style={{ color: "#fca5a5" }}>{uploadError}</span>
+            ) : uploading ? (
+              <span>Uploading to S3/MinIO...</span>
+            ) : typingNames.length > 0 ? (
+              `${typingNames.join(", ")} is typing...`
+            ) : (
+              ""
+            )}
+          </div>
+          {pendingAttachments.length > 0 && (
+            <div className="pending-attachments">
+              {pendingAttachments.map((att) => (
+                <span key={att.id} className="pending-chip">
+                  <FileText size={12} />
+                  <span>{att.filename}</span>
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    style={{ width: 16, height: 16 }}
+                    onClick={() => setPendingAttachments((prev) => prev.filter((x) => x.id !== att.id))}
+                  >
+                    <X size={11} />
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
+          <div className="composer-box">
+            <input
+              ref={fileInputRef}
+              type="file"
+              multiple
+              style={{ display: "none" }}
+              onChange={(e) => {
+                if (e.target.files) void handleFilesSelected(e.target.files);
+                e.target.value = "";
+              }}
+            />
+            <button
+              type="button"
+              className="icon-btn"
+              title="Attach file or drag/paste image"
+              disabled={!activeChannel || uploading}
+              onClick={() => fileInputRef.current?.click()}
+            >
+              <Paperclip size={15} />
+            </button>
+            <textarea
+              className="composer-input"
+              rows={1}
+              placeholder={
+                activeChannel
+                  ? `Message #${activeChannel.name} (Enter to send, paste/drop files)`
+                  : "Select a channel"
+              }
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              onKeyDown={onComposerKeyDown}
+              onPaste={handlePaste}
+              disabled={!activeChannel}
+            />
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              disabled={!activeChannel || sending || uploading || (!draft.trim() && pendingAttachments.length === 0)}
+              onClick={() => void sendMessage()}
+            >
+              <Send size={14} />
+            </button>
+          </div>
+        </div>
+      </main>
+
+      {/* Right Context Drawer: LiveKit Jam OR Thread */}
+      {joinedJam && api && me ? (
+        <JamPanel
+          api={api}
+          me={me}
+          jamSession={joinedJam}
+          transcripts={jamTranscripts}
+          onLeave={() => setJoinedJam(null)}
+          onEnded={() => {
+            setActiveJamByChannel((prev) => ({ ...prev, [joinedJam.jam.channel_id]: null }));
+            setJoinedJam(null);
+          }}
+        />
+      ) : openThreadRoot && api ? (
+        <ThreadPanel
+          root={openThreadRoot}
+          replies={threadReplies}
+          actorsById={actorsById}
+          onSendReply={async (body) => {
+            const reply = await api.postMessage(openThreadRoot.channel_id, body, {
+              thread_root_id: openThreadRoot.id,
+            });
+            setThreadReplies((prev) => (prev.some((r) => r.id === reply.id) ? prev : [...prev, reply]));
+          }}
+          onClose={() => setOpenThreadId(null)}
+        />
+      ) : null}
+
+      {/* Modals */}
+      {showNewChannel && api && workspace && (
+        <CreateChannelModal
+          api={api}
+          workspaceId={workspace.id}
+          onCreated={(ch) => {
+            setChannels((prev) => (prev.some((c) => c.id === ch.id) ? prev : [...prev, ch]));
+            setActiveChannelId(ch.id);
+          }}
+          onClose={() => setShowNewChannel(false)}
+        />
+      )}
+
+      {showSpawnAgent && api && workspace && (
+        <SpawnAgentModal
+          api={api}
+          workspaceId={workspace.id}
+          serverUrl={session.serverUrl}
+          onSpawned={(actor) => setActors((prev) => [...prev, actor])}
+          onClose={() => setShowSpawnAgent(false)}
+        />
+      )}
+
+      {showAddMember && api && activeChannel && (
+        <AddMemberModal
+          api={api}
+          channel={activeChannel}
+          actors={actors}
+          onClose={() => setShowAddMember(false)}
+        />
+      )}
+
+      {showSearch && api && workspace && (
+        <SearchModal
+          api={api}
+          workspaceId={workspace.id}
+          channelsById={channelsById}
+          onSelectChannel={(cid) => {
+            setActiveChannelId(cid);
+            setOpenThreadId(null);
+          }}
+          onClose={() => setShowSearch(false)}
+        />
+      )}
+    </div>
+  );
+}

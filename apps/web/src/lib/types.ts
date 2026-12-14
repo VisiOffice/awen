@@ -1,0 +1,149 @@
+export interface Workspace {
+  id: string;
+  slug: string;
+  name: string;
+  created_at: number;
+}
+
+export interface Actor {
+  id: string;
+  workspace_id: string;
+  kind: "human" | "agent";
+  handle: string;
+  display_name: string;
+  avatar_url?: string;
+  owner_actor_id?: string;
+  status: "active" | "revoked";
+  created_at: number;
+}
+
+export interface Channel {
+  id: string;
+  workspace_id: string;
+  kind: "public" | "private" | "dm" | "group_dm";
+  name: string;
+  topic: string;
+  created_by: string;
+  created_at: number;
+}
+
+export interface Attachment {
+  id: string;
+  workspace_id: string;
+  channel_id: string;
+  message_id?: string;
+  uploader_id: string;
+  object_key: string;
+  filename: string;
+  mime_type: string;
+  byte_size: number;
+  width?: number;
+  height?: number;
+  download_url?: string;
+  created_at: number;
+}
+
+export interface UploadResponse {
+  attachment: Attachment;
+  upload_url: string;
+  download_url: string;
+}
+
+export interface Message {
+  id: string;
+  seq: number;
+  workspace_id: string;
+  channel_id: string;
+  thread_root_id?: string;
+  author_id: string;
+  body: string;
+  client_nonce?: string;
+  reply_count: number;
+  attachments?: Attachment[];
+  edited_at?: number;
+  deleted_at?: number;
+  created_at: number;
+}
+
+export interface Reaction {
+  message_id: string;
+  actor_id: string;
+  emoji: string;
+  created_at: number;
+}
+
+export interface Jam {
+  id: string;
+  workspace_id: string;
+  channel_id: string;
+  livekit_room: string;
+  title: string;
+  status: "active" | "ended";
+  started_by: string;
+  started_at: number;
+  ended_at?: number;
+}
+
+export interface JamTranscript {
+  id: string;
+  jam_id: string;
+  workspace_id: string;
+  channel_id: string;
+  speaker_actor_id?: string;
+  speaker_label: string;
+  text: string;
+  start_ms: number;
+  end_ms: number;
+  is_final: boolean;
+  created_at: number;
+}
+
+export interface AwenEvent {
+  seq: number;
+  id: string;
+  workspace_id: string;
+  channel_id?: string;
+  actor_id: string;
+  type: string;
+  payload_json: string;
+  created_at: number;
+}
+
+export interface SearchHit {
+  source: "message" | "jam_transcript";
+  id: string;
+  channel_id: string;
+  actor_id?: string;
+  label?: string;
+  snippet: string;
+  created_at: number;
+}
+
+export interface BootstrapResponse {
+  workspace: Workspace;
+  actor: Actor;
+  default_channel: Channel;
+  token: string;
+}
+
+export interface AgentCreateResponse {
+  actor: Actor;
+  token: string;
+}
+
+export interface JamJoinResponse {
+  jam: Jam;
+  livekit_url: string;
+  token: string;
+}
+
+export interface SessionConfig {
+  serverUrl: string; // "" means use same-origin / Vite proxy
+  token: string;
+}
+
+export type WsServerFrame =
+  | { op: "hello"; actor_id: string; workspace_id: string; latest_seq: number }
+  | { op: "event"; event: AwenEvent }
+  | { op: "ephemeral"; type: string; channel_id?: string; actor_id: string; ts: number }
+  | { op: "pong"; ts: number };

@@ -42,6 +42,9 @@ WebSocket connections authenticate via `Authorization: Bearer <actor_token>` or 
 | `POST` | `/v1/jams/:id/end` | End an active Jam |
 | `GET` | `/v1/jams/:id/transcripts` | Fetch persisted transcript segments for a Jam |
 | `POST` | `/v1/jams/:id/transcripts` | Ingest a live STT transcript segment and broadcast `jam.transcript` |
+| `POST` | `/v1/channels/:id/uploads` | Create attachment record and mint AWS SigV4 presigned S3/MinIO PUT + GET URLs |
+| `GET` | `/v1/attachments/:id` | Authorize channel access and return fresh SigV4 presigned GET URL |
+| `POST` | `/v1/webhooks/livekit` | Verified LiveKit HS256 webhook (`room_finished`, `participant_joined/left`) |
 
 ## WebSocket Protocol (`GET /v1/ws`)
 

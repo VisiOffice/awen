@@ -4,6 +4,8 @@ import "core:fmt"
 import "core:os"
 import "core:strconv"
 
+import "awen:protocol"
+
 env_or :: proc(key, fallback: string) -> string {
 	val, ok := os.lookup_env(key, context.allocator)
 	if !ok || val == "" {
@@ -27,6 +29,13 @@ main :: proc() {
 		livekit_url        = env_or("AWEN_LIVEKIT_URL", "ws://localhost:7880"),
 		livekit_api_key    = env_or("AWEN_LIVEKIT_API_KEY", "awen_dev_key"),
 		livekit_api_secret = env_or("AWEN_LIVEKIT_API_SECRET", "awen_dev_secret_change_in_production_32chars"),
+		s3 = protocol.S3_Config{
+			endpoint   = env_or("AWEN_S3_ENDPOINT", "http://127.0.0.1:9000"),
+			bucket     = env_or("AWEN_S3_BUCKET", "awen-media"),
+			region     = env_or("AWEN_S3_REGION", "us-east-1"),
+			access_key = env_or("AWEN_S3_ACCESS_KEY", "awen"),
+			secret_key = env_or("AWEN_S3_SECRET_KEY", "awen_dev_password"),
+		},
 	}
 
 	srv: Server

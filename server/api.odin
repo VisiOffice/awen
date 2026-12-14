@@ -54,6 +54,11 @@ dispatch_api :: proc(srv: ^Server, req: Http_Request) -> Http_Response {
 		return json_response(201, res)
 	}
 
+	// LiveKit server webhooks (authenticated via LiveKit HS256 JWT in Authorization header).
+	if req.method == "POST" && req.path == "/v1/webhooks/livekit" {
+		return handle_livekit_webhook(srv, req)
+	}
+
 	// Authenticated routes.
 	token := extract_bearer_token(req)
 	actor, authed := store_authenticate(&srv.store, token)
@@ -82,6 +87,8 @@ dispatch_api :: proc(srv: ^Server, req: Http_Request) -> Http_Response {
 		return handle_channels_route(srv, req, actor, segs)
 	case "messages":
 		return handle_messages_route(srv, req, actor, segs)
+	case "attachments":
+		return handle_attachments_route(srv, req, actor, segs)
 	case "jams":
 		return handle_jams_route(srv, req, actor, segs)
 	}
@@ -247,7 +254,7 @@ handle_channels_route :: proc(srv: ^Server, req: Http_Request, actor: protocol.A
 					limit = v
 				}
 			}
-			msgs, serr := store_list_messages(&srv.store, actor, ch_id, thread_root, before_seq, limit)
+			msgs, serr := store_list_messages(&srv.store, actor, ch_id, thread_root, before_seq, limit, srv.cfg.s3)
 			if serr != "" {
 				return json_error(404, serr)
 			}
@@ -258,15 +265,25 @@ handle_channels_route :: proc(srv: ^Server, req: Http_Request, actor: protocol.A
 		}
 		if req.method == "POST" {
 			Body :: struct {
-				body:           string `json:"body"`,
-				thread_root_id: string `json:"thread_root_id"`,
-				client_nonce:   string `json:"client_nonce"`,
+				body:           string   `json:"body"`,
+				thread_root_id: string   `json:"thread_root_id"`,
+				client_nonce:   string   `json:"client_nonce"`,
+				attachment_ids: []string `json:"attachment_ids"`,
 			}
 			b: Body
 			if err := json.unmarshal(transmute([]byte)req.body, &b, allocator = context.temp_allocator); err != nil {
 				return json_error(400, "invalid JSON body")
 			}
-			msg, evt, dup, serr := store_post_message(&srv.store, actor, ch_id, b.body, b.thread_root_id, b.client_nonce)
+			msg, evt, dup, serr := store_post_message(
+				&srv.store,
+				actor,
+				ch_id,
+				b.body,
+				b.thread_root_id,
+				b.client_nonce,
+				b.attachment_ids,
+				srv.cfg.s3,
+			)
 			if serr != "" {
 				return json_error(400, serr)
 			}
@@ -274,6 +291,26 @@ handle_channels_route :: proc(srv: ^Server, req: Http_Request, actor: protocol.A
 				hub_broadcast_event(&srv.hub, evt)
 			}
 			return json_response(200 if dup else 201, msg)
+		}
+
+	case "uploads":
+		if req.method == "POST" {
+			Body :: struct {
+				filename:  string `json:"filename"`,
+				mime_type: string `json:"mime_type"`,
+				byte_size: i64    `json:"byte_size"`,
+				width:     i32    `json:"width"`,
+				height:    i32    `json:"height"`,
+			}
+			b: Body
+			if err := json.unmarshal(transmute([]byte)req.body, &b, allocator = context.temp_allocator); err != nil {
+				return json_error(400, "invalid JSON body")
+			}
+			res, serr := store_create_upload(&srv.store, actor, ch_id, b.filename, b.mime_type, b.byte_size, b.width, b.height, srv.cfg.s3)
+			if serr != "" {
+				return json_error(400, serr)
+			}
+			return json_response(201, res)
 		}
 
 	case "typing":
@@ -303,6 +340,17 @@ handle_channels_route :: proc(srv: ^Server, req: Http_Request, actor: protocol.A
 		}
 
 	case "jams":
+		if req.method == "GET" {
+			jam, found, serr := store_get_active_jam(&srv.store, actor, ch_id)
+			if serr != "" {
+				return json_error(404, serr)
+			}
+			Active_Jam_Resp :: struct {
+				active: bool         `json:"active"`,
+				jam:    protocol.Jam `json:"jam"`,
+			}
+			return json_response(200, Active_Jam_Resp{active = found, jam = jam})
+		}
 		if req.method == "POST" {
 			Body :: struct {
 				title: string `json:"title"`,
@@ -397,6 +445,22 @@ handle_messages_route :: proc(srv: ^Server, req: Http_Request, actor: protocol.A
 }
 
 @(private)
+handle_attachments_route :: proc(srv: ^Server, req: Http_Request, actor: protocol.Actor, segs: []string) -> Http_Response {
+	if len(segs) == 3 && req.method == "GET" {
+		att, serr := store_get_attachment(&srv.store, actor, segs[2], srv.cfg.s3)
+		if serr != "" {
+			return json_error(404, serr)
+		}
+		Resp :: struct {
+			attachment:   protocol.Attachment `json:"attachment"`,
+			download_url: string              `json:"download_url"`,
+		}
+		return json_response(200, Resp{attachment = att, download_url = att.download_url})
+	}
+	return json_error(404, "not found")
+}
+
+@(private)
 handle_jams_route :: proc(srv: ^Server, req: Http_Request, actor: protocol.Actor, segs: []string) -> Http_Response {
 	if len(segs) < 4 {
 		return json_error(404, "not found")
@@ -458,4 +522,52 @@ handle_jams_route :: proc(srv: ^Server, req: Http_Request, actor: protocol.Actor
 	}
 
 	return json_error(404, "not found")
+}
+
+@(private)
+handle_livekit_webhook :: proc(srv: ^Server, req: Http_Request) -> Http_Response {
+	auth_raw, has_auth := req.headers["authorization"]
+	if !has_auth || auth_raw == "" {
+		return json_error(401, "missing LiveKit Authorization JWT")
+	}
+	jwt := strings.trim_space(auth_raw)
+	if strings.has_prefix(jwt, "Bearer ") || strings.has_prefix(jwt, "bearer ") {
+		jwt = strings.trim_space(jwt[7:])
+	}
+	if !protocol.verify_hs256_jwt(jwt, srv.cfg.livekit_api_secret) {
+		return json_error(401, "invalid LiveKit webhook signature")
+	}
+
+	Lk_Room :: struct {
+		name: string `json:"name"`,
+	}
+	Lk_Participant :: struct {
+		identity: string `json:"identity"`,
+		name:     string `json:"name"`,
+	}
+	Lk_Webhook :: struct {
+		event:       string         `json:"event"`,
+		room:        Lk_Room        `json:"room"`,
+		participant: Lk_Participant `json:"participant"`,
+	}
+	wh: Lk_Webhook
+	if err := json.unmarshal(transmute([]byte)req.body, &wh, allocator = context.temp_allocator); err != nil {
+		return json_error(400, "invalid LiveKit webhook payload")
+	}
+
+	switch wh.event {
+	case "room_finished":
+		if _, evt, found := store_end_jam_by_room(&srv.store, wh.room.name); found {
+			hub_broadcast_event(&srv.hub, evt)
+		}
+	case "participant_joined", "participant_left":
+		if jam, found := store_find_active_jam_by_room(&srv.store, wh.room.name); found {
+			hub_broadcast_ephemeral(&srv.hub, jam.workspace_id, jam.channel_id, wh.event, wh.participant.identity)
+		}
+	}
+
+	Ok :: struct {
+		ok: bool `json:"ok"`,
+	}
+	return json_response(200, Ok{ok = true})
 }
