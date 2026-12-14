@@ -74,14 +74,14 @@ rtc.chat.visioffice.app {
 
 ## 4. Secrets & Launch
 
-Copy `deploy/.env.prod.example` to `deploy/.env.prod` (`chmod 600 deploy/.env.prod`) and populate secrets from 1Password / VisiPass (`op://Awen/GRID_CLIENT/credential` for `AWEN_OIDC_CLIENT_SECRET`, plus Postgres, LiveKit, and R2 credentials). Or inject `op://` references directly at start time via `op run`:
+Copy `deploy/.env.prod.example` to `deploy/.env.prod` (`chmod 600 deploy/.env.prod`) and populate secrets from VisiPass (`vp`) — `op://Awen/GRID_CLIENT/credential` for `AWEN_OIDC_CLIENT_SECRET`, plus Postgres, LiveKit, and R2 credentials stored in the `Awen` vault. Or inject `op://` references directly at start time via `vp run` / `vp inject`:
 
 ```bash
 # Shared box (existing host reverse proxy):
 docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env.prod up -d --build
 
-# Or with 1Password secret injection:
-op run --env-file=deploy/.env.prod -- docker compose -f deploy/docker-compose.prod.yml up -d --build
+# Or render deploy/.env.prod from VisiPass without exposing secrets:
+vp inject -i deploy/.env.prod.template -o deploy/.env.prod
 
 # Standalone box (bundled Caddy):
 docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env.prod --profile caddy up -d --build
