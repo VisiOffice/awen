@@ -1,0 +1,25 @@
+# Compose overlay for hosts running kamal-proxy (e.g. visicomms-1).
+# Joins awen and livekit to the external "kamal" Docker network so kamal-proxy
+# can terminate TLS and route chat.visioffice.app and rtc.chat.visioffice.app
+# without binding host ports 80/443.
+#
+# Usage:
+#   docker compose -f deploy/docker-compose.prod.yml -f deploy/docker-compose.kamal.yml --env-file deploy/.env.prod up -d --build
+#   bash deploy/kamal-proxy-register.sh
+
+services:
+  awen:
+    container_name: awen-server
+    networks:
+      - default
+      - kamal
+
+  livekit:
+    container_name: awen-livekit
+    networks:
+      - default
+      - kamal
+
+networks:
+  kamal:
+    external: true

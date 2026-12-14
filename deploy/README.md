@@ -34,6 +34,19 @@ Create an R2 bucket (e.g. `awen-media`) and an R2 API token with Object Read & W
 
 ## 3. Host Reverse Proxy (Existing Box)
 
+### Option A: `kamal-proxy` (e.g. `visicomms-1`)
+
+If the host runs `kamal-proxy` on the external `kamal` Docker network, layer `deploy/docker-compose.kamal.yml` and register the two routes with `deploy/kamal-proxy-register.sh`:
+
+```bash
+docker compose -f deploy/docker-compose.prod.yml -f deploy/docker-compose.kamal.yml --env-file deploy/.env.prod up -d --build
+bash deploy/kamal-proxy-register.sh
+```
+
+Note: `kamal-proxy` provisions Let's Encrypt TLS via HTTP-01, so both `chat.visioffice.app` and `rtc.chat.visioffice.app` should point to the host IP with Cloudflare proxy OFF (DNS-only / grey cloud) — at least during certificate issuance, and always for `rtc.chat.visioffice.app` so WebRTC UDP reaches LiveKit directly.
+
+### Option B: Caddy (Existing or Standalone)
+
 If the host already runs Caddy on ports 80/443, add these two site blocks (matching `AWEN_BIND_PORT` / `AWEN_LIVEKIT_BIND_PORT`):
 
 ```caddyfile
