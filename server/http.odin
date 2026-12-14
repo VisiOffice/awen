@@ -30,8 +30,9 @@ Config :: struct {
 	database_url:       string,
 	livekit_url:        string,
 	livekit_api_key:    string,
-	livekit_api_secret: string,
-	s3:                 protocol.S3_Config,
+	livekit_api_secret:  string,
+	s3:                  protocol.S3_Config,
+	push:                Push_Config,
 }
 
 Server :: struct {

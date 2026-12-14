@@ -34,6 +34,8 @@ Mock_Issuer :: struct {
 	last_storage_org_id:  string,
 	last_storage_user_id: string,
 	last_storage_bytes:   i64,
+	push_wake_count:      int,
+	last_push_body:       string,
 	listen_sock:          net.TCP_Socket,
 	bound_port:      int,
 	running:         bool,
@@ -191,6 +193,13 @@ mock_issuer_handle :: proc(mi: ^Mock_Issuer, sock: net.TCP_Socket) {
 		sync.mutex_unlock(&mi.mu)
 		write_http_response(sock, Http_Response{status = 200, body = `{"applied":true}`})
 
+	case "/mock-push-webhook":
+		sync.mutex_lock(&mi.mu)
+		mi.push_wake_count += 1
+		mi.last_push_body = strings.clone(req.body)
+		sync.mutex_unlock(&mi.mu)
+		write_http_response(sock, Http_Response{status = 200, body = `{"ok":true}`})
+
 	case:
 		write_http_response(sock, Http_Response{status = 404, body = `{"error":"not_found"}`})
 	}
@@ -337,6 +346,10 @@ test_oidc_visioffice_orgs_dms_reactions_unreads_and_backchannel_logout :: proc(t
 			oidc_client_secret = mi.client_secret,
 			visioffice_orgs    = true,
 			org_recheck_secs   = 1, // 1s for fast periodic membership re-check test!
+			push = Push_Config{
+				webhook_url    = fmt.tprintf("%s/mock-push-webhook", mi.issuer_url),
+				webhook_secret = "push_sec_test",
+			},
 		},
 	)
 	testing.expect_value(t, err, "")
@@ -674,6 +687,37 @@ test_oidc_visioffice_orgs_dms_reactions_unreads_and_backchannel_logout :: proc(t
 	)
 	testing.expect(t, ok)
 	testing.expect_value(t, st, 201)
+
+	// Agent posts a sensitive message while Ryan is offline -> blind-wake push fires with ZERO message body!
+	st, _, _, _, ok = raw_http_call(
+		port,
+		"POST",
+		fmt.tprintf("/v1/channels/%s/messages", dm1.id),
+		{fmt.tprintf("Authorization: Bearer %s", agt.token)},
+		`{"body":"Top secret board deck numbers"}`,
+	)
+	testing.expect(t, ok)
+	testing.expect_value(t, st, 201)
+
+	// Wait up to 2s for async blind-wake worker thread
+	got_push := false
+	push_payload := ""
+	for _ in 0 ..< 40 {
+		sync.mutex_lock(&mi.mu)
+		if mi.push_wake_count > 0 {
+			got_push = true
+			push_payload = mi.last_push_body
+		}
+		sync.mutex_unlock(&mi.mu)
+		if got_push {
+			break
+		}
+		time.sleep(50 * time.Millisecond)
+	}
+	testing.expect(t, got_push, "offline registered mobile device must receive blind-wake push")
+	testing.expect(t, strings.contains(push_payload, `"awen_wake":true`), "wake payload must set awen_wake")
+	testing.expect(t, strings.contains(push_payload, `"apns_hex_token_123"`), "wake payload must target registered device")
+	testing.expect(t, !strings.contains(push_payload, "Top secret"), "blind-wake push MUST NEVER include message text")
 
 	// 10. Periodic membership re-check test: sign in again, then remove user from org in mock Grid!
 	st, hdrs, cookies, _, ok = raw_http_call(port, "GET", "/auth/login", nil, "")

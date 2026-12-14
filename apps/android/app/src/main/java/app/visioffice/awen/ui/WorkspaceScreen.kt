@@ -1,5 +1,9 @@
 package app.visioffice.awen.ui
 
+import android.Manifest
+import android.content.pm.PackageManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -16,9 +20,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import app.visioffice.awen.data.Message
 import app.visioffice.awen.data.SearchHit
 import app.visioffice.awen.ui.theme.AwenAccent
@@ -443,13 +449,70 @@ fun WorkspaceScreen(vm: AwenViewModel, state: AwenUiState) {
 
     if (showJamSheet && state.joinedJam != null) {
         val jam = state.joinedJam!!
+        val context = LocalContext.current
+        val jamAudio = remember(jam.jam.id) { LiveKitJamController(context.applicationContext, scope) }
+        val audioState by jamAudio.audio.collectAsState()
+        val micPermissionLauncher = rememberLauncherForActivityResult(
+            ActivityResultContracts.RequestPermission(),
+        ) { granted ->
+            jamAudio.connect(jam.livekitUrl, jam.token, enableMic = granted)
+        }
+
+        LaunchedEffect(jam.jam.id) {
+            val hasMic = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+            if (hasMic) {
+                jamAudio.connect(jam.livekitUrl, jam.token, enableMic = true)
+            } else {
+                micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            }
+        }
+        DisposableEffect(jam.jam.id) {
+            onDispose { jamAudio.disconnect() }
+        }
+
         AlertDialog(
-            onDismissRequest = { showJamSheet = false },
+            onDismissRequest = {
+                jamAudio.disconnect()
+                showJamSheet = false
+            },
             title = { Text(jam.jam.title) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("LiveKit: ${jam.livekitUrl}", style = MaterialTheme.typography.bodySmall, color = AwenGreen)
-                    LazyColumn(modifier = Modifier.heightIn(max = 220.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        when {
+                            audioState.connected -> "Connected · ${audioState.participants.size} in Jam"
+                            audioState.connecting -> "Connecting to LiveKit..."
+                            else -> "Audio disconnected"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (audioState.connected) AwenGreen else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+                    )
+                    if (audioState.participants.isNotEmpty()) {
+                        Text(
+                            audioState.participants.joinToString(", "),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = AwenGreen,
+                        )
+                    }
+                    audioState.error?.let { err ->
+                        Text(err, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilledTonalButton(
+                            enabled = audioState.connected,
+                            onClick = { jamAudio.toggleMicrophone() },
+                        ) {
+                            Icon(
+                                if (audioState.micEnabled) Icons.Default.Mic else Icons.Default.MicOff,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(if (audioState.micEnabled) "Mute" else "Unmute")
+                        }
+                    }
+                    HorizontalDivider()
+                    LazyColumn(modifier = Modifier.heightIn(max = 200.dp)) {
                         items(state.jamTranscripts) { tr ->
                             Text("${tr.speakerLabel}: ${tr.text}", style = MaterialTheme.typography.bodySmall)
                         }
@@ -458,12 +521,14 @@ fun WorkspaceScreen(vm: AwenViewModel, state: AwenUiState) {
             },
             confirmButton = {
                 Button(onClick = {
+                    jamAudio.disconnect()
                     vm.leaveJam()
                     showJamSheet = false
                 }) { Text("Leave") }
             },
             dismissButton = {
                 TextButton(onClick = {
+                    jamAudio.disconnect()
                     vm.endJam()
                     showJamSheet = false
                 }) { Text("End Jam", color = MaterialTheme.colorScheme.error) }

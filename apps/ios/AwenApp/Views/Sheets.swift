@@ -58,37 +58,91 @@ struct ThreadSheetView: View {
 struct JamSheetView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.dismiss) private var dismiss
+    @State private var audio = LiveKitJamController()
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 14) {
+            VStack(spacing: 12) {
                 if let jam = store.joinedJam {
                     VStack(spacing: 6) {
-                        Label(jam.jam.title, systemImage: "waveform")
-                            .font(.headline)
-                            .foregroundStyle(.green)
-                        Text(jam.livekitUrl)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    .padding(.top, 12)
+                        HStack(spacing: 8) {
+                            Circle()
+                                .fill(audio.isConnected ? Color.green : (audio.isConnecting ? Color.orange : Color.gray))
+                                .frame(width: 9, height: 9)
+                            Text(jam.jam.title).font(.headline)
+                        }
+                        Text(
+                            audio.isConnected
+                                ? "Connected · \(audio.participants.count) in Jam"
+                                : (audio.isConnecting ? "Connecting to LiveKit..." : "Audio disconnected")
+                        )
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
 
-                    List(store.jamTranscripts) { tr in
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(tr.speakerLabel).font(.caption.bold()).foregroundStyle(.secondary)
-                            Text(tr.text).font(.subheadline)
+                        if !audio.participants.isEmpty {
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 6) {
+                                    ForEach(audio.participants, id: \.self) { name in
+                                        Label(name, systemImage: "person.wave.2")
+                                            .font(.caption)
+                                            .padding(.horizontal, 9)
+                                            .padding(.vertical, 4)
+                                            .background(Color.green.opacity(0.16), in: Capsule())
+                                            .foregroundStyle(.green)
+                                    }
+                                }
+                                .padding(.horizontal, 14)
+                            }
+                        }
+
+                        if let err = audio.errorMessage {
+                            Text(err).font(.caption).foregroundStyle(.red).padding(.horizontal)
+                        }
+                    }
+                    .padding(.top, 10)
+
+                    List {
+                        Section("Live Transcript") {
+                            if store.jamTranscripts.isEmpty {
+                                Text("Waiting for transcript segments...")
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
+                            } else {
+                                ForEach(store.jamTranscripts) { tr in
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(tr.speakerLabel).font(.caption.bold()).foregroundStyle(.secondary)
+                                        Text(tr.text).font(.subheadline)
+                                    }
+                                }
+                            }
                         }
                     }
 
-                    HStack(spacing: 12) {
+                    HStack(spacing: 10) {
+                        Button {
+                            Task { await audio.toggleMicrophone() }
+                        } label: {
+                            Label(
+                                audio.isMicEnabled ? "Mute" : "Unmute",
+                                systemImage: audio.isMicEnabled ? "mic.fill" : "mic.slash.fill"
+                            )
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(audio.isMicEnabled ? .indigo : .gray)
+                        .disabled(!audio.isConnected)
+
                         Button("Leave") {
-                            store.joinedJam = nil
-                            dismiss()
+                            Task {
+                                await audio.disconnect()
+                                store.joinedJam = nil
+                                dismiss()
+                            }
                         }
                         .buttonStyle(.bordered)
 
                         Button("End Jam", role: .destructive) {
                             Task {
+                                await audio.disconnect()
                                 await store.endJoinedJam()
                                 dismiss()
                             }
@@ -96,6 +150,12 @@ struct JamSheetView: View {
                         .buttonStyle(.borderedProminent)
                     }
                     .padding()
+                    .task(id: jam.jam.id) {
+                        await audio.connect(url: jam.livekitUrl, token: jam.token)
+                    }
+                    .onDisappear {
+                        Task { await audio.disconnect() }
+                    }
                 } else {
                     ContentUnavailableView("No Active Jam", systemImage: "waveform.slash")
                 }

@@ -30,6 +30,17 @@ hub_init :: proc(h: ^Hub) {
 	h.clients = make(map[u64]^Ws_Client)
 }
 
+hub_is_actor_online :: proc(h: ^Hub, workspace_id, actor_id: string) -> bool {
+	sync.mutex_lock(&h.mu)
+	defer sync.mutex_unlock(&h.mu)
+	for _, c in h.clients {
+		if !c.closed && c.workspace_id == workspace_id && c.actor_id == actor_id {
+			return true
+		}
+	}
+	return false
+}
+
 hub_destroy :: proc(h: ^Hub) {
 	sync.mutex_lock(&h.mu)
 	for _, c in h.clients {

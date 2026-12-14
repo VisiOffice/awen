@@ -1,9 +1,12 @@
 package app.visioffice.awen
 
 import app.visioffice.awen.data.AwenApi
+import app.visioffice.awen.data.BlindWakeHandler
 import app.visioffice.awen.data.NativeExchangeResponse
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -32,5 +35,17 @@ class ModelsTest {
         val parsed = json.decodeFromString<NativeExchangeResponse>(raw)
         assertEquals("awen_dev_xyz789", parsed.deviceToken)
         assertEquals("westholme-park", parsed.workspaces.first().slug)
+    }
+
+    @Test
+    fun parseBlindWakePayload() {
+        val wake = BlindWakeHandler.parse(
+            mapOf("awen_wake" to "1", "workspace_id" to "ws_1", "channel_id" to "ch_1", "event_seq" to "42"),
+        )
+        assertNotNull(wake)
+        assertEquals("ws_1", wake?.workspaceId)
+        assertEquals("ch_1", wake?.channelId)
+        assertEquals(42L, wake?.eventSeq)
+        assertNull(BlindWakeHandler.parse(mapOf("other" to "value")))
     }
 }

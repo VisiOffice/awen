@@ -589,6 +589,7 @@ handle_channels_route :: proc(srv: ^Server, req: Http_Request, actor: protocol.A
 			}
 			if !dup {
 				hub_broadcast_event(&srv.hub, evt)
+				push_dispatch_message_wake(srv, msg)
 			}
 			return json_response(200 if dup else 201, msg)
 		}
