@@ -611,7 +611,71 @@ test_oidc_visioffice_orgs_dms_reactions_unreads_and_backchannel_logout :: proc(t
 	close_f, cok := protocol.read_ws_frame(ws_sock, context.temp_allocator)
 	testing.expect(t, !cok || close_f.opcode == .Close, "WS should close on back-channel logout")
 
-	// 9. Periodic membership re-check test: sign in again, then remove user from org in mock Grid!
+	// 9. Native mobile handoff flow: GET /auth/login?client=native -> awen://auth/callback?code=... -> POST /auth/native/exchange -> Bearer awen_dev_*!
+	st, hdrs, cookies, _, ok = raw_http_call(port, "GET", "/auth/login?client=native", nil, "")
+	testing.expect(t, ok)
+	testing.expect_value(t, st, 302)
+	loc_nat := hdrs["location"]
+	q_nat := loc_nat[strings.index_byte(loc_nat, '?') + 1:]
+	sync.mutex_lock(&mi.mu)
+	mi.last_nonce = query_param(q_nat, "nonce")
+	sync.mutex_unlock(&mi.mu)
+	sc_nat := extract_cookie_pair(cookies, "awen_signin")
+	cb_nat := fmt.tprintf(
+		"/auth/callback?code=auth_code_native&state=%s&iss=%s",
+		protocol.form_url_encode(query_param(q_nat, "state")),
+		protocol.form_url_encode(mi.issuer_url),
+	)
+	st, hdrs, _, _, ok = raw_http_call(port, "GET", cb_nat, {fmt.tprintf("Cookie: %s", sc_nat)}, "")
+	testing.expect(t, ok)
+	testing.expect_value(t, st, 302)
+	nat_redir := hdrs["location"]
+	testing.expect(t, strings.has_prefix(nat_redir, "awen://auth/callback?code="), "native callback must hand off one-time code to awen://")
+	one_time_code := query_param(nat_redir[strings.index_byte(nat_redir, '?') + 1:], "code")
+	testing.expect(t, one_time_code != "")
+
+	Exch_Req :: struct {
+		code:     string `json:"code"`,
+		platform: string `json:"platform"`,
+		label:    string `json:"label"`,
+	}
+	ex_bytes, _ := json.marshal(Exch_Req{code = one_time_code, platform = "ios", label = "iPhone 16"}, allocator = context.temp_allocator)
+	st, _, _, body, ok = raw_http_call(port, "POST", "/auth/native/exchange", nil, string(ex_bytes))
+	testing.expect(t, ok)
+	testing.expect_value(t, st, 200)
+	Exch_Resp :: struct {
+		device_token:    string               `json:"device_token"`,
+		device_token_id: string               `json:"device_token_id"`,
+		workspaces:      []protocol.Workspace `json:"workspaces"`,
+	}
+	ex_resp: Exch_Resp
+	testing.expect(t, json.unmarshal(transmute([]byte)body, &ex_resp, allocator = context.temp_allocator) == nil)
+	testing.expect(t, strings.has_prefix(ex_resp.device_token, "awen_dev_"))
+	testing.expect_value(t, len(ex_resp.workspaces), 1)
+
+	// One-time code cannot be replayed
+	st, _, _, _, ok = raw_http_call(port, "POST", "/auth/native/exchange", nil, string(ex_bytes))
+	testing.expect(t, ok)
+	testing.expect_value(t, st, 401)
+
+	// Device token authenticates /v1/me and /v1/me/push-devices
+	dev_auth := fmt.tprintf("Authorization: Bearer %s", ex_resp.device_token)
+	st, _, _, body, ok = raw_http_call(port, "GET", "/v1/me", {dev_auth, fmt.tprintf("X-Awen-Workspace: %s", ws.id)}, "")
+	testing.expect(t, ok)
+	testing.expect_value(t, st, 200)
+	testing.expect(t, strings.contains(body, `"quarry-labs"`))
+
+	st, _, _, _, ok = raw_http_call(
+		port,
+		"POST",
+		"/v1/me/push-devices",
+		{dev_auth, fmt.tprintf("X-Awen-Workspace: %s", ws.id)},
+		`{"platform":"apns","device_token":"apns_hex_token_123","blind_wake":true}`,
+	)
+	testing.expect(t, ok)
+	testing.expect_value(t, st, 201)
+
+	// 10. Periodic membership re-check test: sign in again, then remove user from org in mock Grid!
 	st, hdrs, cookies, _, ok = raw_http_call(port, "GET", "/auth/login", nil, "")
 	testing.expect_value(t, st, 302)
 	loc2 := hdrs["location"]

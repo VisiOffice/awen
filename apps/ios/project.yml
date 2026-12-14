@@ -1,0 +1,33 @@
+name: Awen
+options:
+  bundleIdPrefix: app.visioffice
+  deploymentTarget:
+    iOS: "17.0"
+  xcodeVersion: "16.0"
+
+packages:
+  AwenKit:
+    path: Packages/AwenKit
+  LiveKit:
+    url: https://github.com/livekit/client-sdk-swift
+    from: 2.0.0
+
+targets:
+  Awen:
+    type: application
+    platform: iOS
+    sources:
+      - path: AwenApp
+    info:
+      path: AwenApp/Info.plist
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.visioffice.awen
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        SWIFT_VERSION: "5.10"
+        GENERATE_INFOPLIST_FILE: NO
+    dependencies:
+      - package: AwenKit
+      - package: LiveKit
+        product: LiveKit

@@ -1,9 +1,23 @@
-# Awen iOS (Swift / SwiftUI)
+# Awen for iOS (Swift 5.10 / SwiftUI, iOS 17+)
 
-Native iOS client built directly in Swift.
+Native iOS client built directly against the Awen v1 API (`https://chat.visioffice.app` or any self-hosted `awen-server`).
 
-Planned stack:
-- SwiftUI + `URLSessionWebSocketTask` + GRDB (SQLite) + Keychain
-- Blind-wake APNs Notification Service Extension (zero message plaintext through Apple Push)
-- LiveKit Swift SDK for audio/video Jams + live transcripts
-- Models derived from `../../schema/api-v1.json`
+## Architecture
+- `Packages/AwenKit/`: pure Swift protocol, REST client (`AwenClient`), reconnecting RFC 6455 WebSocket actor (`AwenSocket`), and iOS Keychain session storage (`KeychainStore`).
+- `AwenApp/`: SwiftUI `NavigationSplitView` app supporting:
+  - VisiOffice OIDC sign-in via `ASWebAuthenticationSession` (`/auth/login?client=native` → `awen://auth/callback?code=...` → `POST /auth/native/exchange`), plus Bearer token mode for OSS self-hosters.
+  - Organisation/workspace switching, `#channels`, Direct Messages, AI Agents, and People.
+  - Realtime WebSockets, reactions, threads, PhotosPicker → Cloudflare R2 presigned uploads, unified search (messages + Jam transcripts), LiveKit Jams, and blind-wake APNs device registration (`POST /v1/me/push-devices`).
+
+## Build & Run (macOS + Xcode 16+)
+
+```bash
+# Run AwenKit unit tests:
+swift test --package-path apps/ios/Packages/AwenKit
+
+# Generate and open the Xcode project:
+brew install xcodegen
+cd apps/ios
+xcodegen generate
+open Awen.xcodeproj
+```

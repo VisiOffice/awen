@@ -64,3 +64,27 @@ jobs:
         run: pnpm --dir apps/web install --frozen-lockfile
       - name: Typecheck and build web client
         run: pnpm --dir apps/web build
+
+  ios-kit:
+    runs-on: ubuntu-latest
+    container:
+      image: swift:5.10-jammy
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test AwenKit Swift package
+        run: swift test --package-path apps/ios/Packages/AwenKit
+
+  android-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+      - name: Run Android Kotlin unit tests & debug compile
+        working-directory: apps/android
+        run: gradle testDebugUnitTest compileDebugKotlin
