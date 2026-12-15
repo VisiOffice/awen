@@ -77,9 +77,8 @@ jobs:
             PYTHON=python
           fi
 
-          ODIN_VERSION="$("$PYTHON" -c 'import json; print(json.load(open("awen.lock"))["odin"]["version"])')"
-          ODIN_VERSION="${ODIN_VERSION%$'\r'}"
-          ODIN_BIN="$PWD/.tools/odin-${ODIN_VERSION}/odin${EXT}"
+          ODIN_VERSION="$("$PYTHON" -c 'import json; print(json.load(open("awen.lock"))["odin"]["version"])' | tr -d '\r')"
+          ODIN_BIN=".tools/odin-${ODIN_VERSION}/odin${EXT}"
 
           "$ODIN_BIN" version
           mkdir -p dist

@@ -1075,16 +1075,34 @@ unfurl_dispatch_message :: proc(srv: ^Server, msg: protocol.Message) {
 		return
 	}
 
+	if !sync.atomic_load(&srv.running) {
+		for u in allowed {
+			delete(u)
+		}
+		delete(allowed)
+		return
+	}
+
 	job := new(Unfurl_Job)
 	job.srv = srv
 	job.message_id = strings.clone(msg.id)
 	job.urls = allowed[:]
 
-	_ = thread.create_and_start_with_poly_data(job, unfurl_fetch_worker, self_cleanup = true)
+	sync.atomic_add(&srv.active_workers, 1)
+	if thr := thread.create_and_start_with_poly_data(job, unfurl_fetch_worker, self_cleanup = true); thr == nil {
+		sync.atomic_sub(&srv.active_workers, 1)
+		for u in job.urls {
+			delete(u)
+		}
+		delete(job.urls)
+		delete(job.message_id)
+		free(job)
+	}
 }
 
 @(private)
 unfurl_fetch_worker :: proc(job: ^Unfurl_Job) {
+	srv := job.srv
 	defer {
 		for u in job.urls {
 			delete(u)
@@ -1093,6 +1111,7 @@ unfurl_fetch_worker :: proc(job: ^Unfurl_Job) {
 		delete(job.message_id)
 		free(job)
 		free_all(context.temp_allocator)
+		sync.atomic_sub(&srv.active_workers, 1)
 	}
 
 	results := make([dynamic]protocol.Link_Unfurl, 0, len(job.urls), context.temp_allocator)

@@ -1,5 +1,6 @@
 package server
 
+import "base:runtime"
 import "core:encoding/json"
 import "core:net"
 import "core:strings"
@@ -11,12 +12,32 @@ Ws_Client :: struct {
 	id:           u64,
 	sock:         net.TCP_Socket,
 	send_mu:      sync.Mutex,
+	allocator:    runtime.Allocator,
+	refs:         int,
 	workspace_id: string,
 	actor_id:     string,
 	session_id:   string,
 	presence:     string,
 	channels:     map[string]bool,
 	closed:       bool,
+}
+
+@(private)
+ws_client_release :: proc(c: ^Ws_Client) {
+	if c == nil {
+		return
+	}
+	if sync.atomic_sub(&c.refs, 1) == 1 {
+		alloc := c.allocator if c.allocator.procedure != nil else context.allocator
+		for cid in c.channels {
+			delete(cid, alloc)
+		}
+		delete(c.channels)
+		delete(c.workspace_id, alloc)
+		delete(c.actor_id, alloc)
+		delete(c.session_id, alloc)
+		free(c, alloc)
+	}
 }
 
 Hub :: struct {
@@ -93,6 +114,7 @@ hub_broadcast_presence :: proc(h: ^Hub, workspace_id, actor_id: string, online: 
 		if c.closed || c.workspace_id != workspace_id || c.id == exclude_client_id {
 			continue
 		}
+		sync.atomic_add(&c.refs, 1)
 		append(&targets, c)
 	}
 	sync.mutex_unlock(&h.mu)
@@ -103,29 +125,58 @@ hub_broadcast_presence :: proc(h: ^Hub, workspace_id, actor_id: string, online: 
 			_ = protocol.send_all(c.sock, frame)
 		}
 		sync.mutex_unlock(&c.send_mu)
+		ws_client_release(c)
+	}
+}
+
+hub_shutdown_all :: proc(h: ^Hub) {
+	sync.mutex_lock(&h.mu)
+	targets := make([dynamic]^Ws_Client, context.temp_allocator)
+	for _, c in h.clients {
+		sync.atomic_add(&c.refs, 1)
+		append(&targets, c)
+	}
+	sync.mutex_unlock(&h.mu)
+
+	for c in targets {
+		sync.mutex_lock(&c.send_mu)
+		c.closed = true
+		_ = net.shutdown(c.sock, .Both)
+		sync.mutex_unlock(&c.send_mu)
+		ws_client_release(c)
 	}
 }
 
 hub_destroy :: proc(h: ^Hub) {
 	sync.mutex_lock(&h.mu)
+	leftovers := make([dynamic]^Ws_Client, context.temp_allocator)
 	for _, c in h.clients {
-		_ = net.shutdown(c.sock, .Both)
-		net.close(c.sock)
-		delete(c.channels)
-		free(c)
+		append(&leftovers, c)
 	}
 	delete(h.clients)
+	h.clients = nil
 	sync.mutex_unlock(&h.mu)
+
+	for c in leftovers {
+		sync.mutex_lock(&c.send_mu)
+		c.closed = true
+		_ = net.shutdown(c.sock, .Both)
+		sync.mutex_unlock(&c.send_mu)
+		ws_client_release(c)
+	}
 }
 
 hub_register :: proc(h: ^Hub, sock: net.TCP_Socket, actor: protocol.Actor, session_id := "") -> ^Ws_Client {
-	c := new(Ws_Client)
+	alloc := context.allocator
+	c := new(Ws_Client, alloc)
+	c.allocator = alloc
+	c.refs = 1
 	c.sock = sock
-	c.workspace_id = strings.clone(actor.workspace_id)
-	c.actor_id = strings.clone(actor.id)
-	c.session_id = strings.clone(session_id)
+	c.workspace_id = strings.clone(actor.workspace_id, alloc)
+	c.actor_id = strings.clone(actor.id, alloc)
+	c.session_id = strings.clone(session_id, alloc)
 	c.presence = "online"
-	c.channels = make(map[string]bool)
+	c.channels = make(map[string]bool, 0, alloc)
 
 	sync.mutex_lock(&h.mu)
 	was_online := false
@@ -148,10 +199,19 @@ hub_register :: proc(h: ^Hub, sock: net.TCP_Socket, actor: protocol.Actor, sessi
 }
 
 hub_unregister :: proc(h: ^Hub, c: ^Ws_Client) {
+	if c == nil {
+		return
+	}
+	sync.mutex_lock(&c.send_mu)
+	c.closed = true
+	sync.mutex_unlock(&c.send_mu)
+
 	sync.mutex_lock(&h.mu)
 	ws_id := strings.clone(c.workspace_id, context.temp_allocator)
 	aid := strings.clone(c.actor_id, context.temp_allocator)
-	delete_key(&h.clients, c.id)
+	if h.clients != nil {
+		delete_key(&h.clients, c.id)
+	}
 	still_online := false
 	for _, existing in h.clients {
 		if !existing.closed && existing.workspace_id == ws_id && existing.actor_id == aid {
@@ -161,11 +221,7 @@ hub_unregister :: proc(h: ^Hub, c: ^Ws_Client) {
 	}
 	sync.mutex_unlock(&h.mu)
 
-	delete(c.channels)
-	delete(c.workspace_id)
-	delete(c.actor_id)
-	delete(c.session_id)
-	free(c)
+	ws_client_release(c)
 
 	if !still_online && ws_id != "" && aid != "" {
 		hub_broadcast_presence(h, ws_id, aid, false)
@@ -175,9 +231,10 @@ hub_unregister :: proc(h: ^Hub, c: ^Ws_Client) {
 hub_subscribe :: proc(h: ^Hub, c: ^Ws_Client, channel_ids: []string) {
 	sync.mutex_lock(&h.mu)
 	defer sync.mutex_unlock(&h.mu)
+	alloc := c.allocator if c.allocator.procedure != nil else context.allocator
 	for cid in channel_ids {
 		if cid != "" && !(cid in c.channels) {
-			c.channels[strings.clone(cid)] = true
+			c.channels[strings.clone(cid, alloc)] = true
 		}
 	}
 }
@@ -230,6 +287,7 @@ hub_broadcast_event :: proc(h: ^Hub, evt: protocol.Event) {
 			continue
 		}
 		if evt.channel_id == "" || len(c.channels) == 0 || (evt.channel_id in c.channels) {
+			sync.atomic_add(&c.refs, 1)
 			append(&targets, c)
 		}
 	}
@@ -241,6 +299,7 @@ hub_broadcast_event :: proc(h: ^Hub, evt: protocol.Event) {
 			_ = protocol.send_all(c.sock, frame)
 		}
 		sync.mutex_unlock(&c.send_mu)
+		ws_client_release(c)
 	}
 }
 
@@ -274,6 +333,7 @@ hub_broadcast_ephemeral :: proc(h: ^Hub, workspace_id, channel_id, kind, actor_i
 			continue
 		}
 		if channel_id == "" || len(c.channels) == 0 || (channel_id in c.channels) {
+			sync.atomic_add(&c.refs, 1)
 			append(&targets, c)
 		}
 	}
@@ -285,6 +345,7 @@ hub_broadcast_ephemeral :: proc(h: ^Hub, workspace_id, channel_id, kind, actor_i
 			_ = protocol.send_all(c.sock, frame)
 		}
 		sync.mutex_unlock(&c.send_mu)
+		ws_client_release(c)
 	}
 }
 
@@ -294,6 +355,7 @@ hub_disconnect_actors :: proc(h: ^Hub, actor_ids: []string) {
 	for _, c in h.clients {
 		for aid in actor_ids {
 			if c.actor_id == aid {
+				sync.atomic_add(&c.refs, 1)
 				append(&targets, c)
 				break
 			}
@@ -304,11 +366,13 @@ hub_disconnect_actors :: proc(h: ^Hub, actor_ids: []string) {
 	close_frame := protocol.encode_ws_frame(.Close, nil, nil, context.temp_allocator)
 	for c in targets {
 		sync.mutex_lock(&c.send_mu)
-		c.closed = true
-		_ = protocol.send_all(c.sock, close_frame)
-		_ = net.shutdown(c.sock, .Both)
-		net.close(c.sock)
+		if !c.closed {
+			c.closed = true
+			_ = protocol.send_all(c.sock, close_frame)
+			_ = net.shutdown(c.sock, .Both)
+		}
 		sync.mutex_unlock(&c.send_mu)
+		ws_client_release(c)
 	}
 }
 
@@ -324,6 +388,7 @@ hub_disconnect_sessions :: proc(h: ^Hub, session_ids: []string) {
 		}
 		for sid in session_ids {
 			if c.session_id == sid {
+				sync.atomic_add(&c.refs, 1)
 				append(&targets, c)
 				break
 			}
@@ -334,10 +399,12 @@ hub_disconnect_sessions :: proc(h: ^Hub, session_ids: []string) {
 	close_frame := protocol.encode_ws_frame(.Close, nil, nil, context.temp_allocator)
 	for c in targets {
 		sync.mutex_lock(&c.send_mu)
-		c.closed = true
-		_ = protocol.send_all(c.sock, close_frame)
-		_ = net.shutdown(c.sock, .Both)
-		net.close(c.sock)
+		if !c.closed {
+			c.closed = true
+			_ = protocol.send_all(c.sock, close_frame)
+			_ = net.shutdown(c.sock, .Both)
+		}
 		sync.mutex_unlock(&c.send_mu)
+		ws_client_release(c)
 	}
 }

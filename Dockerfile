@@ -1,5 +1,5 @@
-# Stage 1: Build Vite + React web client
-FROM node:22-bookworm-slim AS web-builder
+# Stage 1: Build Vite + React web client (platform-independent static assets)
+FROM --platform=$BUILDPLATFORM node:22-bookworm-slim AS web-builder
 RUN corepack enable && corepack prepare pnpm@10 --activate
 WORKDIR /src/apps/web
 COPY apps/web/package.json apps/web/pnpm-lock.yaml ./

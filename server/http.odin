@@ -8,6 +8,7 @@ import "core:strconv"
 import "core:strings"
 import "core:sync"
 import "core:thread"
+import "core:time"
 
 import "awen:protocol"
 
@@ -47,11 +48,12 @@ Server :: struct {
 	oidc:         OIDC_Manager,
 	apns_signer:  APNs_Token_Signer,
 	listen_sock:  net.TCP_Socket,
-	bound_port:   int,
-	running:      bool,
-	accept_thr:   ^thread.Thread,
-	storage_thr:  ^thread.Thread,
-	schedule_thr: ^thread.Thread,
+	bound_port:     int,
+	running:        bool,
+	active_workers: int,
+	accept_thr:     ^thread.Thread,
+	storage_thr:    ^thread.Thread,
+	schedule_thr:   ^thread.Thread,
 }
 
 Http_Request :: struct {
@@ -202,6 +204,13 @@ server_stop :: proc(srv: ^Server) {
 		thread.destroy(srv.schedule_thr)
 		srv.schedule_thr = nil
 	}
+	hub_shutdown_all(&srv.hub)
+	for _ in 0 ..< 1500 {
+		if sync.atomic_load(&srv.active_workers) <= 0 {
+			break
+		}
+		time.sleep(2 * time.Millisecond)
+	}
 	apns_signer_destroy(&srv.apns_signer)
 	oidc_destroy(&srv.oidc)
 	rate_limiter_destroy(&srv.rate_limiter)
@@ -230,7 +239,12 @@ accept_loop :: proc(srv: ^Server) {
 		arg.srv = srv
 		arg.sock = client_sock
 		arg.peer_addr = client_ep.address
-		_ = thread.create_and_start_with_poly_data(arg, handle_connection_thread, self_cleanup = true)
+		sync.atomic_add(&srv.active_workers, 1)
+		if thr := thread.create_and_start_with_poly_data(arg, handle_connection_thread, self_cleanup = true); thr == nil {
+			sync.atomic_sub(&srv.active_workers, 1)
+			free(arg)
+			net.close(client_sock)
+		}
 	}
 }
 
@@ -240,6 +254,7 @@ handle_connection_thread :: proc(arg: ^Conn_Arg) {
 	sock := arg.sock
 	peer_addr := arg.peer_addr
 	free(arg)
+	defer sync.atomic_sub(&srv.active_workers, 1)
 	defer free_all(context.temp_allocator)
 
 	req, ok := read_http_request(sock)

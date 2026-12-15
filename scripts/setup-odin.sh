@@ -36,8 +36,8 @@ fi
 
 pin=()
 while IFS= read -r line; do
-  pin+=("${line%$'\r'}")
-done < <("$PYTHON" - "$platform_key" "$archive_ext" <<'PY'
+  pin+=("$line")
+done < <("$PYTHON" - "$platform_key" "$archive_ext" <<'PY' | tr -d '\r'
 import json, sys
 key, ext = sys.argv[1], sys.argv[2]
 data = json.load(open('awen.lock'))
@@ -50,20 +50,18 @@ else:
     version = p['version']
     url = p['url']
     sha256 = p.get('sha256', '')
-print(version)
-print(url)
-print(sha256)
+sys.stdout.buffer.write(f"{version}\n{url}\n{sha256}\n".encode('utf-8'))
 PY
 )
 
-destination="$PWD/.tools/odin-${pin[0]}"
+destination=".tools/odin-${pin[0]}"
 if [[ -x "$destination/$bin_name" ]]; then
   "$destination/$bin_name" version
   exit 0
 fi
 
 mkdir -p .tools
-stage=$(mktemp -d "$PWD/.tools/install.XXXXXX")
+stage=$(mktemp -d ".tools/install.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
 archive="$stage/odin.$archive_ext"
 
@@ -100,19 +98,18 @@ else
   tar -xzf "$archive" -C "$stage/unpacked"
 fi
 
-compiler=$("$PYTHON" - "$stage/unpacked" "$bin_name" <<'PY'
+compiler=$("$PYTHON" - "$stage/unpacked" "$bin_name" <<'PY' | tr -d '\r'
 from pathlib import Path
 import sys
 unpacked_dir, bin_name = sys.argv[1], sys.argv[2]
 candidates = [p for p in Path(unpacked_dir).rglob(bin_name) if p.is_file() and (p.parent / 'core').is_dir()]
 if len(candidates) != 1:
     sys.exit(f'Expected one {bin_name} compiler beside its core library in the verified archive')
-print(candidates[0].parent.as_posix())
+sys.stdout.buffer.write((candidates[0].parent.as_posix() + '\n').encode('utf-8'))
 PY
 )
-compiler="${compiler%$'\r'}"
 
 "$compiler/$bin_name" version
 mv -- "$compiler" "$destination"
-echo "Installed Odin at $destination/$bin_name"
+echo "Installed Odin at $PWD/$destination/$bin_name"
 echo "Use ./scripts/odin.sh for the pinned compiler."
