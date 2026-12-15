@@ -32,7 +32,7 @@ jobs:
             ext: ""
             build_server: true
           - target: darwin-arm64
-            os: macos-14
+            os: macos-15
             ext: ""
             build_server: true
           # Windows builds the zero-dependency awen CLI/MCP binary (.exe).
