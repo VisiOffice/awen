@@ -43,6 +43,9 @@ jobs:
       - name: Run protocol unit tests
         run: ./scripts/odin.sh test packages/protocol -collection:awen=packages
 
+      - name: Run desktop client core tests
+        run: ./scripts/odin.sh test packages/client -collection:awen=packages
+
       - name: Run server HTTP, WebSocket, and Postgres 17 tests
         env:
           AWEN_TEST_DATABASE_URL: postgres://awen:awen_dev_password@127.0.0.1:5432/awen

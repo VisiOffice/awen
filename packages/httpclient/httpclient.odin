@@ -110,3 +110,27 @@ post :: proc(
 ) -> Response {
 	return do_request("POST", url, headers, body, timeout_secs, allocator)
 }
+
+patch :: proc(
+	url: string,
+	body: string,
+	headers: []string = nil,
+	timeout_secs: int = 10,
+	allocator := context.temp_allocator,
+) -> Response {
+	return do_request("PATCH", url, headers, body, timeout_secs, allocator)
+}
+
+del :: proc(url: string, headers: []string = nil, timeout_secs: int = 10, allocator := context.temp_allocator) -> Response {
+	return do_request("DELETE", url, headers, "", timeout_secs, allocator)
+}
+
+put_bytes :: proc(
+	url: string,
+	data: []byte,
+	headers: []string = nil,
+	timeout_secs: int = 60,
+	allocator := context.temp_allocator,
+) -> Response {
+	return do_request("PUT", url, headers, string(data), timeout_secs, allocator)
+}
