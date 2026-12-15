@@ -7,7 +7,7 @@ import "core:fmt"
 import "core:strings"
 import "core:time"
 
-VERSION :: "0.3.0"
+VERSION :: "0.4.0"
 
 Workspace :: struct {
 	id:                  string `json:"id"`,

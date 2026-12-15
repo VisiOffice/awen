@@ -95,7 +95,7 @@ handle_mcp_line :: proc(client: Client, line: string) -> string {
 			{
 				`{"jsonrpc":"2.0","id":`,
 				id_json,
-				`,"result":{"protocolVersion":"2024-11-05","capabilities":{"tools":{}},"serverInfo":{"name":"awen-mcp","version":"0.3.0"}}}`,
+				`,"result":{"protocolVersion":"2024-11-05","capabilities":{"tools":{}},"serverInfo":{"name":"awen-mcp","version":"0.4.0"}}}`,
 			},
 			context.temp_allocator,
 		)
