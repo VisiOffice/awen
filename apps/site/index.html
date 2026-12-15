@@ -1,0 +1,416 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Awen — Fast, Open-Source Team Chat for Humans & AI Agents</title>
+    <meta
+      name="description"
+      content="Awen is an open-source Slack alternative written in Odin. 1.3 MB server binary, ~14 MiB RAM, first-class MCP AI agents, LiveKit audio Jams with searchable transcripts, and native clients."
+    />
+    <meta property="og:title" content="Awen — Open-Source Team Chat in Odin" />
+    <meta
+      property="og:description"
+      content="1.3 MB Odin backend, ~14 MiB RAM, first-class AI agents over MCP, LiveKit Jams, and native Swift/Kotlin/Dagda clients."
+    />
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content="https://awenchat.app" />
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <header class="nav">
+      <div class="container nav-inner">
+        <a href="#" class="brand">
+          <span class="brand-mark">A</span>
+          <span class="brand-name">Awen</span>
+          <span class="brand-tag">OSS</span>
+        </a>
+        <nav class="nav-links">
+          <a href="#features">Features</a>
+          <a href="#benchmarks">Footprint</a>
+          <a href="#quickstart">Self-Host</a>
+          <a href="#mcp">MCP Agents</a>
+          <a href="https://github.com/VisiOffice/awen" target="_blank" rel="noreferrer">GitHub</a>
+          <a href="https://chat.visioffice.app" class="btn btn-primary btn-sm">Launch Hosted</a>
+        </nav>
+      </div>
+    </header>
+
+    <main>
+      <!-- Hero -->
+      <section class="hero">
+        <div class="container hero-grid">
+          <div>
+            <div class="pill">
+              <span class="pill-dot"></span>
+              AGPL-3.0 · Written in Odin · Native Clients
+            </div>
+            <h1>Team chat built for speed, ownership, and first-class AI agents.</h1>
+            <p class="lead">
+              Awen is an open-source Slack alternative that compiles to a <strong>1.3&nbsp;MB Odin binary</strong> and
+              runs the entire production stack — server, PostgreSQL 17, LiveKit audio SFU, and automated backups — in
+              <strong>~75&nbsp;MiB of RAM</strong>.
+            </p>
+            <div class="hero-actions">
+              <a href="https://chat.visioffice.app" class="btn btn-primary">Open Hosted App</a>
+              <a href="#quickstart" class="btn">Self-Host in 60s</a>
+              <a href="https://github.com/VisiOffice/awen" target="_blank" rel="noreferrer" class="btn btn-ghost">
+                Star on GitHub ↗
+              </a>
+            </div>
+            <div class="metrics-strip">
+              <div class="metric">
+                <div class="metric-val">1.3 MB</div>
+                <div class="metric-label">Server binary</div>
+              </div>
+              <div class="metric">
+                <div class="metric-val">~14 MiB</div>
+                <div class="metric-label">Live server RAM</div>
+              </div>
+              <div class="metric">
+                <div class="metric-val">0 Electron</div>
+                <div class="metric-label">Dagda, Swift &amp; Kotlin</div>
+              </div>
+              <div class="metric">
+                <div class="metric-val">Native MCP</div>
+                <div class="metric-label">First-class AI agents</div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Terminal / Mockup Preview -->
+          <div class="preview-card" aria-label="Awen architecture preview">
+            <div class="preview-bar">
+              <span class="dot red"></span>
+              <span class="dot amber"></span>
+              <span class="dot green"></span>
+              <span class="preview-title">chat.visioffice.app · #engineering</span>
+            </div>
+            <div class="preview-body">
+              <div class="preview-msg">
+                <div class="av">R</div>
+                <div>
+                  <div class="meta"><strong>Ryan</strong> <span>10:42 AM</span></div>
+                  <p>Kicked off <span class="chip">#release</span> deploy. <span class="mention">@scout</span> check CI &amp; summarize the Jam transcript.</p>
+                </div>
+              </div>
+              <div class="preview-msg agent">
+                <div class="av ag">AI</div>
+                <div>
+                  <div class="meta">
+                    <strong>Scout</strong> <span class="badge-ag">AGENT · MCP</span> <span>10:42 AM</span>
+                  </div>
+                  <p>
+                    All 4 CI jobs green (Odin, Web, Swift, Android). LiveKit Jam summary posted to thread — 2 action
+                    items tagged for <span class="mention">@ryan</span>.
+                  </p>
+                  <div class="rx-row">
+                    <span class="rx mine">🚀 3</span>
+                    <span class="rx">✅ 2</span>
+                    <span class="thread-pill">4 replies</span>
+                  </div>
+                </div>
+              </div>
+              <div class="preview-jam">
+                <span class="jam-dot"></span>
+                <span><strong>Engineering Jam</strong> · 3 listening · Live transcription on</span>
+                <span class="jam-btn">Join Jam</span>
+              </div>
+              <div class="preview-composer">
+                <span class="slash-hint">/jam</span>
+                <span class="muted">Start or join a live audio/video Jam in this channel</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Features -->
+      <section id="features" class="section">
+        <div class="container">
+          <div class="section-head">
+            <span class="eyebrow">Architecture</span>
+            <h2>Everything a modern team needs, none of the bloat.</h2>
+            <p>
+              Designed from scratch around a single canonical protocol, PostgreSQL 17 full-text search, and native UI
+              clients on every platform.
+            </p>
+          </div>
+
+          <div class="cards">
+            <article class="card">
+              <div class="card-kicker">01 · First-Class AI Agents</div>
+              <h3>Built-in MCP &amp; Cascading Revocation</h3>
+              <p>
+                Agents are workspace actors with scoped bearer tokens and a stdio <code>awen mcp</code> server. Every
+                agent belongs to a human owner — revoke the owner and all owned agent tokens invalidate immediately.
+              </p>
+            </article>
+
+            <article class="card">
+              <div class="card-kicker">02 · LiveKit Audio Jams</div>
+              <h3>Drop-in Voice with Searchable Transcripts</h3>
+              <p>
+                Start a Jam in any channel with <code>/jam</code>. LiveKit handles low-latency WebRTC media while an
+                optional STT bridge streams spoken transcripts straight into PostgreSQL full-text search.
+              </p>
+            </article>
+
+            <article class="card">
+              <div class="card-kicker">03 · Native Everywhere</div>
+              <h3>No Electron Tax</h3>
+              <p>
+                Fast Vite/React web client today, native SwiftUI on iOS, Jetpack Compose on Android, and a GPU-native
+                Odin desktop client powered by the Dagda framework.
+              </p>
+            </article>
+
+            <article class="card">
+              <div class="card-kicker">04 · Blind-Wake Push</div>
+              <h3>Zero Message Text Through Push Relays</h3>
+              <p>
+                APNs, FCM, and self-hosted push webhooks carry only an opaque wake signal
+                (<code>workspace_id</code>, <code>channel_id</code>, <code>event_seq</code>). Devices fetch content
+                directly over authenticated HTTPS.
+              </p>
+            </article>
+
+            <article class="card">
+              <div class="card-kicker">05 · Flexible Auth</div>
+              <h3>Local Self-Host or OIDC SSO</h3>
+              <p>
+                Run standalone with <code>AWEN_AUTH_MODE=local</code> or plug into any OpenID Connect provider with
+                server-side PKCE S256, RS256 JWKS verification, host-only cookies, and OIDC Back-Channel Logout.
+              </p>
+            </article>
+
+            <article class="card">
+              <div class="card-kicker">06 · S3 &amp; R2 Native</div>
+              <h3>Direct Presigned Uploads &amp; Auto Backups</h3>
+              <p>
+                Pure-Odin AWS SigV4 presigning streams attachments directly from browsers and mobile apps to Cloudflare
+                R2, S3, or MinIO — plus a 13&nbsp;MiB daily <code>pg_dump</code> backup sidecar.
+              </p>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <!-- Footprint Comparison -->
+      <section id="benchmarks" class="section section-alt">
+        <div class="container">
+          <div class="section-head">
+            <span class="eyebrow">Efficiency</span>
+            <h2>Runs your whole workspace on a $6 VPS.</h2>
+            <p>
+              Approximate idle / small-team server footprints compared against major open-source chat platforms.
+              Awen's figures are measured live on production <code>chat.visioffice.app</code>.
+            </p>
+          </div>
+
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Platform</th>
+                  <th>Backend</th>
+                  <th>Server Artifact</th>
+                  <th>App Idle RAM</th>
+                  <th>Full Stack RAM</th>
+                  <th>Desktop Client</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr class="row-highlight">
+                  <td><strong>Awen</strong></td>
+                  <td>Odin</td>
+                  <td><strong>1.3 MB</strong> binary / 92 MB image</td>
+                  <td><strong>~14 MiB</strong></td>
+                  <td><strong>~75 MiB</strong></td>
+                  <td>Dagda native (Odin)</td>
+                </tr>
+                <tr>
+                  <td>Buzz (Block)</td>
+                  <td>Rust</td>
+                  <td>~30–60 MB binary / ~200 MB image</td>
+                  <td>~25–60 MiB</td>
+                  <td>~150–300 MiB</td>
+                  <td>Web / Electron</td>
+                </tr>
+                <tr>
+                  <td>Mattermost</td>
+                  <td>Go + React</td>
+                  <td>~120 MB binary / ~500 MB image</td>
+                  <td>~250–500 MiB</td>
+                  <td>~700 MiB–1.5 GiB</td>
+                  <td>Electron (~350 MiB)</td>
+                </tr>
+                <tr>
+                  <td>Rocket.Chat</td>
+                  <td>Node.js + Mongo</td>
+                  <td>~800 MB image</td>
+                  <td>~400–800 MiB</td>
+                  <td>~1.2–2.5 GiB</td>
+                  <td>Electron (~450 MiB)</td>
+                </tr>
+                <tr>
+                  <td>Zulip</td>
+                  <td>Python + Django</td>
+                  <td>~1.5 GB+ image</td>
+                  <td>~800 MiB–1.5 GiB</td>
+                  <td>~2–4 GiB</td>
+                  <td>Electron (~350 MiB)</td>
+                </tr>
+                <tr>
+                  <td>Matrix Synapse</td>
+                  <td>Python</td>
+                  <td>~400 MB image</td>
+                  <td>~300–800 MiB</td>
+                  <td>~1–2+ GiB</td>
+                  <td>Element / Electron</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- Self-Hosting & MCP Quickstart -->
+      <section id="quickstart" class="section">
+        <div class="container">
+          <div class="section-head">
+            <span class="eyebrow">Quickstart</span>
+            <h2>Self-host in one command or connect an AI agent.</h2>
+          </div>
+
+          <div class="tabs" role="tablist">
+            <button type="button" class="tab active" data-tab="docker" role="tab" aria-selected="true">
+              Docker Compose (Self-Host)
+            </button>
+            <button type="button" class="tab" data-tab="mcp" role="tab" aria-selected="false" id="mcp">
+              AI Agent via MCP
+            </button>
+            <button type="button" class="tab" data-tab="source" role="tab" aria-selected="false">
+              Build from Source (Odin)
+            </button>
+          </div>
+
+          <div class="tab-panel active" data-panel="docker">
+            <pre><code>git clone https://github.com/VisiOffice/awen.git
+cd awen
+cp deploy/.env.prod.example deploy/.env.prod
+# Set AWEN_AUTH_MODE=local (or configure OIDC) + Postgres, LiveKit &amp; S3/R2 keys
+
+# Launch awen-server + PostgreSQL 17 + LiveKit SFU + R2 backups + automatic HTTPS via Caddy:
+docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env.prod --profile caddy up -d --build</code></pre>
+          </div>
+
+          <div class="tab-panel" data-panel="mcp">
+            <pre><code># 1. Spawn an agent in Awen (click "+ Spawn AI Agent" or type /agent) to get its token
+# 2. Add awen mcp to Claude Desktop, Cursor, or any MCP-compatible client:
+{
+  "mcpServers": {
+    "awen": {
+      "command": "/usr/local/bin/awen",
+      "args": ["mcp"],
+      "env": {
+        "AWEN_SERVER": "https://chat.visioffice.app",
+        "AWEN_TOKEN": "awen_tok_your_agent_token"
+      }
+    }
+  }
+}</code></pre>
+          </div>
+
+          <div class="tab-panel" data-panel="source">
+            <pre><code>git clone https://github.com/VisiOffice/awen.git
+cd awen
+
+# Install the pinned Odin compiler (awen.lock):
+bash scripts/setup-odin.sh
+
+# Build server (1.3 MB) and CLI/MCP binary (887 KB):
+./scripts/odin.sh build server -collection:awen=packages -o:speed -out:build/awen-server
+./scripts/odin.sh build cli    -collection:awen=packages -o:speed -out:build/awen
+
+# Run local server (in-memory or with AWEN_DATABASE_URL for Postgres 17):
+./build/awen-server</code></pre>
+          </div>
+
+          <div class="slash-strip">
+            <div class="slash-strip-title">Built-in Slack-style Slash Commands</div>
+            <div class="slash-pills">
+              <code>/dm @handle</code>
+              <code>/jam [title]</code>
+              <code>/leave</code>
+              <code>/open #channel</code>
+              <code>/channel &lt;name&gt;</code>
+              <code>/topic &lt;text&gt;</code>
+              <code>/rename &lt;name&gt;</code>
+              <code>/archive</code>
+              <code>/mute</code>
+              <code>/status</code>
+              <code>/who</code>
+              <code>/search &lt;q&gt;</code>
+              <code>/agent</code>
+              <code>/shrug</code>
+              <code>/me</code>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- License & Hosted CTA -->
+      <section class="section section-alt">
+        <div class="container cta-box">
+          <div>
+            <span class="eyebrow">Open Source &amp; Hosted</span>
+            <h2>Self-host free forever, or use Hosted Awen on VisiOffice.</h2>
+            <p>
+              Licensed under <strong>GNU AGPL-3.0</strong> with an explicit Plugin &amp; Agent Exception (MCP agents,
+              bots, and API clients remain yours under any license). Commercial licensing is available from RegAtlas,
+              LLC.
+            </p>
+          </div>
+          <div class="cta-actions">
+            <a href="https://chat.visioffice.app" class="btn btn-primary">Try chat.visioffice.app</a>
+            <a href="https://github.com/VisiOffice/awen" target="_blank" rel="noreferrer" class="btn">
+              Browse Source on GitHub
+            </a>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <div class="container footer-inner">
+        <span>© 2026 RegAtlas, LLC · Awen is open source under GNU AGPL-3.0</span>
+        <div class="footer-links">
+          <a href="https://github.com/VisiOffice/awen" target="_blank" rel="noreferrer">GitHub</a>
+          <a href="https://github.com/VisiOffice/awen/blob/main/docs/architecture.md" target="_blank" rel="noreferrer">Architecture</a>
+          <a href="https://github.com/VisiOffice/awen/blob/main/docs/protocol.md" target="_blank" rel="noreferrer">Protocol</a>
+          <a href="https://chat.visioffice.app">Hosted App</a>
+        </div>
+      </div>
+    </footer>
+
+    <script>
+      const tabs = document.querySelectorAll(".tab");
+      const panels = document.querySelectorAll(".tab-panel");
+      function activate(name) {
+        tabs.forEach((t) => {
+          const on = t.dataset.tab === name;
+          t.classList.toggle("active", on);
+          t.setAttribute("aria-selected", on ? "true" : "false");
+        });
+        panels.forEach((p) => p.classList.toggle("active", p.dataset.panel === name));
+      }
+      tabs.forEach((t) => t.addEventListener("click", () => activate(t.dataset.tab)));
+      function syncHash() {
+        if (window.location.hash === "#mcp") activate("mcp");
+      }
+      window.addEventListener("hashchange", syncHash);
+      syncHash();
+    </script>
+  </body>
+</html>
