@@ -1,0 +1,532 @@
+package main
+
+import "core:fmt"
+import "core:os"
+import "core:strings"
+import "core:sync"
+import "core:time"
+import "dagda:dagda/sdlhost"
+
+import "awen:client"
+import "awen:protocol"
+
+// Opens an external URL in the user's default system browser.
+open_external_url :: proc(url: string) {
+	if !strings.has_prefix(url, "https://") && !strings.has_prefix(url, "http://") {
+		return
+	}
+	when ODIN_OS == .Darwin {
+		_, _ = os.process_start({command = {"open", url}})
+	} else when ODIN_OS == .Windows {
+		_, _ = os.process_start({command = {"cmd", "/c", "start", "", url}})
+	} else {
+		_, _ = os.process_start({command = {"xdg-open", url}})
+	}
+}
+
+set_status_banner :: proc(app: ^Desktop_App, format: string, args: ..any) {
+	sync.mutex_lock(&app.job_mu)
+	s := fmt.bprintf(app.status_buf[:], format, ..args)
+	app.status_banner = s
+	sync.mutex_unlock(&app.job_mu)
+}
+
+enqueue_job :: proc(app: ^Desktop_App, job: Net_Job) {
+	owned := job
+	if job.str1 != "" {
+		owned.str1 = strings.clone(job.str1)
+	}
+	if job.str2 != "" {
+		owned.str2 = strings.clone(job.str2)
+	}
+	if job.str3 != "" {
+		owned.str3 = strings.clone(job.str3)
+	}
+	sync.mutex_lock(&app.job_mu)
+	append(&app.jobs, owned)
+	sync.cond_signal(&app.job_cond)
+	sync.mutex_unlock(&app.job_mu)
+}
+
+@(private = "file")
+free_job :: proc(j: ^Net_Job) {
+	if j.str1 != "" {
+		delete(j.str1)
+	}
+	if j.str2 != "" {
+		delete(j.str2)
+	}
+	if j.str3 != "" {
+		delete(j.str3)
+	}
+}
+
+@(private = "file")
+ws_on_status_cb :: proc(ud: rawptr, status: client.WS_Status) {
+	app := (^Desktop_App)(ud)
+	client.state_set_ws_status(&app.client_state, status)
+	_ = sdlhost.request_rebuild(app.rebuild_handle)
+}
+
+@(private = "file")
+ws_on_frame_cb :: proc(ud: rawptr, text: string) {
+	app := (^Desktop_App)(ud)
+	client.state_apply_ws_frame(&app.client_state, text)
+	_ = sdlhost.request_rebuild(app.rebuild_handle)
+}
+
+@(private = "file")
+stop_ws_if_running :: proc(app: ^Desktop_App) {
+	if app.ws_started {
+		client.ws_client_stop(&app.ws)
+		app.ws_started = false
+	}
+}
+
+@(private = "file")
+connect_and_load_workspace :: proc(app: ^Desktop_App, server_url, token, workspace_id: string, save_creds: bool) {
+	set_status_banner(app, "Connecting to %s…", server_url)
+	sync.mutex_lock(&app.job_mu)
+	app.connecting = true
+	sync.mutex_unlock(&app.job_mu)
+	_ = sdlhost.request_rebuild(app.rebuild_handle)
+
+	stop_ws_if_running(app)
+	client.api_client_destroy(&app.api)
+	app.api = client.api_client_init(server_url, token, workspace_id)
+
+	err := client.state_load_workspace(&app.client_state, &app.api, workspace_id = workspace_id)
+	if err != "" {
+		sync.mutex_lock(&app.job_mu)
+		app.connecting = false
+		app.signed_in = false
+		sync.mutex_unlock(&app.job_mu)
+		set_status_banner(app, "Sign-in failed: %s", err)
+		_ = sdlhost.request_rebuild(app.rebuild_handle)
+		return
+	}
+
+	if save_creds && token != "" {
+		// Store device token securely in OS credential store (#351).
+		_ = sdlhost.credential_set(CRED_SERVICE, CRED_ACCOUNT, token)
+		_ = sdlhost.credential_set(CRED_SERVICE, CRED_SERVER_KEY, server_url)
+	}
+
+	// Pick default channel ("general" or first channel).
+	first_ch := ""
+	ws_id := ""
+	ch_ids := make([dynamic]string, 0, 32, context.temp_allocator)
+	sync.mutex_lock(&app.client_state.mu)
+	ws_id = strings.clone(app.client_state.active_workspace_id, context.temp_allocator)
+	for ch in app.client_state.channels {
+		append(&ch_ids, strings.clone(ch.id, context.temp_allocator))
+		if first_ch == "" || ch.name == "general" {
+			first_ch = strings.clone(ch.id, context.temp_allocator)
+		}
+	}
+	sync.mutex_unlock(&app.client_state.mu)
+
+	if first_ch != "" {
+		_ = client.state_select_channel(&app.client_state, &app.api, first_ch)
+	}
+
+	// Start live RFC 6455 WebSocket stream.
+	client.ws_client_init(
+		&app.ws,
+		server_url,
+		token,
+		ws_id,
+		app,
+		ws_on_status_cb,
+		ws_on_frame_cb,
+	)
+	if len(ch_ids) > 0 {
+		client.ws_client_subscribe(&app.ws, ch_ids[:])
+	}
+	client.ws_client_start(&app.ws)
+	app.ws_started = true
+
+	sync.mutex_lock(&app.job_mu)
+	app.connecting = false
+	app.signed_in = true
+	sync.mutex_unlock(&app.job_mu)
+	set_status_banner(app, "")
+	_ = sdlhost.request_rebuild(app.rebuild_handle)
+}
+
+worker_main :: proc(data: rawptr) {
+	app := (^Desktop_App)(data)
+	for {
+		sync.mutex_lock(&app.job_mu)
+		for !app.stop_worker && len(app.jobs) == 0 {
+			sync.cond_wait(&app.job_cond, &app.job_mu)
+		}
+		if app.stop_worker {
+			sync.mutex_unlock(&app.job_mu)
+			break
+		}
+		job := app.jobs[0]
+		ordered_remove(&app.jobs, 0)
+		sync.mutex_unlock(&app.job_mu)
+
+		process_net_job(app, &job)
+		free_job(&job)
+		free_all(context.temp_allocator)
+	}
+	stop_ws_if_running(app)
+}
+
+@(private = "file")
+process_net_job :: proc(app: ^Desktop_App, job: ^Net_Job) {
+	switch job.kind {
+	case .None:
+		return
+
+	case .Load_Saved_Creds:
+		saved_url, uerr := sdlhost.credential_get(CRED_SERVICE, CRED_SERVER_KEY)
+		defer sdlhost.credential_secret_destroy(&saved_url)
+		saved_tok, terr := sdlhost.credential_get(CRED_SERVICE, CRED_ACCOUNT)
+		defer sdlhost.credential_secret_destroy(&saved_tok)
+		if terr == .None && len(saved_tok) > 0 {
+			srv := saved_url if (uerr == .None && len(saved_url) > 0) else app.server_url
+			if srv == "" {
+				srv = "https://chat.visioffice.app"
+			}
+			connect_and_load_workspace(app, srv, saved_tok, app.initial_ws_id, save_creds = false)
+		}
+
+	case .Connect_Token:
+		connect_and_load_workspace(app, job.str1, job.str2, job.str3, save_creds = job.flag)
+
+	case .Exchange_Native_Code:
+		set_status_banner(app, "Completing SSO sign-in…")
+		_ = sdlhost.request_rebuild(app.rebuild_handle)
+		tmp_api := client.api_client_init(job.str1, "")
+		defer client.api_client_destroy(&tmp_api)
+		res, err := client.api_exchange_native_code(&tmp_api, job.str2, platform = "desktop", label = "Awen Desktop")
+		if err != "" || res.device_token == "" {
+			set_status_banner(app, "SSO exchange failed: %s", err)
+			_ = sdlhost.request_rebuild(app.rebuild_handle)
+			return
+		}
+		ws_id := res.workspaces[0].id if len(res.workspaces) > 0 else ""
+		connect_and_load_workspace(app, job.str1, res.device_token, ws_id, save_creds = true)
+
+	case .Switch_Workspace:
+		if job.str1 != "" {
+			connect_and_load_workspace(app, app.api.base_url, app.api.token, job.str1, save_creds = false)
+		}
+
+	case .Select_Channel:
+		if err := client.state_select_channel(&app.client_state, &app.api, job.str1); err != "" {
+			set_status_banner(app, "Failed to load channel: %s", err)
+		} else {
+			set_status_banner(app, "")
+		}
+		_ = sdlhost.request_rebuild(app.rebuild_handle)
+
+	case .Load_Older:
+		added, err := client.state_prepend_older_messages(&app.client_state, &app.api, job.str1, limit = 50)
+		if err != "" {
+			set_status_banner(app, "Failed to load older messages: %s", err)
+		} else if added > 0 {
+			set_status_banner(app, "Loaded %d older messages", added)
+		}
+		_ = sdlhost.request_rebuild(app.rebuild_handle)
+
+	case .Send_Message:
+		msg, err := client.api_post_message(&app.api, job.str1, job.str2)
+		if err != "" {
+			set_status_banner(app, "Send failed: %s", err)
+		} else {
+			// Optimistically ensure the message appears immediately even if WS lags.
+			sync.mutex_lock(&app.client_state.mu)
+			list, has := app.client_state.messages_by_channel[msg.channel_id]
+			if !has {
+				list = make([dynamic]protocol.Message)
+			}
+			dup := false
+			for m in list {
+				if m.id == msg.id {
+					dup = true
+					break
+				}
+			}
+			if !dup {
+				append(&list, msg)
+				if !has {
+					app.client_state.messages_by_channel[strings.clone(msg.channel_id)] = list
+				} else {
+					app.client_state.messages_by_channel[msg.channel_id] = list
+				}
+			}
+			sync.mutex_unlock(&app.client_state.mu)
+			set_status_banner(app, "")
+		}
+		_ = sdlhost.request_rebuild(app.rebuild_handle)
+
+	case .Load_Thread:
+		if err := client.state_load_thread(&app.client_state, &app.api, job.str1, job.str2); err != "" {
+			set_status_banner(app, "Failed to load thread: %s", err)
+		}
+		_ = sdlhost.request_rebuild(app.rebuild_handle)
+
+	case .Send_Thread_Reply:
+		msg, err := client.api_post_message(&app.api, job.str1, job.str3, thread_root_id = job.str2, also_send_to_channel = job.flag)
+		if err != "" {
+			set_status_banner(app, "Thread reply failed: %s", err)
+		} else {
+			sync.mutex_lock(&app.client_state.mu)
+			tlist, has := app.client_state.thread_messages_by_root[job.str2]
+			if !has {
+				tlist = make([dynamic]protocol.Message)
+			}
+			dup := false
+			for m in tlist {
+				if m.id == msg.id {
+					dup = true
+					break
+				}
+			}
+			if !dup {
+				append(&tlist, msg)
+				if !has {
+					app.client_state.thread_messages_by_root[strings.clone(job.str2)] = tlist
+				} else {
+					app.client_state.thread_messages_by_root[job.str2] = tlist
+				}
+			}
+			sync.mutex_unlock(&app.client_state.mu)
+			set_status_banner(app, "")
+		}
+		_ = sdlhost.request_rebuild(app.rebuild_handle)
+
+	case .Toggle_Star:
+		err: string
+		if job.flag {
+			err = client.api_star_channel(&app.api, job.str1)
+		} else {
+			err = client.api_unstar_channel(&app.api, job.str1)
+		}
+		if err == "" {
+			sync.mutex_lock(&app.client_state.mu)
+			if job.flag {
+				app.client_state.starred_channel_ids[strings.clone(job.str1)] = true
+			} else {
+				delete_key(&app.client_state.starred_channel_ids, job.str1)
+			}
+			sync.mutex_unlock(&app.client_state.mu)
+		} else {
+			set_status_banner(app, "Star update failed: %s", err)
+		}
+		_ = sdlhost.request_rebuild(app.rebuild_handle)
+
+	case .Pin_Message:
+		err: string
+		if job.flag {
+			err = client.api_pin_message(&app.api, job.str1, job.str2)
+		} else {
+			err = client.api_unpin_message(&app.api, job.str1, job.str2)
+		}
+		if err == "" {
+			if pins, perr := client.api_list_channel_pins(&app.api, job.str1); perr == "" {
+				sync.mutex_lock(&app.client_state.mu)
+				plist := make([dynamic]protocol.Pinned_Item, 0, len(pins))
+				for p in pins {
+					append(&plist, p)
+				}
+				if old, had := app.client_state.pins_by_channel[job.str1]; had {
+					delete(old)
+					app.client_state.pins_by_channel[job.str1] = plist
+				} else {
+					app.client_state.pins_by_channel[strings.clone(job.str1)] = plist
+				}
+				sync.mutex_unlock(&app.client_state.mu)
+			}
+			set_status_banner(app, job.flag ? "Pinned message" : "Unpinned message")
+		} else {
+			set_status_banner(app, "Pin failed: %s", err)
+		}
+		_ = sdlhost.request_rebuild(app.rebuild_handle)
+
+	case .Bookmark_Message:
+		err: string
+		if job.flag {
+			err = client.api_add_bookmark(&app.api, job.str1)
+		} else {
+			err = client.api_remove_bookmark(&app.api, job.str1)
+		}
+		if err == "" {
+			sync.mutex_lock(&app.client_state.mu)
+			if job.flag {
+				app.client_state.bookmarked_message_ids[strings.clone(job.str1)] = true
+			} else {
+				delete_key(&app.client_state.bookmarked_message_ids, job.str1)
+			}
+			sync.mutex_unlock(&app.client_state.mu)
+			set_status_banner(app, job.flag ? "Saved for Later" : "Removed from Later")
+		} else {
+			set_status_banner(app, "Bookmark failed: %s", err)
+		}
+		_ = sdlhost.request_rebuild(app.rebuild_handle)
+
+	case .Toggle_Reaction:
+		err: string
+		if job.flag {
+			err = client.api_add_reaction(&app.api, job.str1, job.str2)
+		} else {
+			err = client.api_remove_reaction(&app.api, job.str1, job.str2)
+		}
+		if err != "" {
+			set_status_banner(app, "Reaction failed: %s", err)
+		}
+		_ = sdlhost.request_rebuild(app.rebuild_handle)
+
+	case .Run_Search:
+		ws_id := app.api.workspace_id
+		hits, err := client.api_search(&app.api, ws_id, job.str1)
+		if err != "" {
+			set_status_banner(app, "Search failed: %s", err)
+		} else {
+			sync.mutex_lock(&app.search_mu)
+			clear(&app.search_hits)
+			for h in hits {
+				append(&app.search_hits, h)
+			}
+			sync.mutex_unlock(&app.search_mu)
+			set_status_banner(app, "%d search result(s)", len(hits))
+		}
+		_ = sdlhost.request_rebuild(app.rebuild_handle)
+
+	case .Load_Threads_List:
+		if items, err := client.api_list_threads(&app.api, app.api.workspace_id, 30); err == "" {
+			sync.mutex_lock(&app.client_state.mu)
+			clear(&app.client_state.threads)
+			for t in items {
+				append(&app.client_state.threads, t)
+			}
+			sync.mutex_unlock(&app.client_state.mu)
+		}
+		_ = sdlhost.request_rebuild(app.rebuild_handle)
+
+	case .Load_Activity_List:
+		if items, err := client.api_list_activity(&app.api, app.api.workspace_id, 40); err == "" {
+			sync.mutex_lock(&app.client_state.mu)
+			clear(&app.client_state.activity)
+			for a in items {
+				append(&app.client_state.activity, a)
+			}
+			sync.mutex_unlock(&app.client_state.mu)
+		}
+		_ = sdlhost.request_rebuild(app.rebuild_handle)
+
+	case .Load_Bookmarks_List:
+		if items, err := client.api_list_bookmarks(&app.api); err == "" {
+			sync.mutex_lock(&app.client_state.mu)
+			clear(&app.client_state.bookmarks)
+			clear(&app.client_state.bookmarked_message_ids)
+			for b in items {
+				append(&app.client_state.bookmarks, b)
+				app.client_state.bookmarked_message_ids[b.message_id] = true
+			}
+			sync.mutex_unlock(&app.client_state.mu)
+		}
+		_ = sdlhost.request_rebuild(app.rebuild_handle)
+
+	case .Update_Status:
+		actor, err := client.api_update_my_status(&app.api, job.str1, job.str2)
+		if err != "" {
+			set_status_banner(app, "Status update failed: %s", err)
+		} else {
+			sync.mutex_lock(&app.client_state.mu)
+			app.client_state.me.status_text = actor.status_text
+			app.client_state.me.status_emoji = actor.status_emoji
+			sync.mutex_unlock(&app.client_state.mu)
+			set_status_banner(app, job.str1 == "" ? "Status cleared" : "Status updated")
+		}
+		_ = sdlhost.request_rebuild(app.rebuild_handle)
+
+	case .Set_DND:
+		actor, err := client.api_set_dnd(&app.api, minutes = int(job.num), dnd_until = 0)
+		if err != "" {
+			set_status_banner(app, "DND update failed: %s", err)
+		} else {
+			sync.mutex_lock(&app.client_state.mu)
+			app.client_state.dnd_until = actor.dnd_until
+			sync.mutex_unlock(&app.client_state.mu)
+			set_status_banner(app, job.num > 0 ? "Do Not Disturb enabled" : "Do Not Disturb cleared")
+		}
+		_ = sdlhost.request_rebuild(app.rebuild_handle)
+
+	case .Set_Notif_Level:
+		if err := client.api_set_channel_notification_level(&app.api, job.str1, job.str2); err == "" {
+			sync.mutex_lock(&app.client_state.mu)
+			app.client_state.notif_level_by_channel[strings.clone(job.str1)] = strings.clone(job.str2)
+			sync.mutex_unlock(&app.client_state.mu)
+			set_status_banner(app, "Channel notifications: %s", job.str2)
+		} else {
+			set_status_banner(app, "Notification update failed: %s", err)
+		}
+		_ = sdlhost.request_rebuild(app.rebuild_handle)
+
+	case .Open_DM_By_Handle:
+		target_id := ""
+		q := strings.to_lower(strings.trim_left(job.str1, "@"), context.temp_allocator)
+		sync.mutex_lock(&app.client_state.mu)
+		for a in app.client_state.actors {
+			if strings.to_lower(a.handle, context.temp_allocator) == q {
+				target_id = strings.clone(a.id, context.temp_allocator)
+				break
+			}
+		}
+		sync.mutex_unlock(&app.client_state.mu)
+		if target_id == "" {
+			set_status_banner(app, "No workspace member @%s found", q)
+			_ = sdlhost.request_rebuild(app.rebuild_handle)
+			return
+		}
+		ch, err := client.api_create_or_get_dm(&app.api, app.api.workspace_id, {target_id})
+		if err != "" {
+			set_status_banner(app, "DM failed: %s", err)
+		} else {
+			_ = client.state_select_channel(&app.client_state, &app.api, ch.id)
+			if job.str2 != "" {
+				_, _ = client.api_post_message(&app.api, ch.id, job.str2)
+			}
+			set_status_banner(app, "")
+		}
+		_ = sdlhost.request_rebuild(app.rebuild_handle)
+
+	case .Start_Jam:
+		res, err := client.api_start_or_join_jam(&app.api, job.str1, title = job.str2)
+		if err != "" {
+			set_status_banner(app, "Jam failed: %s", err)
+		} else {
+			// Open the channel in the browser for full LiveKit WebRTC media until native WebRTC bindings land.
+			ws_slug := ""
+			sync.mutex_lock(&app.client_state.mu)
+			for w in app.client_state.workspaces {
+				if w.id == app.client_state.active_workspace_id {
+					ws_slug = w.slug
+					break
+				}
+			}
+			sync.mutex_unlock(&app.client_state.mu)
+			web_url := fmt.tprintf("%s/%s/c/%s?jam=%s", app.api.base_url, ws_slug, job.str1, res.jam.id)
+			open_external_url(web_url)
+			set_status_banner(app, "Jam active — opened audio/video session")
+		}
+		_ = sdlhost.request_rebuild(app.rebuild_handle)
+
+	case .Sign_Out:
+		stop_ws_if_running(app)
+		_ = sdlhost.credential_delete(CRED_SERVICE, CRED_ACCOUNT)
+		client.api_client_destroy(&app.api)
+		sync.mutex_lock(&app.job_mu)
+		app.signed_in = false
+		app.connecting = false
+		sync.mutex_unlock(&app.job_mu)
+		set_status_banner(app, "Signed out")
+		_ = sdlhost.request_rebuild(app.rebuild_handle)
+	}
+}

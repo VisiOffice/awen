@@ -311,6 +311,43 @@ api_create_or_get_dm :: proc(
 	return ch, ""
 }
 
+Message_Page :: struct {
+	messages: []protocol.Message `json:"messages"`,
+	has_more: bool               `json:"has_more"`,
+}
+
+api_list_messages_page :: proc(
+	c: ^API_Client,
+	channel_id: string,
+	thread_root_id := "",
+	before_seq: i64 = 0,
+	around_seq: i64 = 0,
+	limit := 100,
+	allocator := context.allocator,
+) -> (
+	page: Message_Page,
+	err: string,
+) {
+	url := fmt.tprintf("%s/v1/channels/%s/messages?limit=%d", c.base_url, channel_id, limit)
+	if thread_root_id != "" {
+		url = fmt.tprintf("%s&thread_root_id=%s", url, protocol.form_url_encode(thread_root_id, context.temp_allocator))
+	}
+	if before_seq > 0 {
+		url = fmt.tprintf("%s&before_seq=%d", url, before_seq)
+	}
+	if around_seq > 0 {
+		url = fmt.tprintf("%s&around_seq=%d", url, around_seq)
+	}
+	resp := httpclient.get(url, api_headers(c), 15, context.temp_allocator)
+	if resp.err != "" || resp.status != 200 {
+		return {}, api_error_message(resp, context.temp_allocator)
+	}
+	if uerr := json.unmarshal(transmute([]byte)resp.body, &page, allocator = allocator); uerr != nil {
+		return {}, "failed to decode messages"
+	}
+	return page, ""
+}
+
 api_list_messages :: proc(
 	c: ^API_Client,
 	channel_id: string,
@@ -321,22 +358,8 @@ api_list_messages :: proc(
 	msgs: []protocol.Message,
 	err: string,
 ) {
-	url := fmt.tprintf("%s/v1/channels/%s/messages?limit=%d", c.base_url, channel_id, limit)
-	if thread_root_id != "" {
-		url = fmt.tprintf("%s&thread_root_id=%s", url, protocol.form_url_encode(thread_root_id, context.temp_allocator))
-	}
-	resp := httpclient.get(url, api_headers(c), 15, context.temp_allocator)
-	if resp.err != "" || resp.status != 200 {
-		return nil, api_error_message(resp, context.temp_allocator)
-	}
-	Wrap :: struct {
-		messages: []protocol.Message `json:"messages"`,
-	}
-	w: Wrap
-	if uerr := json.unmarshal(transmute([]byte)resp.body, &w, allocator = allocator); uerr != nil {
-		return nil, "failed to decode messages"
-	}
-	return w.messages, ""
+	page, perr := api_list_messages_page(c, channel_id, thread_root_id = thread_root_id, limit = limit, allocator = allocator)
+	return page.messages, perr
 }
 
 api_post_message :: proc(
@@ -344,20 +367,28 @@ api_post_message :: proc(
 	channel_id, body: string,
 	thread_root_id := "",
 	attachment_ids: []string = nil,
+	also_send_to_channel := false,
 	allocator := context.allocator,
 ) -> (
 	msg: protocol.Message,
 	err: string,
 ) {
 	Body :: struct {
-		body:           string   `json:"body"`,
-		thread_root_id: string   `json:"thread_root_id"`,
-		client_nonce:   string   `json:"client_nonce"`,
-		attachment_ids: []string `json:"attachment_ids"`,
+		body:                 string   `json:"body"`,
+		thread_root_id:       string   `json:"thread_root_id"`,
+		also_send_to_channel: bool     `json:"also_send_to_channel"`,
+		client_nonce:         string   `json:"client_nonce"`,
+		attachment_ids:       []string `json:"attachment_ids"`,
 	}
 	nonce := fmt.tprintf("desk_%d_%s", time.time_to_unix_nano(time.now()), protocol.random_hex(4, context.temp_allocator))
 	payload, _ := json.marshal(
-		Body{body = body, thread_root_id = thread_root_id, client_nonce = nonce, attachment_ids = attachment_ids},
+		Body{
+			body                 = body,
+			thread_root_id       = thread_root_id,
+			also_send_to_channel = also_send_to_channel,
+			client_nonce         = nonce,
+			attachment_ids       = attachment_ids,
+		},
 		allocator = context.temp_allocator,
 	)
 	url := fmt.tprintf("%s/v1/channels/%s/messages", c.base_url, channel_id)

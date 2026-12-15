@@ -1,0 +1,380 @@
+package client
+
+import "core:encoding/json"
+import "core:fmt"
+
+import "awen:httpclient"
+import "awen:protocol"
+
+Notification_Prefs_Response :: struct {
+	dnd_until: i64                         `json:"dnd_until"`,
+	channels:  []protocol.Channel_Notif_Pref `json:"channels"`,
+}
+
+Bootstrap_Response :: struct {
+	workspace:       protocol.Workspace `json:"workspace"`,
+	actor:           protocol.Actor     `json:"actor"`,
+	default_channel: protocol.Channel   `json:"default_channel"`,
+	token:           string             `json:"token"`,
+}
+
+api_bootstrap_local :: proc(
+	c: ^API_Client,
+	slug, workspace_name, handle, display_name: string,
+	allocator := context.allocator,
+) -> (
+	res: Bootstrap_Response,
+	err: string,
+) {
+	Body :: struct {
+		slug:           string `json:"slug"`,
+		workspace_name: string `json:"workspace_name"`,
+		handle:         string `json:"handle"`,
+		display_name:   string `json:"display_name"`,
+	}
+	payload, _ := json.marshal(
+		Body{slug = slug, workspace_name = workspace_name, handle = handle, display_name = display_name},
+		allocator = context.temp_allocator,
+	)
+	url := fmt.tprintf("%s/v1/auth/bootstrap", c.base_url)
+	resp := httpclient.post(url, string(payload), api_headers(c, authenticated = false, has_body = true), 15, context.temp_allocator)
+	if resp.err != "" || (resp.status != 200 && resp.status != 201) {
+		return {}, api_error_message(resp, context.temp_allocator)
+	}
+	if uerr := json.unmarshal(transmute([]byte)resp.body, &res, allocator = allocator); uerr != nil {
+		return {}, "failed to decode bootstrap response"
+	}
+	return res, ""
+}
+
+api_get_presence :: proc(c: ^API_Client, workspace_id: string, allocator := context.allocator) -> (ids: []string, err: string) {
+	url := fmt.tprintf("%s/v1/workspaces/%s/presence", c.base_url, workspace_id)
+	resp := httpclient.get(url, api_headers(c, workspace_override = workspace_id), 10, context.temp_allocator)
+	if resp.err != "" || resp.status != 200 {
+		return nil, api_error_message(resp, context.temp_allocator)
+	}
+	Wrap :: struct {
+		online_actor_ids: []string `json:"online_actor_ids"`,
+	}
+	w: Wrap
+	if uerr := json.unmarshal(transmute([]byte)resp.body, &w, allocator = allocator); uerr != nil {
+		return nil, "failed to decode presence"
+	}
+	return w.online_actor_ids, ""
+}
+
+api_update_my_status :: proc(
+	c: ^API_Client,
+	status_text, status_emoji: string,
+	allocator := context.allocator,
+) -> (
+	actor: protocol.Actor,
+	err: string,
+) {
+	Body :: struct {
+		status_text:  string `json:"status_text"`,
+		status_emoji: string `json:"status_emoji"`,
+	}
+	payload, _ := json.marshal(Body{status_text = status_text, status_emoji = status_emoji}, allocator = context.temp_allocator)
+	url := fmt.tprintf("%s/v1/me/status", c.base_url)
+	resp := httpclient.patch(url, string(payload), api_headers(c, has_body = true), 10, context.temp_allocator)
+	if resp.err != "" || resp.status != 200 {
+		return {}, api_error_message(resp, context.temp_allocator)
+	}
+	if uerr := json.unmarshal(transmute([]byte)resp.body, &actor, allocator = allocator); uerr != nil {
+		return {}, "failed to decode status response"
+	}
+	return actor, ""
+}
+
+api_set_dnd :: proc(
+	c: ^API_Client,
+	minutes: int = 0,
+	dnd_until: i64 = 0,
+	allocator := context.allocator,
+) -> (
+	actor: protocol.Actor,
+	err: string,
+) {
+	payload: string
+	if minutes > 0 {
+		payload = fmt.tprintf(`{"minutes":%d}`, minutes)
+	} else {
+		payload = fmt.tprintf(`{"dnd_until":%d}`, dnd_until)
+	}
+	url := fmt.tprintf("%s/v1/me/dnd", c.base_url)
+	resp := httpclient.patch(url, payload, api_headers(c, has_body = true), 10, context.temp_allocator)
+	if resp.err != "" || resp.status != 200 {
+		return {}, api_error_message(resp, context.temp_allocator)
+	}
+	if uerr := json.unmarshal(transmute([]byte)resp.body, &actor, allocator = allocator); uerr != nil {
+		return {}, "failed to decode dnd response"
+	}
+	return actor, ""
+}
+
+api_list_stars :: proc(c: ^API_Client, allocator := context.allocator) -> (ids: []string, err: string) {
+	url := fmt.tprintf("%s/v1/me/stars", c.base_url)
+	resp := httpclient.get(url, api_headers(c), 10, context.temp_allocator)
+	if resp.err != "" || resp.status != 200 {
+		return nil, api_error_message(resp, context.temp_allocator)
+	}
+	Wrap :: struct {
+		channel_ids: []string `json:"channel_ids"`,
+	}
+	w: Wrap
+	if uerr := json.unmarshal(transmute([]byte)resp.body, &w, allocator = allocator); uerr != nil {
+		return nil, "failed to decode stars"
+	}
+	return w.channel_ids, ""
+}
+
+api_star_channel :: proc(c: ^API_Client, channel_id: string) -> string {
+	url := fmt.tprintf("%s/v1/me/stars/%s", c.base_url, channel_id)
+	resp := httpclient.post(url, "{}", api_headers(c, has_body = true), 10, context.temp_allocator)
+	if resp.err != "" || (resp.status != 200 && resp.status != 201) {
+		return api_error_message(resp, context.temp_allocator)
+	}
+	return ""
+}
+
+api_unstar_channel :: proc(c: ^API_Client, channel_id: string) -> string {
+	url := fmt.tprintf("%s/v1/me/stars/%s", c.base_url, channel_id)
+	resp := httpclient.del(url, api_headers(c), 10, context.temp_allocator)
+	if resp.err != "" || resp.status != 200 {
+		return api_error_message(resp, context.temp_allocator)
+	}
+	return ""
+}
+
+api_get_notification_prefs :: proc(
+	c: ^API_Client,
+	allocator := context.allocator,
+) -> (
+	res: Notification_Prefs_Response,
+	err: string,
+) {
+	url := fmt.tprintf("%s/v1/me/notifications", c.base_url)
+	resp := httpclient.get(url, api_headers(c), 10, context.temp_allocator)
+	if resp.err != "" || resp.status != 200 {
+		return {}, api_error_message(resp, context.temp_allocator)
+	}
+	if uerr := json.unmarshal(transmute([]byte)resp.body, &res, allocator = allocator); uerr != nil {
+		return {}, "failed to decode notification prefs"
+	}
+	return res, ""
+}
+
+api_set_channel_notification_level :: proc(c: ^API_Client, channel_id, level: string) -> string {
+	Body :: struct {
+		level: string `json:"level"`,
+	}
+	payload, _ := json.marshal(Body{level = level}, allocator = context.temp_allocator)
+	url := fmt.tprintf("%s/v1/channels/%s/notifications", c.base_url, channel_id)
+	resp := httpclient.do_request("PUT", url, api_headers(c, has_body = true), string(payload), 10, context.temp_allocator)
+	if resp.err != "" || resp.status != 200 {
+		return api_error_message(resp, context.temp_allocator)
+	}
+	return ""
+}
+
+api_edit_message :: proc(
+	c: ^API_Client,
+	message_id, body: string,
+	allocator := context.allocator,
+) -> (
+	msg: protocol.Message,
+	err: string,
+) {
+	Body :: struct {
+		body: string `json:"body"`,
+	}
+	payload, _ := json.marshal(Body{body = body}, allocator = context.temp_allocator)
+	url := fmt.tprintf("%s/v1/messages/%s", c.base_url, message_id)
+	resp := httpclient.patch(url, string(payload), api_headers(c, has_body = true), 10, context.temp_allocator)
+	if resp.err != "" || resp.status != 200 {
+		return {}, api_error_message(resp, context.temp_allocator)
+	}
+	if uerr := json.unmarshal(transmute([]byte)resp.body, &msg, allocator = allocator); uerr != nil {
+		return {}, "failed to decode edited message"
+	}
+	return msg, ""
+}
+
+api_delete_message :: proc(c: ^API_Client, message_id: string) -> string {
+	url := fmt.tprintf("%s/v1/messages/%s", c.base_url, message_id)
+	resp := httpclient.del(url, api_headers(c), 10, context.temp_allocator)
+	if resp.err != "" || resp.status != 200 {
+		return api_error_message(resp, context.temp_allocator)
+	}
+	return ""
+}
+
+api_list_channel_pins :: proc(c: ^API_Client, channel_id: string, allocator := context.allocator) -> (pins: []protocol.Pinned_Item, err: string) {
+	url := fmt.tprintf("%s/v1/channels/%s/pins", c.base_url, channel_id)
+	resp := httpclient.get(url, api_headers(c), 10, context.temp_allocator)
+	if resp.err != "" || resp.status != 200 {
+		return nil, api_error_message(resp, context.temp_allocator)
+	}
+	Wrap :: struct {
+		pins: []protocol.Pinned_Item `json:"pins"`,
+	}
+	w: Wrap
+	if uerr := json.unmarshal(transmute([]byte)resp.body, &w, allocator = allocator); uerr != nil {
+		return nil, "failed to decode pins"
+	}
+	return w.pins, ""
+}
+
+api_pin_message :: proc(c: ^API_Client, channel_id, message_id: string) -> string {
+	url := fmt.tprintf("%s/v1/channels/%s/pins/%s", c.base_url, channel_id, message_id)
+	resp := httpclient.post(url, "{}", api_headers(c, has_body = true), 10, context.temp_allocator)
+	if resp.err != "" || (resp.status != 200 && resp.status != 201) {
+		return api_error_message(resp, context.temp_allocator)
+	}
+	return ""
+}
+
+api_unpin_message :: proc(c: ^API_Client, channel_id, message_id: string) -> string {
+	url := fmt.tprintf("%s/v1/channels/%s/pins/%s", c.base_url, channel_id, message_id)
+	resp := httpclient.del(url, api_headers(c), 10, context.temp_allocator)
+	if resp.err != "" || resp.status != 200 {
+		return api_error_message(resp, context.temp_allocator)
+	}
+	return ""
+}
+
+api_list_threads :: proc(c: ^API_Client, workspace_id: string, limit := 30, allocator := context.allocator) -> (threads: []protocol.Thread_Summary, err: string) {
+	url := fmt.tprintf("%s/v1/workspaces/%s/threads?limit=%d", c.base_url, workspace_id, limit)
+	resp := httpclient.get(url, api_headers(c, workspace_override = workspace_id), 10, context.temp_allocator)
+	if resp.err != "" || resp.status != 200 {
+		return nil, api_error_message(resp, context.temp_allocator)
+	}
+	Wrap :: struct {
+		threads: []protocol.Thread_Summary `json:"threads"`,
+	}
+	w: Wrap
+	if uerr := json.unmarshal(transmute([]byte)resp.body, &w, allocator = allocator); uerr != nil {
+		return nil, "failed to decode threads"
+	}
+	return w.threads, ""
+}
+
+api_list_activity :: proc(c: ^API_Client, workspace_id: string, limit := 50, allocator := context.allocator) -> (items: []protocol.Activity_Item, err: string) {
+	url := fmt.tprintf("%s/v1/workspaces/%s/activity?limit=%d", c.base_url, workspace_id, limit)
+	resp := httpclient.get(url, api_headers(c, workspace_override = workspace_id), 10, context.temp_allocator)
+	if resp.err != "" || resp.status != 200 {
+		return nil, api_error_message(resp, context.temp_allocator)
+	}
+	Wrap :: struct {
+		items: []protocol.Activity_Item `json:"items"`,
+	}
+	w: Wrap
+	if uerr := json.unmarshal(transmute([]byte)resp.body, &w, allocator = allocator); uerr != nil {
+		return nil, "failed to decode activity"
+	}
+	return w.items, ""
+}
+
+api_list_bookmarks :: proc(c: ^API_Client, allocator := context.allocator) -> (items: []protocol.Bookmark_Item, err: string) {
+	url := fmt.tprintf("%s/v1/me/bookmarks", c.base_url)
+	resp := httpclient.get(url, api_headers(c), 10, context.temp_allocator)
+	if resp.err != "" || resp.status != 200 {
+		return nil, api_error_message(resp, context.temp_allocator)
+	}
+	Wrap :: struct {
+		bookmarks: []protocol.Bookmark_Item `json:"bookmarks"`,
+	}
+	w: Wrap
+	if uerr := json.unmarshal(transmute([]byte)resp.body, &w, allocator = allocator); uerr != nil {
+		return nil, "failed to decode bookmarks"
+	}
+	return w.bookmarks, ""
+}
+
+api_add_bookmark :: proc(c: ^API_Client, message_id: string) -> string {
+	url := fmt.tprintf("%s/v1/me/bookmarks/%s", c.base_url, message_id)
+	resp := httpclient.post(url, "{}", api_headers(c, has_body = true), 10, context.temp_allocator)
+	if resp.err != "" || (resp.status != 200 && resp.status != 201) {
+		return api_error_message(resp, context.temp_allocator)
+	}
+	return ""
+}
+
+api_remove_bookmark :: proc(c: ^API_Client, message_id: string) -> string {
+	url := fmt.tprintf("%s/v1/me/bookmarks/%s", c.base_url, message_id)
+	resp := httpclient.del(url, api_headers(c), 10, context.temp_allocator)
+	if resp.err != "" || resp.status != 200 {
+		return api_error_message(resp, context.temp_allocator)
+	}
+	return ""
+}
+
+api_create_reminder :: proc(
+	c: ^API_Client,
+	channel_id, text: string,
+	remind_at: i64,
+	allocator := context.allocator,
+) -> (
+	rem: protocol.Reminder,
+	err: string,
+) {
+	Body :: struct {
+		channel_id: string `json:"channel_id"`,
+		text:       string `json:"text"`,
+		remind_at:  i64    `json:"remind_at"`,
+	}
+	payload, _ := json.marshal(Body{channel_id = channel_id, text = text, remind_at = remind_at}, allocator = context.temp_allocator)
+	url := fmt.tprintf("%s/v1/me/reminders", c.base_url)
+	resp := httpclient.post(url, string(payload), api_headers(c, has_body = true), 10, context.temp_allocator)
+	if resp.err != "" || (resp.status != 200 && resp.status != 201) {
+		return {}, api_error_message(resp, context.temp_allocator)
+	}
+	if uerr := json.unmarshal(transmute([]byte)resp.body, &rem, allocator = allocator); uerr != nil {
+		return {}, "failed to decode reminder"
+	}
+	return rem, ""
+}
+
+api_list_reminders :: proc(c: ^API_Client, allocator := context.allocator) -> (items: []protocol.Reminder, err: string) {
+	url := fmt.tprintf("%s/v1/me/reminders", c.base_url)
+	resp := httpclient.get(url, api_headers(c), 10, context.temp_allocator)
+	if resp.err != "" || resp.status != 200 {
+		return nil, api_error_message(resp, context.temp_allocator)
+	}
+	Wrap :: struct {
+		reminders: []protocol.Reminder `json:"reminders"`,
+	}
+	w: Wrap
+	if uerr := json.unmarshal(transmute([]byte)resp.body, &w, allocator = allocator); uerr != nil {
+		return nil, "failed to decode reminders"
+	}
+	return w.reminders, ""
+}
+
+api_schedule_message :: proc(
+	c: ^API_Client,
+	channel_id, body: string,
+	send_at: i64,
+	thread_root_id := "",
+	allocator := context.allocator,
+) -> (
+	sm: protocol.Scheduled_Message,
+	err: string,
+) {
+	Body :: struct {
+		body:           string `json:"body"`,
+		send_at:        i64    `json:"send_at"`,
+		thread_root_id: string `json:"thread_root_id"`,
+	}
+	payload, _ := json.marshal(Body{body = body, send_at = send_at, thread_root_id = thread_root_id}, allocator = context.temp_allocator)
+	url := fmt.tprintf("%s/v1/channels/%s/scheduled", c.base_url, channel_id)
+	resp := httpclient.post(url, string(payload), api_headers(c, has_body = true), 10, context.temp_allocator)
+	if resp.err != "" || (resp.status != 200 && resp.status != 201) {
+		return {}, api_error_message(resp, context.temp_allocator)
+	}
+	if uerr := json.unmarshal(transmute([]byte)resp.body, &sm, allocator = allocator); uerr != nil {
+		return {}, "failed to decode scheduled message"
+	}
+	return sm, ""
+}

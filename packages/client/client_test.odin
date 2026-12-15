@@ -37,6 +37,18 @@ test_native_auth_urls_and_slash_commands :: proc(t: ^testing.T) {
 
 	all_matches := match_slash_autocomplete("/")
 	testing.expect_value(t, len(all_matches), len(SLASH_COMMANDS))
+
+	d1, ok1 := parse_duration_secs("15m")
+	testing.expect(t, ok1)
+	testing.expect_value(t, d1, i64(900))
+	d2, ok2 := parse_duration_secs("2h")
+	testing.expect(t, ok2)
+	testing.expect_value(t, d2, i64(7200))
+	d3, ok3 := parse_duration_secs("1d")
+	testing.expect(t, ok3)
+	testing.expect_value(t, d3, i64(86400))
+	_, ok_bad := parse_duration_secs("abc")
+	testing.expect(t, !ok_bad)
 }
 
 @(test)
@@ -69,7 +81,16 @@ test_state_apply_ws_events :: proc(t: ^testing.T) {
 	state_apply_ws_frame(&st, `{"op":"event","event":{"seq":5,"id":"ev5","workspace_id":"ws1","channel_id":"ch_2","actor_id":"a1","type":"reaction.removed","payload_json":"{\"message_id\":\"m1\",\"actor_id\":\"a1\",\"emoji\":\"🚀\",\"created_at\":5}","created_at":5}}`)
 	testing.expect_value(t, len(st.reactions_by_msg["m1"]), 0)
 
-	// 5. channel.updated with archived_at removes channel
+	// 5. presence.updated ephemeral + actor.status_updated + muted unread filtering
+	state_apply_ws_frame(&st, `{"op":"ephemeral","type":"presence.updated","actor_id":"a2","online":true,"payload":{"actor_id":"a2","online":true},"ts":6}`)
+	testing.expect(t, st.online_actor_ids["a2"])
+	testing.expect_value(t, state_total_unread(&st), 1)
+	st.notif_level_by_channel["ch_2"] = "muted"
+	testing.expect_value(t, state_total_unread(&st), 0)
+	state_apply_ws_frame(&st, `{"op":"ephemeral","type":"presence.updated","actor_id":"a2","online":false,"payload":{"actor_id":"a2","online":false},"ts":7}`)
+	testing.expect(t, !st.online_actor_ids["a2"])
+
+	// 6. channel.updated with archived_at removes channel
 	state_apply_ws_frame(&st, `{"op":"event","event":{"seq":6,"id":"ev6","workspace_id":"ws1","channel_id":"ch_2","actor_id":"a1","type":"channel.updated","payload_json":"{\"id\":\"ch_2\",\"workspace_id\":\"ws1\",\"kind\":\"public\",\"name\":\"release\",\"topic\":\"Ship it\",\"archived_at\":999}","created_at":6}}`)
 	testing.expect_value(t, len(st.channels), 0)
 	testing.expect(t, state_version(&st) >= 6)

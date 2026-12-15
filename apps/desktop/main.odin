@@ -1,0 +1,951 @@
+package main
+
+import "core:fmt"
+import "core:os"
+import "core:strings"
+import "core:sync"
+import "core:thread"
+import "core:unicode/utf8"
+import "dagda:dagda"
+import "dagda:dagda/controls"
+import "dagda:dagda/sdlhost"
+
+import "awen:client"
+import "awen:protocol"
+
+// Slack-parity desktop keymap (#178, #246).
+AWEN_KEYMAP :: `{"bindings": [
+	{"keys": "primary-k",       "action": "dagda.show_palette"},
+	{"keys": "primary-shift-k", "action": "dagda.show_palette"},
+	{"keys": "primary-g",       "action": "awen.search"},
+	{"keys": "primary-shift-f", "action": "awen.search"},
+	{"keys": "primary-shift-t", "action": "awen.threads"},
+	{"keys": "primary-shift-a", "action": "awen.activity"},
+	{"keys": "primary-shift-l", "action": "awen.later"},
+	{"keys": "primary-shift-d", "action": "awen.toggle_sidebar"},
+	{"keys": "alt-up",          "action": "awen.prev_channel"},
+	{"keys": "alt-down",        "action": "awen.next_channel"},
+	{"keys": "primary-shift-h", "action": "awen.jam"}
+]}`
+
+@(private = "file")
+copy_into :: proc(dst: []u8, src: string) -> string {
+	n := min(len(src), len(dst))
+	copy(dst[:n], src[:n])
+	return string(dst[:n])
+}
+
+@(private = "file")
+build_awen_tray_icon :: proc(dst: []u8, bg, glyph, badge: dagda.Color, show_badge: bool) {
+	for y in 0 ..< TRAY_ICON_SZ {
+		for x in 0 ..< TRAY_ICON_SZ {
+			idx := (y * TRAY_ICON_SZ + x) * 4
+			in_box := x >= 2 && x < TRAY_ICON_SZ - 2 && y >= 2 && y < TRAY_ICON_SZ - 2
+			corner := (x == 2 || x == TRAY_ICON_SZ - 3) && (y == 2 || y == TRAY_ICON_SZ - 3)
+			if !in_box || corner {
+				dst[idx + 0], dst[idx + 1], dst[idx + 2], dst[idx + 3] = 0, 0, 0, 0
+				continue
+			}
+			col := bg
+			// Crisp geometric "A" monogram centered inside 24x24 icon.
+			in_a := false
+			if y >= 6 && y <= 17 {
+				t := y - 6 // 0..11
+				left_x := 11 - (t * 5) / 11
+				right_x := 12 + (t * 5) / 11
+				if (x >= left_x && x <= left_x + 1) || (x >= right_x - 1 && x <= right_x) {
+					in_a = true
+				}
+				if (y == 13 || y == 14) && x >= left_x && x <= right_x {
+					in_a = true
+				}
+			}
+			if in_a {
+				col = glyph
+			}
+			if show_badge && x >= TRAY_ICON_SZ - 8 && y <= 7 {
+				dx := x - (TRAY_ICON_SZ - 5)
+				dy := y - 4
+				if dx * dx + dy * dy <= 9 {
+					col = badge
+				}
+			}
+			dst[idx + 0] = col.r
+			dst[idx + 1] = col.g
+			dst[idx + 2] = col.b
+			dst[idx + 3] = col.a
+		}
+	}
+}
+
+@(private = "file")
+apply_scheme :: proc(app: ^Desktop_App, scheme: controls.Scheme) {
+	app.theme = scheme == .Dark ? awen_dark_theme() : awen_light_theme()
+	app.tokens = controls.tokens(scheme)
+	app.palette = controls.palette_of(app.tokens)
+	app.palette.field_selection = dagda.Color{79, 70, 229, 255}
+}
+
+@(private = "file")
+active_channel_id :: proc(app: ^Desktop_App) -> string {
+	sync.mutex_lock(&app.client_state.mu)
+	defer sync.mutex_unlock(&app.client_state.mu)
+	return app.client_state.active_channel_id
+}
+
+@(private = "file")
+submit_composer :: proc(app: ^Desktop_App) -> bool {
+	text := strings.trim_space(app.composer_text)
+	if len(text) == 0 {
+		return false
+	}
+	cid := active_channel_id(app)
+	if cid == "" {
+		return false
+	}
+
+	// Dispatch slash commands locally or over REST.
+	if parsed, is_slash := client.parse_slash_command(text, context.temp_allocator); is_slash {
+		switch parsed.command {
+		case "status":
+			if strings.to_lower(parsed.args, context.temp_allocator) == "clear" || parsed.args == "" {
+				enqueue_job(app, {kind = .Update_Status, str1 = "", str2 = ""})
+			} else {
+				enqueue_job(app, {kind = .Update_Status, str1 = parsed.args, str2 = ""})
+			}
+		case "dnd":
+			if strings.to_lower(parsed.args, context.temp_allocator) == "off" || parsed.args == "0" {
+				enqueue_job(app, {kind = .Set_DND, num = 0})
+			} else if secs, ok := client.parse_duration_secs(parsed.args); ok {
+				mins := max(secs / 60, 1)
+				enqueue_job(app, {kind = .Set_DND, num = mins})
+			} else {
+				set_status_banner(app, "Usage: /dnd <minutes|30m|2h|off>")
+			}
+		case "mute":
+			enqueue_job(app, {kind = .Set_Notif_Level, str1 = cid, str2 = "muted"})
+		case "unmute":
+			enqueue_job(app, {kind = .Set_Notif_Level, str1 = cid, str2 = "all"})
+		case "search":
+			app.right_panel = .Search
+			app.search_text = copy_into(app.search_buf[:], parsed.args)
+			if parsed.args != "" {
+				enqueue_job(app, {kind = .Run_Search, str1 = parsed.args})
+			}
+		case "dm", "msg":
+			sp := strings.index_any(parsed.args, " \t")
+			handle := parsed.args if sp < 0 else parsed.args[:sp]
+			msg_body := "" if sp < 0 else strings.trim_space(parsed.args[sp + 1:])
+			if handle != "" {
+				enqueue_job(app, {kind = .Open_DM_By_Handle, str1 = handle, str2 = msg_body})
+			}
+		case "jam":
+			enqueue_job(app, {kind = .Start_Jam, str1 = cid, str2 = parsed.args})
+		case "shrug":
+			out := parsed.args != "" ? fmt.tprintf("%s ¯\\_(ツ)_/¯", parsed.args) : "¯\\_(ツ)_/¯"
+			enqueue_job(app, {kind = .Send_Message, str1 = cid, str2 = out})
+		case "me":
+			if parsed.args != "" {
+				enqueue_job(app, {kind = .Send_Message, str1 = cid, str2 = fmt.tprintf("_%s_", parsed.args)})
+			}
+		case "help":
+			set_status_banner(app, "Commands: /status /dnd /mute /unmute /dm /jam /search /shrug /me (⌘/ for shortcuts)")
+		case:
+			enqueue_job(app, {kind = .Send_Message, str1 = cid, str2 = text})
+		}
+	} else {
+		enqueue_job(app, {kind = .Send_Message, str1 = cid, str2 = text})
+	}
+
+	app.composer_text = copy_into(app.composer_buf[:], "")
+	app.composer_caret = 0
+	app.composer_dismiss = -1
+	return true
+}
+
+@(private = "file")
+submit_thread_reply :: proc(app: ^Desktop_App) -> bool {
+	text := strings.trim_space(app.thread_text)
+	if len(text) == 0 {
+		return false
+	}
+	sync.mutex_lock(&app.client_state.mu)
+	cid := app.client_state.active_channel_id
+	root_id := app.client_state.active_thread_root_id
+	sync.mutex_unlock(&app.client_state.mu)
+	if cid == "" || root_id == "" {
+		return false
+	}
+	enqueue_job(app, {
+		kind = .Send_Thread_Reply,
+		str1 = cid,
+		str2 = root_id,
+		str3 = text,
+		flag = app.thread_broadcast,
+	})
+	app.thread_text = copy_into(app.thread_buf[:], "")
+	app.thread_broadcast = false
+	return true
+}
+
+@(private = "file")
+step_channel :: proc(app: ^Desktop_App, delta: int) -> bool {
+	next_id := ""
+	sync.mutex_lock(&app.client_state.mu)
+	n := len(app.client_state.channels)
+	if n > 0 {
+		cur := 0
+		for ch, i in app.client_state.channels {
+			if ch.id == app.client_state.active_channel_id {
+				cur = i
+				break
+			}
+		}
+		target := (cur + delta + n) % n
+		next_id = strings.clone(app.client_state.channels[target].id, context.temp_allocator)
+	}
+	sync.mutex_unlock(&app.client_state.mu)
+	if next_id != "" {
+		enqueue_job(app, {kind = .Select_Channel, str1 = next_id})
+		return true
+	}
+	return false
+}
+
+on_handle :: proc(ud: rawptr, id: dagda.Object_Id, action: dagda.Action) -> bool {
+	if action != .Activate {
+		return false
+	}
+	app := (^Desktop_App)(ud)
+
+	switch id {
+	case ID_SIGNIN_REVEAL_BTN:
+		app.token_revealed = !app.token_revealed
+		return true
+	case ID_SIGNIN_SSO_BTN:
+		srv := strings.trim_space(app.server_url)
+		if srv == "" {
+			srv = "https://chat.visioffice.app"
+		}
+		login_url := client.native_login_url(srv, "awen://auth/callback", context.temp_allocator)
+		open_external_url(login_url)
+		set_status_banner(app, "Opened browser for SSO — waiting for awen:// callback…")
+		return true
+	case ID_SIGNIN_CONNECT:
+		srv := strings.trim_space(app.server_url)
+		tok := strings.trim_space(app.token_input)
+		if srv == "" || tok == "" {
+			set_status_banner(app, "Enter both Server URL and token (or click Sign in via Browser)")
+			return true
+		}
+		enqueue_job(app, {kind = .Connect_Token, str1 = srv, str2 = tok, str3 = app.initial_ws_id, flag = true})
+		return true
+
+	case ID_WS_SWITCH_BTN:
+		next_ws := ""
+		sync.mutex_lock(&app.client_state.mu)
+		n := len(app.client_state.workspaces)
+		if n > 1 {
+			cur := 0
+			for w, i in app.client_state.workspaces {
+				if w.id == app.client_state.active_workspace_id {
+					cur = i
+					break
+				}
+			}
+			next_ws = strings.clone(app.client_state.workspaces[(cur + 1) % n].id, context.temp_allocator)
+		}
+		sync.mutex_unlock(&app.client_state.mu)
+		if next_ws != "" {
+			enqueue_job(app, {kind = .Switch_Workspace, str1 = next_ws})
+		}
+		return true
+
+	case ID_NAV_THREADS, ID_MENU_THREADS:
+		app.right_panel = app.right_panel == .Threads ? .None : .Threads
+		if app.right_panel == .Threads {
+			enqueue_job(app, {kind = .Load_Threads_List})
+		}
+		return true
+	case ID_NAV_ACTIVITY, ID_MENU_ACTIVITY:
+		app.right_panel = app.right_panel == .Activity ? .None : .Activity
+		if app.right_panel == .Activity {
+			enqueue_job(app, {kind = .Load_Activity_List})
+		}
+		return true
+	case ID_NAV_LATER, ID_MENU_LATER:
+		app.right_panel = app.right_panel == .Later ? .None : .Later
+		if app.right_panel == .Later {
+			enqueue_job(app, {kind = .Load_Bookmarks_List})
+		}
+		return true
+
+	case ID_BTN_STAR:
+		cid := active_channel_id(app)
+		if cid != "" {
+			sync.mutex_lock(&app.client_state.mu)
+			was_starred := app.client_state.starred_channel_ids[cid]
+			sync.mutex_unlock(&app.client_state.mu)
+			enqueue_job(app, {kind = .Toggle_Star, str1 = cid, flag = !was_starred})
+		}
+		return true
+	case ID_BTN_PINS:
+		app.right_panel = app.right_panel == .Pins ? .None : .Pins
+		return true
+	case ID_BTN_SEARCH, ID_MENU_SEARCH:
+		app.right_panel = app.right_panel == .Search ? .None : .Search
+		return true
+	case ID_BTN_JAM:
+		if cid := active_channel_id(app); cid != "" {
+			enqueue_job(app, {kind = .Start_Jam, str1 = cid})
+		}
+		return true
+	case ID_BTN_LOAD_OLDER:
+		if cid := active_channel_id(app); cid != "" {
+			enqueue_job(app, {kind = .Load_Older, str1 = cid})
+		}
+		return true
+	case ID_BTN_NEW_MSGS:
+		app.unread_below = 0
+		_ = sdlhost.scroll_pin_to_bottom(ID_SCROLL_TIMELINE)
+		return true
+
+	case ID_COMPOSER_SEND:
+		return submit_composer(app)
+	case ID_RIGHT_CLOSE:
+		app.right_panel = .None
+		return true
+	case ID_SEARCH_GO:
+		q := strings.trim_space(app.search_text)
+		if q != "" {
+			enqueue_job(app, {kind = .Run_Search, str1 = q})
+		}
+		return true
+	case ID_THREAD_BROADCAST:
+		app.thread_broadcast = !app.thread_broadcast
+		return true
+	case ID_THREAD_SEND:
+		return submit_thread_reply(app)
+
+	case ID_MENU_TOGGLE_SIDE:
+		app.sidebar_hidden = !app.sidebar_hidden
+		return true
+	case ID_MENU_MUTE:
+		app.muted_global = !app.muted_global
+		return true
+	case ID_MENU_SIGNOUT:
+		enqueue_job(app, {kind = .Sign_Out})
+		return true
+	case ID_MENU_OPEN:
+		_ = sdlhost.show_window()
+		return true
+	case ID_MENU_QUIT:
+		sdlhost.quit_app()
+		return true
+	}
+
+	// Sidebar channel buttons.
+	if id >= ID_SIDEBAR_CH_BASE && id < ID_SIDEBAR_CH_BASE + dagda.Object_Id(app.sidebar_ch_count) {
+		slot := int(id - ID_SIDEBAR_CH_BASE)
+		cid := app.sidebar_ch_ids[slot]
+		if cid != "" {
+			enqueue_job(app, {kind = .Select_Channel, str1 = cid})
+			return true
+		}
+	}
+
+	// Right-panel clickable rows (Search hits, Pins, Threads, Activity, Later).
+	if id >= ID_RIGHT_ITEM_BASE && id < ID_RIGHT_ITEM_BASE + dagda.Object_Id(app.right_item_count) {
+		idx := int(id - ID_RIGHT_ITEM_BASE)
+		ch_id := app.right_item_ch[idx]
+		msg_id := app.right_item_msg[idx]
+		if ch_id != "" {
+			enqueue_job(app, {kind = .Select_Channel, str1 = ch_id})
+			if app.right_panel == .Threads && msg_id != "" {
+				app.right_panel = .Thread
+				enqueue_job(app, {kind = .Load_Thread, str1 = ch_id, str2 = msg_id})
+			}
+			return true
+		}
+	}
+
+	// Inline clickable links, @mentions, #channels (#342).
+	for i in 0 ..< app.inline_target_n {
+		tgt := app.inline_targets[i]
+		if tgt.action_id == id {
+			switch tgt.kind {
+			case .Url:
+				open_external_url(tgt.value)
+				set_status_banner(app, "Opened %s", tgt.value)
+			case .Mention:
+				enqueue_job(app, {kind = .Open_DM_By_Handle, str1 = tgt.value})
+			case .Channel:
+				target_cid := ""
+				q := strings.to_lower(tgt.value, context.temp_allocator)
+				sync.mutex_lock(&app.client_state.mu)
+				for ch in app.client_state.channels {
+					if strings.to_lower(ch.name, context.temp_allocator) == q {
+						target_cid = strings.clone(ch.id, context.temp_allocator)
+						break
+					}
+				}
+				sync.mutex_unlock(&app.client_state.mu)
+				if target_cid != "" {
+					enqueue_job(app, {kind = .Select_Channel, str1 = target_cid})
+				}
+			}
+			return true
+		}
+	}
+
+	// Message quick action buttons (Reply / Pin / Save / 👍 React).
+	for i in 0 ..< MAX_VISIBLE_MSGS {
+		rb := &app.row_bufs[i]
+		if rb.msg_id == "" {
+			continue
+		}
+		if id == rb.reply_btn_id {
+			app.right_panel = .Thread
+			enqueue_job(app, {kind = .Load_Thread, str1 = rb.channel_id, str2 = rb.msg_id})
+			return true
+		}
+		if id == rb.pin_btn_id {
+			sync.mutex_lock(&app.client_state.mu)
+			is_p := false
+			if plist, ok := app.client_state.pins_by_channel[rb.channel_id]; ok {
+				for p in plist {
+					if p.message_id == rb.msg_id {
+						is_p = true
+						break
+					}
+				}
+			}
+			sync.mutex_unlock(&app.client_state.mu)
+			enqueue_job(app, {kind = .Pin_Message, str1 = rb.channel_id, str2 = rb.msg_id, flag = !is_p})
+			return true
+		}
+		if id == rb.save_btn_id {
+			sync.mutex_lock(&app.client_state.mu)
+			is_s := app.client_state.bookmarked_message_ids[rb.msg_id]
+			sync.mutex_unlock(&app.client_state.mu)
+			enqueue_job(app, {kind = .Bookmark_Message, str1 = rb.msg_id, flag = !is_s})
+			return true
+		}
+		if id == rb.react_btn_id {
+			sync.mutex_lock(&app.client_state.mu)
+			my_id := app.client_state.me.id
+			has_mine := false
+			if rlist, ok := app.client_state.reactions_by_msg[rb.msg_id]; ok {
+				for r in rlist {
+					if r.actor_id == my_id && r.emoji == "👍" {
+						has_mine = true
+						break
+					}
+				}
+			}
+			sync.mutex_unlock(&app.client_state.mu)
+			enqueue_job(app, {kind = .Toggle_Reaction, str1 = rb.msg_id, str2 = "👍", flag = !has_mine})
+			return true
+		}
+	}
+
+	return false
+}
+
+on_action :: proc(ud: rawptr, inv: sdlhost.Action_Invocation) -> bool {
+	app := (^Desktop_App)(ud)
+	switch inv.name {
+	case "awen.search":
+		app.right_panel = app.right_panel == .Search ? .None : .Search
+		return true
+	case "awen.threads":
+		app.right_panel = app.right_panel == .Threads ? .None : .Threads
+		if app.right_panel == .Threads { enqueue_job(app, {kind = .Load_Threads_List}) }
+		return true
+	case "awen.activity":
+		app.right_panel = app.right_panel == .Activity ? .None : .Activity
+		if app.right_panel == .Activity { enqueue_job(app, {kind = .Load_Activity_List}) }
+		return true
+	case "awen.later":
+		app.right_panel = app.right_panel == .Later ? .None : .Later
+		if app.right_panel == .Later { enqueue_job(app, {kind = .Load_Bookmarks_List}) }
+		return true
+	case "awen.toggle_sidebar":
+		app.sidebar_hidden = !app.sidebar_hidden
+		return true
+	case "awen.prev_channel":
+		return step_channel(app, -1)
+	case "awen.next_channel":
+		return step_channel(app, 1)
+	case "awen.jam":
+		if cid := active_channel_id(app); cid != "" {
+			enqueue_job(app, {kind = .Start_Jam, str1 = cid})
+		}
+		return true
+	case "awen.open_channel":
+		if inv.arg != "" {
+			enqueue_job(app, {kind = .Select_Channel, str1 = inv.arg})
+			return true
+		}
+	case "awen.open_dm":
+		if inv.arg != "" {
+			enqueue_job(app, {kind = .Open_DM_By_Handle, str1 = inv.arg})
+			return true
+		}
+	case "awen.sign_out":
+		enqueue_job(app, {kind = .Sign_Out})
+		return true
+	}
+	return false
+}
+
+palette_rows :: proc(ud: rawptr, mode: sdlhost.Palette_Mode, query: string) -> []sdlhost.Palette_Row {
+	app := (^Desktop_App)(ud)
+	q := strings.to_lower(strings.trim_space(query), context.temp_allocator)
+	n := 0
+
+	sync.mutex_lock(&app.client_state.mu)
+	defer sync.mutex_unlock(&app.client_state.mu)
+
+	if mode.prefix == "#" {
+		for ch in app.client_state.channels {
+			if n >= MAX_PALETTE_ROWS { break }
+			if q != "" && !strings.contains(strings.to_lower(ch.name, context.temp_allocator), q) {
+				continue
+			}
+			app.palette_rows[n] = {
+				label  = fmt.bprintf(app.palette_labels[n][:], "# %s", ch.name),
+				detail = fmt.bprintf(app.palette_details[n][:], "%s", ch.topic),
+				arg    = fmt.bprintf(app.palette_args[n][:], "%s", ch.id),
+			}
+			n += 1
+		}
+	} else if mode.prefix == "@" {
+		for a in app.client_state.actors {
+			if n >= MAX_PALETTE_ROWS { break }
+			lh := strings.to_lower(a.handle, context.temp_allocator)
+			ld := strings.to_lower(a.display_name, context.temp_allocator)
+			if q != "" && !strings.contains(lh, q) && !strings.contains(ld, q) {
+				continue
+			}
+			app.palette_rows[n] = {
+				label  = fmt.bprintf(app.palette_labels[n][:], "@%s  %s", a.handle, a.display_name),
+				detail = fmt.bprintf(app.palette_details[n][:], "%s", app.client_state.online_actor_ids[a.id] ? "online" : "offline"),
+				arg    = fmt.bprintf(app.palette_args[n][:], "%s", a.handle),
+			}
+			n += 1
+		}
+	}
+	return app.palette_rows[:n]
+}
+
+on_text_before_commit :: proc(ud: rawptr, prop: sdlhost.Text_Edit_Proposal) -> sdlhost.Text_Edit_Decision {
+	app := (^Desktop_App)(ud)
+	// Pressing Return in the composer submits the message when no autocomplete popover is open.
+	if prop.field_id == ID_COMPOSER_FIELD && prop.source == .Return && app.ac_count == 0 {
+		app.composer_text = copy_into(app.composer_buf[:], prop.current_text)
+		if submit_composer(app) {
+			return {kind = .Replace, text = "", caret = 0}
+		}
+		return {kind = .Refuse}
+	}
+	if prop.field_id == ID_THREAD_FIELD && prop.source == .Return {
+		app.thread_text = copy_into(app.thread_buf[:], prop.current_text)
+		if submit_thread_reply(app) {
+			return {kind = .Replace, text = "", caret = 0}
+		}
+		return {kind = .Refuse}
+	}
+	return {kind = .Accept}
+}
+
+on_text_commit :: proc(ud: rawptr, id: dagda.Object_Id, new_text: string) -> bool {
+	app := (^Desktop_App)(ud)
+	if !utf8.valid_string(new_text) {
+		return false
+	}
+	switch id {
+	case ID_SIGNIN_SERVER_FLD:
+		app.server_url = copy_into(app.server_buf[:], new_text)
+		return true
+	case ID_SIGNIN_TOKEN_FLD:
+		app.token_input = copy_into(app.token_buf[:], new_text)
+		return true
+	case ID_COMPOSER_FIELD:
+		app.composer_text = copy_into(app.composer_buf[:], new_text)
+		return true
+	case ID_THREAD_FIELD:
+		app.thread_text = copy_into(app.thread_buf[:], new_text)
+		return true
+	case ID_SEARCH_FIELD:
+		app.search_text = copy_into(app.search_buf[:], new_text)
+		return true
+	}
+	return false
+}
+
+on_text_selection :: proc(ud: rawptr, sel: sdlhost.Text_Selection) -> bool {
+	app := (^Desktop_App)(ud)
+	focused := sel.active && sel.id == ID_COMPOSER_FIELD
+	changed := focused != app.composer_focused || sel.caret != app.composer_caret
+	app.composer_focused = focused
+	app.composer_caret = sel.caret
+	if app.composer_dismiss >= 0 {
+		kind, at, _ := detect_composer_token(app.composer_text, app.composer_caret)
+		if kind == .None || at != app.composer_dismiss {
+			app.composer_dismiss = -1
+		}
+	}
+	return changed
+}
+
+on_popover :: proc(ud: rawptr, ev: sdlhost.Popover_Event) -> bool {
+	app := (^Desktop_App)(ud)
+	if ev.popover_id != ID_AUTOCOMPLETE_POP {
+		return false
+	}
+	switch ev.kind {
+	case .Highlight:
+		return false
+	case .Dismiss:
+		app.composer_dismiss = app.ac_token_at
+		return true
+	case .Accept:
+		idx := int(ev.item_id - ID_POPOVER_ITEM_BASE)
+		if idx < 0 || idx >= app.ac_count || app.ac_token_at < 0 {
+			return false
+		}
+		inserted := strings.trim_right(string(app.ac_inserts[idx][:]), "\x00")
+		at := app.ac_token_at
+		caret := clamp(app.composer_caret, at, len(app.composer_text))
+		next := strings.concatenate({app.composer_text[:at], inserted, app.composer_text[caret:]}, context.temp_allocator)
+		app.composer_text = copy_into(app.composer_buf[:], next)
+		app.composer_caret = min(at + len(inserted), len(app.composer_text))
+		app.composer_dismiss = -1
+		_ = sdlhost.request_text_selection(ID_COMPOSER_FIELD, app.composer_caret, app.composer_caret)
+		return true
+	}
+	return false
+}
+
+// Handles awen://auth/callback?code=... deep links (#350).
+on_open_url :: proc(ud: rawptr, url: string) -> bool {
+	app := (^Desktop_App)(ud)
+	if code, ok := client.parse_auth_callback_code(url, context.temp_allocator); ok {
+		srv := strings.trim_space(app.server_url)
+		if srv == "" {
+			srv = "https://chat.visioffice.app"
+		}
+		enqueue_job(app, {kind = .Exchange_Native_Code, str1 = srv, str2 = code})
+		return true
+	}
+	return false
+}
+
+on_second_instance :: proc(ud: rawptr, args: []string) -> bool {
+	app := (^Desktop_App)(ud)
+	for arg in args {
+		if strings.has_prefix(arg, "awen://") {
+			_ = on_open_url(app, arg)
+		}
+	}
+	_ = sdlhost.show_window()
+	return true
+}
+
+on_notification :: proc(ud: rawptr, ev: sdlhost.Notification_Event) -> bool {
+	app := (^Desktop_App)(ud)
+	// Notification ID format: "awen-msg-<seq>-<channel_id>".
+	if strings.has_prefix(ev.id, "awen-msg-") {
+		rest := ev.id[len("awen-msg-"):]
+		if dash := strings.index_byte(rest, '-'); dash >= 0 && dash + 1 < len(rest) {
+			enqueue_job(app, {kind = .Select_Channel, str1 = rest[dash + 1:]})
+		}
+	}
+	return true
+}
+
+on_appearance :: proc(ud: rawptr, ap: dagda.System_Appearance) {
+	app := (^Desktop_App)(ud)
+	scheme := controls.Scheme.Dark
+	if ap.color_scheme == .Light {
+		scheme = .Light
+	}
+	apply_scheme(app, scheme)
+}
+
+keep_text_focus :: proc(_: rawptr, hit: sdlhost.Hover_Event) -> bool {
+	return hit.has_target && (hit.target_id == ID_SIGNIN_REVEAL_BTN || hit.target_id == ID_COMPOSER_SEND)
+}
+
+on_ready :: proc(ud: rawptr, handle: sdlhost.Rebuild_Handle) {
+	app := (^Desktop_App)(ud)
+	app.rebuild_handle = handle
+	app.worker_thr = thread.create_and_start_with_data(app, worker_main)
+
+	// Auto-connect when CLI/env token was provided, else try OS credential store (#351).
+	if app.token_input != "" && app.server_url != "" {
+		enqueue_job(app, {
+			kind = .Connect_Token,
+			str1 = app.server_url,
+			str2 = app.token_input,
+			str3 = app.initial_ws_id,
+			flag = false,
+		})
+	} else {
+		enqueue_job(app, {kind = .Load_Saved_Creds})
+	}
+}
+
+init_menus_and_actions :: proc(app: ^Desktop_App) {
+	app.app_menu_items = {
+		{info = {id = ID_MENU_SWITCHER, role = "menu.switcher"}, text = "&Quick Switcher", enabled = true},
+		{info = {id = ID_MENU_MUTE, role = "menu.mute"}, text = "&Mute Notifications", enabled = true},
+		{info = {id = ID_MENU_SIGNOUT, role = "menu.signout"}, text = "&Sign Out", enabled = true},
+		{info = {id = ID_MENU_QUIT, role = "menu.quit"}, text = "&Quit Awen", enabled = true},
+	}
+	app.view_menu_items = {
+		{info = {id = ID_MENU_SEARCH, role = "menu.search"}, text = "&Search Messages", enabled = true},
+		{info = {id = ID_MENU_THREADS, role = "menu.threads"}, text = "&Threads", enabled = true},
+		{info = {id = ID_MENU_ACTIVITY, role = "menu.activity"}, text = "&Activity", enabled = true},
+		{info = {id = ID_MENU_LATER, role = "menu.later"}, text = "&Saved for Later", enabled = true},
+		{info = {id = ID_MENU_TOGGLE_SIDE, role = "menu.sidebar"}, text = "Show &Sidebar", enabled = true},
+	}
+	app.help_menu_items = {
+		{info = {id = ID_MENU_SHORTCUTS, role = "menu.shortcuts"}, text = "&Keyboard Shortcuts", enabled = true},
+	}
+	app.menus = {
+		{text = "&Awen", items = app.app_menu_items[:]},
+		{text = "&View", items = app.view_menu_items[:]},
+		{text = "&Help", items = app.help_menu_items[:]},
+	}
+
+	app.actions = {
+		{name = "awen.search",         label = "Search Messages"},
+		{name = "awen.threads",        label = "Open Threads"},
+		{name = "awen.activity",       label = "Open Activity"},
+		{name = "awen.later",          label = "Open Saved for Later"},
+		{name = "awen.toggle_sidebar", label = "Toggle Sidebar"},
+		{name = "awen.prev_channel",   label = "Previous Channel"},
+		{name = "awen.next_channel",   label = "Next Channel"},
+		{name = "awen.jam",            label = "Start or Join Jam"},
+		{name = "awen.open_channel",   label = "Jump to Channel"},
+		{name = "awen.open_dm",        label = "Direct Message"},
+		{name = "awen.sign_out",       label = "Sign Out"},
+	}
+	app.palette_info = {
+		{name = "awen.search",         category = "Navigation"},
+		{name = "awen.threads",        category = "Navigation"},
+		{name = "awen.activity",       category = "Navigation"},
+		{name = "awen.later",          category = "Navigation"},
+		{name = "awen.toggle_sidebar", category = "View"},
+		{name = "awen.prev_channel",   category = "Navigation"},
+		{name = "awen.next_channel",   category = "Navigation"},
+		{name = "awen.jam",            category = "Workspace"},
+		{name = "awen.open_channel",   category = "Navigation"},
+		{name = "awen.open_dm",        category = "Navigation"},
+		{name = "awen.sign_out",       category = "Account"},
+	}
+	app.palette_modes = {
+		{prefix = "#", label = "Jump to channel", action = "awen.open_channel"},
+		{prefix = "@", label = "Direct message",  action = "awen.open_dm"},
+		{prefix = ">", label = "Commands",        commands = true},
+	}
+	app.action_controls = {
+		{id = ID_BTN_SWITCHER,   action = "dagda.show_palette"},
+		{id = ID_MENU_SWITCHER,  action = "dagda.show_palette"},
+		{id = ID_MENU_SHORTCUTS, action = "dagda.show_keymap"},
+		{id = ID_MENU_SEARCH,    action = "awen.search"},
+		{id = ID_MENU_THREADS,   action = "awen.threads"},
+		{id = ID_MENU_ACTIVITY,  action = "awen.activity"},
+		{id = ID_MENU_LATER,     action = "awen.later"},
+		{id = ID_MENU_TOGGLE_SIDE, action = "awen.toggle_sidebar"},
+	}
+
+	build_awen_tray_icon(app.tray_icon_rgba[:], {79, 70, 229, 255}, {255, 255, 255, 255}, {239, 68, 68, 255}, false)
+	build_awen_tray_icon(app.tray_unread_rgba[:], {79, 70, 229, 255}, {255, 255, 255, 255}, {239, 68, 68, 255}, true)
+	app.tray_items = {
+		{info = {id = ID_MENU_OPEN, role = "tray.open"}, text = "&Open Awen", enabled = true},
+		{info = {id = ID_MENU_MUTE, role = "tray.mute"}, text = "&Mute Notifications", enabled = true},
+		sdlhost.TRAY_SEPARATOR,
+		{info = {id = ID_MENU_QUIT, role = "tray.quit"}, text = "&Quit", enabled = true},
+	}
+	app.tray = {
+		enabled       = true,
+		close_to_tray = app.close_to_tray,
+		icon          = {id = 1, format = .RGBA, width = TRAY_ICON_SZ, height = TRAY_ICON_SZ, bytes = app.tray_icon_rgba[:]},
+		unread_icon   = {id = 2, format = .RGBA, width = TRAY_ICON_SZ, height = TRAY_ICON_SZ, bytes = app.tray_unread_rgba[:]},
+		items         = app.tray_items[:],
+	}
+}
+
+main :: proc() {
+	opts, app_argv, ok := sdlhost.parse_cli_args_split(os.args[1:], context.allocator)
+	if !ok {
+		fmt.eprintln("usage: awen-desktop [dagda flags] [--server URL] [--token TOKEN] [--workspace ID] [--theme dark|light] [--no-close-to-tray] [--no-single-instance]")
+		os.exit(2)
+	}
+	defer delete(app_argv)
+
+	app := new(Desktop_App)
+	defer free(app)
+	client.state_init(&app.client_state)
+	defer client.state_destroy(&app.client_state)
+	app.jobs = make([dynamic]Net_Job)
+	app.search_hits = make([dynamic]protocol.Search_Hit)
+	app.timeline_items = make([dynamic]Timeline_Item)
+	app.timeline_id_to_idx = make(map[dagda.Object_Id]int)
+	defer {
+		delete(app.jobs)
+		delete(app.search_hits)
+		delete(app.timeline_items)
+		delete(app.timeline_id_to_idx)
+		client.api_client_destroy(&app.api)
+	}
+
+	app.composer_dismiss = -1
+	app.ac_token_at = -1
+	app.close_to_tray = true
+	use_single_instance := true
+	scheme := controls.Scheme.Dark
+
+	// Defaults from environment (AWEN_URL / AWEN_TOKEN / AWEN_WORKSPACE).
+	default_srv := "https://chat.visioffice.app"
+	if env_u, has_u := os.lookup_env("AWEN_URL", context.temp_allocator); has_u && len(env_u) > 0 {
+		default_srv = env_u
+	}
+	app.server_url = copy_into(app.server_buf[:], default_srv)
+	if env_t, has_t := os.lookup_env("AWEN_TOKEN", context.temp_allocator); has_t && len(env_t) > 0 {
+		app.token_input = copy_into(app.token_buf[:], env_t)
+	}
+	if env_w, has_w := os.lookup_env("AWEN_WORKSPACE", context.temp_allocator); has_w && len(env_w) > 0 {
+		app.initial_ws_id = env_w
+	}
+
+	launch_urls := make([dynamic]string, 0, 2, context.temp_allocator)
+	for i := 0; i < len(app_argv); i += 1 {
+		arg := app_argv[i]
+		if arg == "--server" && i + 1 < len(app_argv) {
+			i += 1
+			app.server_url = copy_into(app.server_buf[:], app_argv[i])
+		} else if arg == "--token" && i + 1 < len(app_argv) {
+			i += 1
+			app.token_input = copy_into(app.token_buf[:], app_argv[i])
+		} else if arg == "--workspace" && i + 1 < len(app_argv) {
+			i += 1
+			app.initial_ws_id = app_argv[i]
+		} else if arg == "--theme" && i + 1 < len(app_argv) {
+			i += 1
+			if app_argv[i] == "light" {
+				scheme = .Light
+			}
+		} else if arg == "--no-close-to-tray" {
+			app.close_to_tray = false
+		} else if arg == "--no-single-instance" {
+			use_single_instance = false
+		} else if strings.has_prefix(arg, "awen://") {
+			append(&launch_urls, arg)
+		}
+	}
+
+	apply_scheme(app, scheme)
+	init_menus_and_actions(app)
+
+	app.editable_targets = {ID_SIGNIN_SERVER_FLD, ID_SIGNIN_TOKEN_FLD, ID_COMPOSER_FIELD, ID_THREAD_FIELD, ID_SEARCH_FIELD}
+	app.multiline_targets = {ID_COMPOSER_FIELD, ID_THREAD_FIELD}
+	app.field_styles = {
+		{id = ID_SIGNIN_SERVER_FLD, font_size = 14},
+		{id = ID_SIGNIN_TOKEN_FLD,  font_size = 14},
+		{id = ID_COMPOSER_FIELD,    font_size = 14},
+		{id = ID_THREAD_FIELD,      font_size = 13},
+		{id = ID_SEARCH_FIELD,      font_size = 13},
+	}
+	app.placeholders = {
+		{id = ID_SIGNIN_SERVER_FLD, text = "https://chat.visioffice.app"},
+		{id = ID_SIGNIN_TOKEN_FLD,  text = "awen_dev_... or awen_pat_..."},
+		{id = ID_COMPOSER_FIELD,    text = "Message channel… (Enter to send, / for commands, @ to mention)"},
+		{id = ID_THREAD_FIELD,      text = "Reply in thread…"},
+		{id = ID_SEARCH_FIELD,      text = "Search (from:@user in:#chan has:link)…"},
+	}
+	app.url_schemes = {URL_SCHEME}
+
+	// Pre-populate first frame layout so initial slice descriptors are populated.
+	_ = build_canvas(app)
+
+	single_cfg := sdlhost.Single_Instance_Config{}
+	if use_single_instance {
+		single_cfg = {
+			app_id          = APP_ID,
+			launch_args     = launch_urls[:],
+			has_launch_args = true,
+		}
+	}
+
+	handle_storage: sdlhost.Rebuild_Handle
+	host_app := sdlhost.App{
+		title                    = "Awen",
+		width                    = i32(DEFAULT_WIN_W),
+		height                   = i32(DEFAULT_WIN_H),
+		user_data                = app,
+		canvas                   = build_canvas,
+		handle                   = on_handle,
+		on_ready                 = on_ready,
+		on_appearance            = on_appearance,
+		rebuild_handle           = &handle_storage,
+		text_edit                = {enabled = true, on_commit = on_text_commit},
+		on_text_before_commit    = on_text_before_commit,
+		on_text_selection        = on_text_selection,
+		keep_text_focus_on_press = keep_text_focus,
+		editable_text_targets    = app.editable_targets[:],
+		multiline_text_targets   = app.multiline_targets[:],
+		wrap_text_targets        = app.wrap_targets[:],
+		selectable_text_targets  = app.selectable_targets[:],
+		field_styles             = app.field_styles[:],
+		masked_fields            = app.masked_fields[:],
+		text_placeholders        = app.placeholders[:],
+		text_links               = app.text_links[:],
+		styled_texts             = app.styled_texts[:],
+		graphics                 = app.graphics[:],
+		label_styles             = app.label_styles[:],
+		button_styles            = app.button_styles[:],
+		scroll_containers        = app.scroll_containers[:],
+		popovers                 = app.popovers[:],
+		on_popover               = on_popover,
+		menus                    = app.menus[:],
+		menu_bar                 = .Platform,
+		menu_checks              = app.menu_checks[:],
+		actions                  = app.actions[:],
+		on_action                = on_action,
+		action_controls          = app.action_controls[:],
+		keymap                   = AWEN_KEYMAP,
+		command_palette          = {
+			enabled = true,
+			modes   = app.palette_modes[:],
+			rows    = palette_rows,
+			info    = app.palette_info[:],
+		},
+		tray                     = &app.tray,
+		single_instance          = single_cfg,
+		url_schemes              = app.url_schemes[:],
+		on_open_url              = on_open_url,
+		on_second_instance       = on_second_instance,
+		on_notification          = on_notification,
+		palette                  = &app.palette,
+		follow_desktop_font      = true,
+	}
+
+	code := sdlhost.run(host_app, opts)
+
+	// Cleanly stop worker thread and WebSocket before exit.
+	sync.mutex_lock(&app.job_mu)
+	app.stop_worker = true
+	sync.cond_signal(&app.job_cond)
+	sync.mutex_unlock(&app.job_mu)
+	if app.worker_thr != nil {
+		thread.join(app.worker_thr)
+		thread.destroy(app.worker_thr)
+	}
+	if code != 0 {
+		os.exit(code)
+	}
+}

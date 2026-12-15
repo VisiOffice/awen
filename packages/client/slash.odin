@@ -22,6 +22,8 @@ SLASH_COMMANDS := [?]Slash_Command_Def{
 	{"mute", "", "/mute", "Mute notifications for the current channel", false},
 	{"unmute", "", "/unmute", "Unmute notifications for the current channel", false},
 	{"status", "", "/status [emoji] [text]", "Set your status (or /status clear)", false},
+	{"dnd", "", "/dnd <minutes|off>", "Pause notifications (e.g. /dnd 30 or /dnd off)", true},
+	{"remind", "", "/remind <15m|2h|1d> <text>", "Set a reminder delivered into this channel", true},
 	{"who", "", "/who", "List workspace people and AI agents", false},
 	{"search", "", "/search <query>", "Search messages and Jam transcripts", true},
 	{"agent", "", "/agent", "Spawn a new AI agent in this workspace", false},
@@ -68,4 +70,51 @@ match_slash_autocomplete :: proc(draft: string, allocator := context.temp_alloca
 		}
 	}
 	return out[:]
+}
+
+// Parses compact durations like "30s", "15m", "2h", "1d" (or plain integer minutes) into seconds.
+parse_duration_secs :: proc(token: string) -> (secs: i64, ok: bool) {
+	t := strings.trim_space(token)
+	if len(t) == 0 {
+		return 0, false
+	}
+	unit := t[len(t) - 1]
+	num_str := t
+	mult: i64 = 60
+	switch unit {
+	case 's', 'S':
+		mult = 1
+		num_str = t[:len(t) - 1]
+	case 'm', 'M':
+		mult = 60
+		num_str = t[:len(t) - 1]
+	case 'h', 'H':
+		mult = 3600
+		num_str = t[:len(t) - 1]
+	case 'd', 'D':
+		mult = 86400
+		num_str = t[:len(t) - 1]
+	case '0' ..= '9':
+		mult = 60
+	case:
+		return 0, false
+	}
+	if len(num_str) == 0 {
+		return 0, false
+	}
+	val: i64 = 0
+	for i := 0; i < len(num_str); i += 1 {
+		c := num_str[i]
+		if c < '0' || c > '9' {
+			return 0, false
+		}
+		val = val * 10 + i64(c - '0')
+		if val > 365 * 24 * 3600 {
+			return 0, false
+		}
+	}
+	if val <= 0 {
+		return 0, false
+	}
+	return val * mult, true
 }
