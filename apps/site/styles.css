@@ -514,6 +514,29 @@ h2 {
 }
 
 /* Comparison Table */
+.table-subhead {
+  margin: 0 0 12px;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text-primary);
+  letter-spacing: -0.01em;
+}
+
+.table-subhead-spaced {
+  margin-top: 34px;
+}
+
+.table-note {
+  margin: 10px 0 0;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.table-note code {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
 .table-wrap {
   overflow-x: auto;
   border-radius: var(--radius-md);
