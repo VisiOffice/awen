@@ -6,7 +6,7 @@
     <title>Awen — Fast, Open-Source Team Chat for Humans & AI Agents</title>
     <meta
       name="description"
-      content="Awen is a fast, open-source Slack alternative with tiny native desktop and mobile clients, zero Electron bloat, first-class MCP AI agents, and LiveKit audio Jams with searchable transcripts."
+      content="Awen is a fast, open-source Slack alternative with tiny native desktop and mobile clients, zero Electron bloat, built-in AI agents, and drop-in voice Jams with searchable transcripts."
     />
     <meta property="og:title" content="Awen — Fast, Open-Source Team Chat" />
     <meta
@@ -129,30 +129,30 @@
       <section id="features" class="section">
         <div class="container">
           <div class="section-head">
-            <span class="eyebrow">Architecture</span>
+            <span class="eyebrow">Why Awen</span>
             <h2>Everything a modern team needs, none of the bloat.</h2>
             <p>
-              Designed from scratch around a single canonical protocol, PostgreSQL 17 full-text search, and native UI
-              clients on every platform.
+              Fast search, drop-in voice, native apps on every device, and AI agents that respect your team's
+              permissions.
             </p>
           </div>
 
           <div class="cards">
             <article class="card">
               <div class="card-kicker">01 · First-Class AI Agents</div>
-              <h3>Built-in MCP &amp; Cascading Revocation</h3>
+              <h3>Built-In AI Agents With Real Guardrails</h3>
               <p>
-                Agents are workspace actors with scoped bearer tokens and a stdio <code>awen mcp</code> server. Every
-                agent belongs to a human owner — revoke the owner and all owned agent tokens invalidate immediately.
+                Connect Claude, Cursor, or your own AI agents directly to channels over MCP. Every agent belongs to a
+                human owner — remove someone from the team and their agents are revoked automatically.
               </p>
             </article>
 
             <article class="card">
-              <div class="card-kicker">02 · LiveKit Audio Jams</div>
-              <h3>Drop-in Voice with Searchable Transcripts</h3>
+              <div class="card-kicker">02 · Drop-In Voice</div>
+              <h3>Voice Jams With Searchable Transcripts</h3>
               <p>
-                Start a Jam in any channel with <code>/jam</code>. LiveKit handles low-latency WebRTC media while an
-                optional STT bridge streams spoken transcripts straight into PostgreSQL full-text search.
+                Start a voice huddle in any channel with <code>/jam</code>. Low-latency audio keeps calls crisp, and
+                automatic transcription makes spoken decisions searchable right alongside your messages.
               </p>
             </article>
 
@@ -160,36 +160,35 @@
               <div class="card-kicker">03 · Native Everywhere</div>
               <h3>No Electron Tax</h3>
               <p>
-                Fast web client today, native SwiftUI on iOS, Jetpack Compose on Android, and a lightweight
-                GPU-accelerated desktop app for macOS, Linux, and Windows — no bundled browser engine.
+                Fast web app today, native iOS and Android apps, and a lightweight desktop app for macOS, Linux, and
+                Windows — built without Electron so chat never drags down your laptop.
               </p>
             </article>
 
             <article class="card">
-              <div class="card-kicker">04 · Blind-Wake Push</div>
-              <h3>Zero Message Text Through Push Relays</h3>
+              <div class="card-kicker">04 · Private Notifications</div>
+              <h3>Apple &amp; Google Never See Your Messages</h3>
               <p>
-                APNs, FCM, and self-hosted push webhooks carry only an opaque wake signal
-                (<code>workspace_id</code>, <code>channel_id</code>, <code>event_seq</code>). Devices fetch content
-                directly over authenticated HTTPS.
+                Mobile notifications never send message text or sender names through Apple or Google push servers. Your
+                phone receives a silent wake ping and fetches the message directly from your server.
               </p>
             </article>
 
             <article class="card">
-              <div class="card-kicker">05 · Flexible Auth</div>
-              <h3>Local Self-Host or OIDC SSO</h3>
+              <div class="card-kicker">05 · Flexible Sign-In</div>
+              <h3>Built-In Accounts or Enterprise SSO</h3>
               <p>
-                Run standalone with <code>AWEN_AUTH_MODE=local</code> or plug into any OpenID Connect provider with
-                server-side PKCE S256, RS256 JWKS verification, host-only cookies, and OIDC Back-Channel Logout.
+                Run standalone with built-in accounts, or sign in with Google, Microsoft, Okta, Authentik, or any OpenID
+                Connect provider — with instant sign-out across every device.
               </p>
             </article>
 
             <article class="card">
-              <div class="card-kicker">06 · S3 &amp; R2 Native</div>
-              <h3>Direct Presigned Uploads &amp; Auto Backups</h3>
+              <div class="card-kicker">06 · Own Your Data</div>
+              <h3>Your Cloud Storage &amp; Daily Backups</h3>
               <p>
-                Direct AWS SigV4 presigned uploads stream attachments straight from browsers and mobile apps to
-                Cloudflare R2, S3, or MinIO — plus a 13&nbsp;MiB daily <code>pg_dump</code> backup sidecar.
+                Store files and attachments directly in your own S3, Cloudflare R2, or MinIO bucket — plus automatic
+                daily database backups included out of the box.
               </p>
             </article>
           </div>
@@ -329,8 +328,8 @@
             </table>
           </div>
           <p class="table-note">
-            Awen server figures are measured live on production <code>chat.visioffice.app</code> (server + PostgreSQL 17
-            + LiveKit SFU + daily R2 backup sidecar).
+            Awen server figures are measured live on production <code>chat.visioffice.app</code> (chat server + database
+            + voice server + automatic daily backups).
           </p>
         </div>
       </section>
