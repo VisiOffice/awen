@@ -16,6 +16,8 @@ MIGRATION_0007_SQL :: #load("../schema/migrations/0007_link_unfurls.sql", string
 MIGRATION_0008_SQL :: #load("../schema/migrations/0008_custom_emoji.sql", string)
 MIGRATION_0009_SQL :: #load("../schema/migrations/0009_notification_prefs.sql", string)
 MIGRATION_0010_SQL :: #load("../schema/migrations/0010_reminders_scheduled.sql", string)
+MIGRATION_0011_SQL :: #load("../schema/migrations/0011_channel_stars.sql", string)
+MIGRATION_0012_SQL :: #load("../schema/migrations/0012_audit_logs.sql", string)
 
 pg_run_migrations :: proc(conn: ^pq.PGconn) -> string {
 	if err := pq.exec_sql(conn, INITIAL_MIGRATION_SQL); err != "" {
@@ -45,7 +47,13 @@ pg_run_migrations :: proc(conn: ^pq.PGconn) -> string {
 	if err := pq.exec_sql(conn, MIGRATION_0009_SQL); err != "" {
 		return err
 	}
-	return pq.exec_sql(conn, MIGRATION_0010_SQL)
+	if err := pq.exec_sql(conn, MIGRATION_0010_SQL); err != "" {
+		return err
+	}
+	if err := pq.exec_sql(conn, MIGRATION_0011_SQL); err != "" {
+		return err
+	}
+	return pq.exec_sql(conn, MIGRATION_0012_SQL)
 }
 
 pg_exec_checked :: proc(conn: ^pq.PGconn, sql: string, params: []pq.Param) -> string {
@@ -710,6 +718,53 @@ store_hydrate_from_pg :: proc(s: ^Store) -> string {
 				created_at     = pq.cell_i64(res, i, 9),
 			}
 			s.scheduled_messages[sm.id] = sm
+		}
+	}
+
+	// 10f. Channel stars
+	{
+		res, ok := pq.exec_params(
+			s.pg,
+			"SELECT actor_id, channel_id, created_at FROM channel_stars",
+			nil,
+		)
+		if res == nil || !ok {
+			defer if res != nil { pq.PQclear(res) }
+			return fmt.tprintf("hydrate channel_stars failed: %s", pq.result_error(res))
+		}
+		defer pq.PQclear(res)
+		for i := 0; i < pq.row_count(res); i += 1 {
+			actor_id := pq.cell_string(res, i, 0, context.temp_allocator)
+			channel_id := pq.cell_string(res, i, 1, context.temp_allocator)
+			created_at := pq.cell_i64(res, i, 2)
+			sk := channel_star_key(actor_id, channel_id, context.allocator)
+			s.channel_stars[sk] = created_at
+		}
+	}
+
+	// 10f. Recent audit logs
+	{
+		res, ok := pq.exec_params(
+			s.pg,
+			"SELECT id, workspace_id, actor_id, action, target_id, detail, created_at FROM (SELECT id, workspace_id, actor_id, action, target_id, detail, created_at FROM audit_logs ORDER BY created_at DESC LIMIT 2000) sub ORDER BY created_at ASC",
+			nil,
+		)
+		if res == nil || !ok {
+			defer if res != nil { pq.PQclear(res) }
+			return fmt.tprintf("hydrate audit_logs failed: %s", pq.result_error(res))
+		}
+		defer pq.PQclear(res)
+		for i := 0; i < pq.row_count(res); i += 1 {
+			entry := protocol.Audit_Log_Entry{
+				id           = pq.cell_string(res, i, 0),
+				workspace_id = pq.cell_string(res, i, 1),
+				actor_id     = pq.cell_string(res, i, 2),
+				action       = pq.cell_string(res, i, 3),
+				target_id    = pq.cell_string(res, i, 4),
+				detail       = pq.cell_string(res, i, 5),
+				created_at   = pq.cell_i64(res, i, 6),
+			}
+			append(&s.audit_logs, entry)
 		}
 	}
 

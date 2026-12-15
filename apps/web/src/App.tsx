@@ -18,11 +18,14 @@ import {
   ChevronDown,
   ExternalLink,
   FileText,
+  Forward,
   Hash,
   HelpCircle,
   Info,
+  Link2,
   Lock,
   LogOut,
+  Menu,
   MessageCircle,
   MessageSquare,
   Moon,
@@ -31,21 +34,32 @@ import {
   Pencil,
   Pin,
   Plus,
+  Quote,
   Radio,
   Search,
   Send,
+  Shield,
   Smile,
   SmilePlus,
+  Star,
   Trash2,
   UserPlus,
   Users,
   X,
 } from "lucide-react";
 import { ActivityView } from "./components/ActivityView";
+import { AdminModal } from "./components/AdminModal";
 import { AuthScreen } from "./components/AuthScreen";
 import { ChannelDetailsDrawer, type ChannelDetailsTab } from "./components/ChannelDetailsDrawer";
 import { CustomEmojiModal } from "./components/CustomEmojiModal";
 import { EmojiPicker } from "./components/EmojiPicker";
+import { ForwardMessageModal } from "./components/ForwardMessageModal";
+import {
+  FormattingToolbar,
+  loadFmtBarVisible,
+  prependQuoteReply,
+  saveFmtBarVisible,
+} from "./components/FormattingToolbar";
 import { ImageLightbox, type LightboxImage } from "./components/ImageLightbox";
 import { JamPanel } from "./components/JamPanel";
 import { LaterView } from "./components/LaterView";
@@ -190,12 +204,39 @@ function loadLocalSession(): SessionConfig | null {
   return null;
 }
 
-function parseUrlPath(): { orgSlug: string; channelName: string } {
+function parseUrlPath(): { orgSlug: string; channelName: string; messageId: string; threadId: string } {
   const parts = window.location.pathname.split("/").filter(Boolean);
-  if (parts.length === 0) return { orgSlug: "", channelName: "" };
+  const params = new URLSearchParams(window.location.search);
+  const messageId = params.get("msg")?.trim() ?? "";
+  const threadId = params.get("thread")?.trim() ?? "";
+  if (parts.length === 0) return { orgSlug: "", channelName: "", messageId, threadId };
   const orgSlug = decodeURIComponent(parts[0]);
   const channelName = parts[1] === "c" && parts[2] ? decodeURIComponent(parts[2]) : "";
-  return { orgSlug, channelName };
+  return { orgSlug, channelName, messageId, threadId };
+}
+
+async function copyTextToClipboard(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // fallback below
+  }
+  try {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand("copy");
+    document.body.removeChild(ta);
+    return ok;
+  } catch {
+    return false;
+  }
 }
 
 function formatTime(unixSec: number): string {
@@ -272,11 +313,14 @@ export function App() {
   const [showSpawnAgent, setShowSpawnAgent] = useState(false);
   const [showAddMember, setShowAddMember] = useState(false);
   const [showCustomEmoji, setShowCustomEmoji] = useState(false);
+  const [showAdminModal, setShowAdminModal] = useState(false);
   const [showSearch, setShowSearch] = useState(false);
   const [searchInitialQuery, setSearchInitialQuery] = useState("");
   const [quickSwitcherMode, setQuickSwitcherMode] = useState<QuickSwitcherMode | null>(null);
   const [showShortcuts, setShowShortcuts] = useState(false);
+  const [showFmtBar, setShowFmtBar] = useState<boolean>(() => loadFmtBarVisible());
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [showWsMenu, setShowWsMenu] = useState(false);
   const wsMenuRef = useRef<HTMLDivElement | null>(null);
   const composerInputRef = useRef<HTMLTextAreaElement | null>(null);
@@ -297,6 +341,7 @@ export function App() {
     { kind: "composer" } | { kind: "message"; messageId: string } | null
   >(null);
   const [notifPrefsByChannel, setNotifPrefsByChannel] = useState<Record<string, ChannelNotifLevel>>({});
+  const [starredChannelIds, setStarredChannelIds] = useState<Set<string>>(new Set());
   const [dndUntil, setDndUntil] = useState<number>(0);
   const [nowSec, setNowSec] = useState<number>(() => Math.floor(Date.now() / 1000));
   const [showNotifMenu, setShowNotifMenu] = useState(false);
@@ -307,6 +352,13 @@ export function App() {
   const [unreadDividerByChannel, setUnreadDividerByChannel] = useState<Record<string, string>>({});
   const [bootError, setBootError] = useState("");
   const [lightboxState, setLightboxState] = useState<{ images: LightboxImage[]; index: number } | null>(null);
+  const [forwardingMessage, setForwardingMessage] = useState<Message | null>(null);
+  const [copyToast, setCopyToast] = useState<{
+    id: number;
+    message: string;
+    action?: { label: string; onClick: () => void };
+  } | null>(null);
+  const copyToastTimerRef = useRef<number | null>(null);
 
   const socketRef = useRef<AwenSocket | null>(null);
   const lastTypingSentRef = useRef<number>(0);
@@ -319,6 +371,10 @@ export function App() {
     prevScrollTop: number;
   } | null>(null);
   const pendingJumpRef = useRef<{ channelId: string; messageId: string; seq?: number } | null>(null);
+  const pendingThreadJumpRef = useRef<{ threadId: string; messageId: string } | null>(null);
+  const jumpToMessageRef = useRef<
+    ((target: SearchHitSelection, opts?: { keepThread?: boolean }) => Promise<void>) | null
+  >(null);
   const highlightTimerRef = useRef<number | null>(null);
   const prevTimelineRef = useRef<{ channelId: string; lastId: string | null; count: number }>({
     channelId: "",
@@ -369,6 +425,12 @@ export function App() {
   const workspace = useMemo(
     () => workspaces.find((w) => w.id === activeWorkspaceId) ?? workspaces[0] ?? null,
     [workspaces, activeWorkspaceId],
+  );
+
+  const isWorkspaceAdmin = Boolean(
+    me &&
+      me.kind === "human" &&
+      (workspace?.role === "owner" || workspace?.role === "admin" || !workspace?.role),
   );
 
   const actorsById = useMemo(() => {
@@ -612,12 +674,10 @@ export function App() {
 
   // Sync browser URL path to /<org-slug>/c/<channel-name> (path-based org routing).
   useEffect(() => {
-    if (!workspace) return;
-    const desired = activeChannel
-      ? `/${encodeURIComponent(workspace.slug)}/c/${encodeURIComponent(activeChannel.name)}`
-      : `/${encodeURIComponent(workspace.slug)}`;
+    if (!workspace || !activeChannel) return;
+    const desired = `/${encodeURIComponent(workspace.slug)}/c/${encodeURIComponent(activeChannel.name)}`;
     if (window.location.pathname !== desired) {
-      window.history.replaceState(null, "", desired);
+      window.history.replaceState(null, "", `${desired}${window.location.search}`);
     }
   }, [workspace, activeChannel]);
 
@@ -746,7 +806,10 @@ export function App() {
     loadingOlderRef.current = false;
     setHighlightedMsgId(null);
     pendingJumpRef.current = null;
+    pendingThreadJumpRef.current = null;
     pendingScrollRestoreRef.current = null;
+    setForwardingMessage(null);
+    setCopyToast(null);
     setReactionsByMsg({});
     setPinsByChannel({});
     setPendingAttachmentsByChannel({});
@@ -757,10 +820,29 @@ export function App() {
     setMainView("channel");
     setActivityItems([]);
     setBookmarks([]);
+    setStarredChannelIds(new Set());
     setNotifPrefsByChannel({});
     setDndUntil(0);
     setShowNotifMenu(false);
+    setMobileSidebarOpen(false);
   }, [session, api]);
+
+  const openMobileMenu = useCallback(() => {
+    setShowNotifMenu(false);
+    setShowScheduledPopover(false);
+    setMobileSidebarOpen(true);
+  }, []);
+
+  // Close mobile slide-over sidebar automatically if viewport widens past 860px
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const mq = window.matchMedia("(min-width: 861px)");
+    const onChange = (e: MediaQueryListEvent) => {
+      if (e.matches) setMobileSidebarOpen(false);
+    };
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
 
   // Global Slack-compatible keyboard shortcuts
   const hotkeyHandlerRef = useRef<(e: globalThis.KeyboardEvent) => void>(() => {});
@@ -812,8 +894,17 @@ export function App() {
         }
 
         const wsId = identity.workspace.id;
-        const [actorRes, channelRes, bookmarkRes, presenceRes, notifRes, emojiRes, reminderRes, scheduledRes] =
-          await Promise.all([
+        const [
+          actorRes,
+          channelRes,
+          bookmarkRes,
+          presenceRes,
+          notifRes,
+          emojiRes,
+          reminderRes,
+          scheduledRes,
+          starsRes,
+        ] = await Promise.all([
             api!.listActors(wsId),
             api!.listChannels(wsId),
             api!.listBookmarks(wsId).catch(() => ({ bookmarks: [] })),
@@ -824,6 +915,7 @@ export function App() {
             api!.listEmoji(wsId).catch(() => ({ emoji: [] as CustomEmoji[] })),
             api!.listReminders(wsId).catch(() => ({ reminders: [] as Reminder[] })),
             api!.listScheduledMessages(wsId).catch(() => ({ scheduled_messages: [] as ScheduledMessage[] })),
+            api!.listStars(wsId).catch(() => ({ channel_ids: [] as string[] })),
           ]);
         if (cancelled) return;
         setActors(actorRes.actors ?? []);
@@ -832,6 +924,7 @@ export function App() {
         const chs = channelRes.channels ?? [];
         setChannels(chs);
         setBookmarks(bookmarkRes.bookmarks ?? []);
+        setStarredChannelIds(new Set(starsRes.channel_ids ?? []));
         setReminders(reminderRes.reminders ?? []);
         setScheduledMessages(scheduledRes.scheduled_messages ?? []);
         setNowSec(Math.floor(Date.now() / 1000));
@@ -852,11 +945,38 @@ export function App() {
         setUnreadByChannel(unreads);
 
         if (chs.length > 0) {
-          const { channelName } = parseUrlPath();
-          const byUrl = channelName ? chs.find((c) => c.name === channelName) : undefined;
-          setActiveChannelId((prev) =>
-            prev && chs.some((c) => c.id === prev) ? prev : (byUrl?.id ?? chs[0].id),
-          );
+          const { channelName, messageId: urlMsgId, threadId: urlThreadId } = parseUrlPath();
+          const byUrl = channelName
+            ? chs.find((c) => c.name === channelName) ??
+              chs.find((c) => c.name.toLowerCase() === channelName.toLowerCase())
+            : undefined;
+          if (urlMsgId || urlThreadId) {
+            const targetChannelId = byUrl?.id ?? chs[0].id;
+            const cleanUrl = new URL(window.location.href);
+            cleanUrl.searchParams.delete("msg");
+            cleanUrl.searchParams.delete("thread");
+            const qs = cleanUrl.searchParams.toString();
+            window.history.replaceState(null, "", `${cleanUrl.pathname}${qs ? `?${qs}` : ""}${cleanUrl.hash}`);
+
+            if (urlThreadId) {
+              setJoinedJam(null);
+              setDetailsTab(null);
+              setOpenThreadId(urlThreadId);
+              if (urlMsgId && urlMsgId !== urlThreadId) {
+                pendingThreadJumpRef.current = { threadId: urlThreadId, messageId: urlMsgId };
+              }
+              void jumpToMessageRef.current?.(
+                { channelId: targetChannelId, messageId: urlThreadId },
+                { keepThread: true },
+              );
+            } else if (urlMsgId) {
+              void jumpToMessageRef.current?.({ channelId: targetChannelId, messageId: urlMsgId });
+            }
+          } else {
+            setActiveChannelId((prev) =>
+              prev && chs.some((c) => c.id === prev) ? prev : (byUrl?.id ?? chs[0].id),
+            );
+          }
         } else {
           setActiveChannelId("");
         }
@@ -1131,10 +1251,24 @@ export function App() {
               return remaining;
             });
           } else {
-            setChannels((prev) =>
-              prev.map((c) => (c.id === ch.id ? { ...c, name: ch.name, topic: ch.topic } : c)),
-            );
+            setChannels((prev) => {
+              if (prev.some((c) => c.id === ch.id)) {
+                return prev.map((c) =>
+                  c.id === ch.id ? { ...c, name: ch.name, topic: ch.topic, archived_at: 0 } : c,
+                );
+              }
+              socketRef.current?.subscribe([ch.id]);
+              return [...prev, { ...ch, archived_at: 0 }];
+            });
           }
+          break;
+        }
+
+        case "workspace.updated": {
+          const ws = payload as Workspace;
+          setWorkspaces((prev) =>
+            prev.map((w) => (w.id === ws.id ? { ...w, name: ws.name } : w)),
+          );
           break;
         }
 
@@ -1569,10 +1703,48 @@ export function App() {
     });
   }, []);
 
+  const showToast = useCallback(
+    (message: string, action?: { label: string; onClick: () => void }) => {
+      if (copyToastTimerRef.current !== null) {
+        window.clearTimeout(copyToastTimerRef.current);
+      }
+      setCopyToast({ id: Date.now(), message, action });
+      copyToastTimerRef.current = window.setTimeout(() => {
+        setCopyToast(null);
+        copyToastTimerRef.current = null;
+      }, action ? 3800 : 2400);
+    },
+    [],
+  );
+
+  const copyMessageLink = useCallback(
+    async (msg: Message, threadRootId?: string) => {
+      if (!workspace) return;
+      const ch = channelsById[msg.channel_id] ?? activeChannel;
+      if (!ch) return;
+      const base = `${window.location.origin}/${encodeURIComponent(workspace.slug)}/c/${encodeURIComponent(ch.name)}`;
+      const params = new URLSearchParams();
+      params.set("msg", msg.id);
+      const effectiveThreadId = threadRootId || msg.thread_root_id || "";
+      if (effectiveThreadId && effectiveThreadId !== msg.id) {
+        params.set("thread", effectiveThreadId);
+      }
+      const url = `${base}?${params.toString()}`;
+      const ok = await copyTextToClipboard(url);
+      if (ok) {
+        showToast("Link copied");
+      }
+    },
+    [workspace, channelsById, activeChannel, showToast],
+  );
+
   useEffect(() => {
     return () => {
       if (highlightTimerRef.current !== null) {
         window.clearTimeout(highlightTimerRef.current);
+      }
+      if (copyToastTimerRef.current !== null) {
+        window.clearTimeout(copyToastTimerRef.current);
       }
     };
   }, []);
@@ -1754,6 +1926,17 @@ export function App() {
     },
     [api, triggerMessageHighlight],
   );
+  jumpToMessageRef.current = jumpToMessage;
+
+  // Trigger highlight & scroll for a deep-linked thread reply once ThreadPanel is mounted with replies
+  useEffect(() => {
+    const pending = pendingThreadJumpRef.current;
+    if (!pending || !openThreadRoot || openThreadRoot.id !== pending.threadId) return;
+    if (threadReplies.some((r) => r.id === pending.messageId)) {
+      pendingThreadJumpRef.current = null;
+      triggerMessageHighlight(pending.messageId);
+    }
+  }, [openThreadRoot, threadReplies, triggerMessageHighlight]);
 
   // Preserve exact scroll offset after prepending older messages
   useLayoutEffect(() => {
@@ -2531,12 +2714,37 @@ export function App() {
   }
 
   async function openDirectMessage(targetActor: Actor) {
+    setMobileSidebarOpen(false);
     if (!api || !workspace || targetActor.id === me?.id) return;
     const dm = await api.createOrGetDm(workspace.id, [targetActor.id]);
     setChannels((prev) => (prev.some((c) => c.id === dm.id) ? prev : [...prev, dm]));
     setMainView("channel");
     setActiveChannelId(dm.id);
     setOpenThreadId(null);
+  }
+
+  function toggleFmtBar() {
+    setShowFmtBar((prev) => {
+      const next = !prev;
+      saveFmtBarVisible(next);
+      return next;
+    });
+  }
+
+  function quoteReplyToComposer(msg: Message) {
+    if (!activeChannelId) return;
+    const fallback = msg.attachments?.[0]?.filename ? `[${msg.attachments[0].filename}]` : "";
+    const nextDraft = prependQuoteReply(draft, msg.body, fallback);
+    setDraft(nextDraft);
+    setComposerCaret(nextDraft.length);
+    setSlashDismissed(false);
+    setTokenDismissed(false);
+    window.requestAnimationFrame(() => {
+      const el = composerInputRef.current;
+      if (!el) return;
+      el.focus();
+      el.setSelectionRange(nextDraft.length, nextDraft.length);
+    });
   }
 
   function wrapComposerSelection(prefix: string, suffix = prefix) {
@@ -2844,8 +3052,16 @@ export function App() {
         setShowSpawnAgent(false);
         return;
       }
+      if (showAdminModal) {
+        setShowAdminModal(false);
+        return;
+      }
       if (showAddMember) {
         setShowAddMember(false);
+        return;
+      }
+      if (forwardingMessage) {
+        setForwardingMessage(null);
         return;
       }
       if (showWsMenu) {
@@ -2859,6 +3075,10 @@ export function App() {
       if (editingMsgId) {
         setEditingMsgId(null);
         setEditingDraft("");
+        return;
+      }
+      if (mobileSidebarOpen) {
+        setMobileSidebarOpen(false);
         return;
       }
       if (openThreadId) {
@@ -2928,8 +3148,12 @@ export function App() {
     );
   }
 
-  const roomChannels = channels.filter((c) => c.kind === "public" || c.kind === "private");
-  const dmChannels = channels.filter((c) => c.kind === "dm" || c.kind === "group_dm");
+  const starredChannels = channels.filter((c) => starredChannelIds.has(c.id));
+  const roomChannels = channels.filter(
+    (c) => (c.kind === "public" || c.kind === "private") && !starredChannelIds.has(c.id),
+  );
+  const allDmChannels = channels.filter((c) => c.kind === "dm" || c.kind === "group_dm");
+  const dmChannels = allDmChannels.filter((c) => !starredChannelIds.has(c.id));
   const humans = actors.filter((a) => a.kind === "human");
   const agents = actors.filter((a) => a.kind === "agent");
   const typingNames = Object.keys(typingByChannel[activeChannelId] ?? {}).map(
@@ -2937,11 +3161,127 @@ export function App() {
   );
   const hasDrawer = Boolean(joinedJam || openThreadRoot || (detailsTab && activeChannel && mainView === "channel"));
 
+  async function toggleStarChannel(channelId: string) {
+    if (!api) return;
+    const wasStarred = starredChannelIds.has(channelId);
+    setStarredChannelIds((prev) => {
+      const next = new Set(prev);
+      if (wasStarred) next.delete(channelId);
+      else next.add(channelId);
+      return next;
+    });
+    try {
+      if (wasStarred) {
+        await api.unstarChannel(channelId);
+      } else {
+        await api.starChannel(channelId);
+      }
+    } catch {
+      setStarredChannelIds((prev) => {
+        const next = new Set(prev);
+        if (wasStarred) next.add(channelId);
+        else next.delete(channelId);
+        return next;
+      });
+    }
+  }
+
+  function renderSidebarChannel(ch: Channel) {
+    const unread = unreadByChannel[ch.id] ?? 0;
+    const liveJam = activeJamByChannel[ch.id];
+    const isMuted = mutedSet.has(ch.id);
+    const isActive = mainView === "channel" && ch.id === activeChannelId;
+    const hasDraft = !isActive && draftChannelIds.has(ch.id);
+    const isDm = ch.kind === "dm" || ch.kind === "group_dm";
+
+    if (isDm) {
+      const isGroupDm = ch.kind === "group_dm";
+      const participantCount = getDmParticipantCount(ch);
+      const peerIds = getDmPeerIds(ch, me?.id);
+      const singlePeer = !isGroupDm && peerIds.length === 1 ? actorsById[peerIds[0]] : undefined;
+      const dmDotClass = singlePeer
+        ? onlineActorIds.has(singlePeer.id)
+          ? "online"
+          : singlePeer.kind === "agent"
+            ? "agent"
+            : "offline"
+        : peerIds.some((id) => onlineActorIds.has(id))
+          ? "online"
+          : "offline";
+      const dmDotTitle =
+        dmDotClass === "online" ? "Online" : dmDotClass === "agent" ? "AI Agent" : "Offline";
+      return (
+        <button
+          key={ch.id}
+          type="button"
+          className={`nav-item ${isActive ? "active" : ""} ${isMuted ? "muted" : ""}`}
+          onClick={() => {
+            setMainView("channel");
+            setActiveChannelId(ch.id);
+            setOpenThreadId(null);
+            setMobileSidebarOpen(false);
+          }}
+        >
+          <span className="dm-icon-wrap" title={isGroupDm ? `Group DM · ${dmDotTitle}` : dmDotTitle}>
+            {isGroupDm ? <Users size={14} /> : <MessageCircle size={14} />}
+            <span className={`presence-dot sm ${dmDotClass}`} />
+          </span>
+          <span className="nav-label">{ch.name}</span>
+          {participantCount > 2 && (
+            <span className="dm-count-badge" title={`${participantCount} participants`}>
+              {participantCount}
+            </span>
+          )}
+          {hasDraft && (
+            <span className="draft-icon" title="Unsent draft" aria-label="Unsent draft">
+              <Pencil size={11} />
+            </span>
+          )}
+          {isMuted && <BellOff size={12} className="muted-icon" />}
+          {liveJam && <Radio size={13} color="#22c55e" />}
+          {unread > 0 && <span className={`unread-pill ${isMuted ? "muted" : ""}`}>{unread}</span>}
+        </button>
+      );
+    }
+
+    return (
+      <button
+        key={ch.id}
+        type="button"
+        className={`nav-item ${isActive ? "active" : ""} ${isMuted ? "muted" : ""}`}
+        onClick={() => {
+          setMainView("channel");
+          setActiveChannelId(ch.id);
+          setOpenThreadId(null);
+          setMobileSidebarOpen(false);
+        }}
+      >
+        {ch.kind === "private" ? <Lock size={14} /> : <Hash size={14} />}
+        <span className="nav-label">{ch.name}</span>
+        {hasDraft && (
+          <span className="draft-icon" title="Unsent draft" aria-label="Unsent draft">
+            <Pencil size={11} />
+          </span>
+        )}
+        {isMuted && <BellOff size={12} className="muted-icon" />}
+        {liveJam && <Radio size={13} color="#22c55e" />}
+        {unread > 0 && <span className={`unread-pill ${isMuted ? "muted" : ""}`}>{unread}</span>}
+      </button>
+    );
+  }
+
   return (
     <div className={`app-shell ${hasDrawer ? "with-drawer" : ""} ${sidebarCollapsed ? "sidebar-collapsed" : ""}`}>
+      {mobileSidebarOpen && (
+        <div
+          className="mobile-sidebar-backdrop"
+          aria-hidden="true"
+          onClick={() => setMobileSidebarOpen(false)}
+        />
+      )}
       {/* Left Sidebar */}
-      {!sidebarCollapsed && (
-      <aside className="sidebar">
+      {(!sidebarCollapsed || mobileSidebarOpen) && (
+      <aside className={`sidebar ${mobileSidebarOpen ? "mobile-open" : ""}`}>
         <div className="sidebar-header" ref={wsMenuRef}>
           <button
             type="button"
@@ -2955,6 +3295,15 @@ export function App() {
             </span>
             <span className="ws-trigger-name">{workspace?.name ?? "Loading..."}</span>
             <ChevronDown size={15} className={`ws-trigger-caret ${showWsMenu ? "open" : ""}`} />
+          </button>
+          <button
+            type="button"
+            className="icon-btn mobile-sidebar-close"
+            title="Close navigation"
+            aria-label="Close navigation"
+            onClick={() => setMobileSidebarOpen(false)}
+          >
+            <X size={16} />
           </button>
 
           {showWsMenu && (
@@ -2970,6 +3319,7 @@ export function App() {
                     className={`ws-menu-item ${active ? "active" : ""}`}
                     onClick={() => {
                       setShowWsMenu(false);
+                      setMobileSidebarOpen(false);
                       if (w.id !== workspace?.id) {
                         setActiveWorkspaceId(w.id);
                         setActiveChannelId("");
@@ -2979,6 +3329,7 @@ export function App() {
                         setMainView("channel");
                         setActivityItems([]);
                         setBookmarks([]);
+                        setStarredChannelIds(new Set());
                         setCustomEmoji([]);
                       }
                     }}
@@ -3000,6 +3351,21 @@ export function App() {
                 className="ws-menu-link ws-menu-action"
                 onClick={() => {
                   setShowWsMenu(false);
+                  setShowAdminModal(true);
+                }}
+              >
+                <span style={{ display: "inline-flex", alignItems: "center", gap: 7 }}>
+                  <Shield size={13} />
+                  <span>Workspace &amp; Agent Admin</span>
+                </span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                className="ws-menu-link ws-menu-action"
+                onClick={() => {
+                  setShowWsMenu(false);
+                  setMobileSidebarOpen(false);
                   setShowCustomEmoji(true);
                 }}
               >
@@ -3035,7 +3401,10 @@ export function App() {
         <button
           type="button"
           className="sidebar-search-btn"
-          onClick={() => setQuickSwitcherMode("all")}
+          onClick={() => {
+            setMobileSidebarOpen(false);
+            setQuickSwitcherMode("all");
+          }}
           title="Quick Switcher (⌘K) · Search messages (⌘G)"
         >
           <span style={{ display: "flex", alignItems: "center", gap: 7 }}>
@@ -3052,6 +3421,7 @@ export function App() {
               setMainView("threads");
               setOpenThreadId(null);
               setDetailsTab(null);
+              setMobileSidebarOpen(false);
             }}
             title="All your threads (⌘⇧T)"
           >
@@ -3065,6 +3435,7 @@ export function App() {
             onClick={() => {
               setMainView("activity");
               setOpenThreadId(null);
+              setMobileSidebarOpen(false);
             }}
             title="Mentions and reactions"
           >
@@ -3078,6 +3449,7 @@ export function App() {
             onClick={() => {
               setMainView("later");
               setOpenThreadId(null);
+              setMobileSidebarOpen(false);
             }}
             title="Saved messages for later"
           >
@@ -3086,42 +3458,33 @@ export function App() {
             {bookmarks.length > 0 && <span className="nav-count-pill">{bookmarks.length}</span>}
           </button>
 
-          <div className="section-header" style={{ marginTop: 8 }}>
+          {starredChannels.length > 0 && (
+            <>
+              <div className="section-header" style={{ marginTop: 8 }}>
+                <span className="section-header-label">
+                  <Star size={11} className="starred-section-icon" fill="currentColor" />
+                  <span>Starred</span>
+                </span>
+              </div>
+              {starredChannels.map((ch) => renderSidebarChannel(ch))}
+            </>
+          )}
+
+          <div className="section-header" style={{ marginTop: starredChannels.length > 0 ? 10 : 8 }}>
             <span>Channels</span>
-            <button type="button" className="icon-btn" title="New Channel" onClick={() => setShowNewChannel(true)}>
+            <button
+              type="button"
+              className="icon-btn"
+              title="New Channel"
+              onClick={() => {
+                setMobileSidebarOpen(false);
+                setShowNewChannel(true);
+              }}
+            >
               <Plus size={14} />
             </button>
           </div>
-          {roomChannels.map((ch) => {
-            const unread = unreadByChannel[ch.id] ?? 0;
-            const liveJam = activeJamByChannel[ch.id];
-            const isMuted = mutedSet.has(ch.id);
-            const isActive = mainView === "channel" && ch.id === activeChannelId;
-            const hasDraft = !isActive && draftChannelIds.has(ch.id);
-            return (
-              <button
-                key={ch.id}
-                type="button"
-                className={`nav-item ${isActive ? "active" : ""} ${isMuted ? "muted" : ""}`}
-                onClick={() => {
-                  setMainView("channel");
-                  setActiveChannelId(ch.id);
-                  setOpenThreadId(null);
-                }}
-              >
-                {ch.kind === "private" ? <Lock size={14} /> : <Hash size={14} />}
-                <span className="nav-label">{ch.name}</span>
-                {hasDraft && (
-                  <span className="draft-icon" title="Unsent draft" aria-label="Unsent draft">
-                    <Pencil size={11} />
-                  </span>
-                )}
-                {isMuted && <BellOff size={12} className="muted-icon" />}
-                {liveJam && <Radio size={13} color="#22c55e" />}
-                {unread > 0 && <span className={`unread-pill ${isMuted ? "muted" : ""}`}>{unread}</span>}
-              </button>
-            );
-          })}
+          {roomChannels.map((ch) => renderSidebarChannel(ch))}
 
           <div className="section-header" style={{ marginTop: 10 }}>
             <span>Direct Messages</span>
@@ -3129,73 +3492,34 @@ export function App() {
               type="button"
               className="icon-btn"
               title="New Direct Message or Group DM"
-              onClick={() => setShowNewDm(true)}
+              onClick={() => {
+                setMobileSidebarOpen(false);
+                setShowNewDm(true);
+              }}
             >
               <Plus size={14} />
             </button>
           </div>
-          {dmChannels.length === 0 ? (
+          {allDmChannels.length === 0 ? (
             <div style={{ padding: "4px 8px", fontSize: 12, color: "var(--text-muted)" }}>
               No DMs yet — click + to start a DM or Group DM.
             </div>
           ) : (
-            dmChannels.map((ch) => {
-              const unread = unreadByChannel[ch.id] ?? 0;
-              const isMuted = mutedSet.has(ch.id);
-              const isActive = mainView === "channel" && ch.id === activeChannelId;
-              const hasDraft = !isActive && draftChannelIds.has(ch.id);
-              const isGroupDm = ch.kind === "group_dm";
-              const participantCount = getDmParticipantCount(ch);
-              const peerIds = getDmPeerIds(ch, me?.id);
-              const singlePeer = !isGroupDm && peerIds.length === 1 ? actorsById[peerIds[0]] : undefined;
-              const dmDotClass = singlePeer
-                ? onlineActorIds.has(singlePeer.id)
-                  ? "online"
-                  : singlePeer.kind === "agent"
-                    ? "agent"
-                    : "offline"
-                : peerIds.some((id) => onlineActorIds.has(id))
-                  ? "online"
-                  : "offline";
-              const dmDotTitle =
-                dmDotClass === "online" ? "Online" : dmDotClass === "agent" ? "AI Agent" : "Offline";
-              return (
-                <button
-                  key={ch.id}
-                  type="button"
-                  className={`nav-item ${isActive ? "active" : ""} ${isMuted ? "muted" : ""}`}
-                  onClick={() => {
-                    setMainView("channel");
-                    setActiveChannelId(ch.id);
-                    setOpenThreadId(null);
-                  }}
-                >
-                  <span className="dm-icon-wrap" title={isGroupDm ? `Group DM · ${dmDotTitle}` : dmDotTitle}>
-                    {isGroupDm ? <Users size={14} /> : <MessageCircle size={14} />}
-                    <span className={`presence-dot sm ${dmDotClass}`} />
-                  </span>
-                  <span className="nav-label">{ch.name}</span>
-                  {participantCount > 2 && (
-                    <span className="dm-count-badge" title={`${participantCount} participants`}>
-                      {participantCount}
-                    </span>
-                  )}
-                  {hasDraft && (
-                    <span className="draft-icon" title="Unsent draft" aria-label="Unsent draft">
-                      <Pencil size={11} />
-                    </span>
-                  )}
-                  {isMuted && <BellOff size={12} className="muted-icon" />}
-                  {unread > 0 && <span className={`unread-pill ${isMuted ? "muted" : ""}`}>{unread}</span>}
-                </button>
-              );
-            })
+            dmChannels.map((ch) => renderSidebarChannel(ch))
           )}
 
           <div className="section-header" style={{ marginTop: 10 }}>
             <span>AI Agents ({agents.length})</span>
             {me?.kind === "human" && (
-              <button type="button" className="icon-btn" title="Spawn AI Agent" onClick={() => setShowSpawnAgent(true)}>
+              <button
+                type="button"
+                className="icon-btn"
+                title="Spawn AI Agent"
+                onClick={() => {
+                  setMobileSidebarOpen(false);
+                  setShowSpawnAgent(true);
+                }}
+              >
                 <Plus size={14} />
               </button>
             )}
@@ -3362,7 +3686,10 @@ export function App() {
               type="button"
               className="icon-btn"
               title="Keyboard Shortcuts (? or ⌘/)"
-              onClick={() => setShowShortcuts(true)}
+              onClick={() => {
+                setMobileSidebarOpen(false);
+                setShowShortcuts(true);
+              }}
             >
               <HelpCircle size={15} />
             </button>
@@ -3383,6 +3710,7 @@ export function App() {
           customEmojiMap={customEmojiMap}
           sidebarCollapsed={sidebarCollapsed}
           onShowSidebar={() => setSidebarCollapsed(false)}
+          onOpenMobileMenu={openMobileMenu}
           onRefresh={() => void refreshThreads()}
           onOpenChannel={(cid) => {
             setMainView("channel");
@@ -3431,6 +3759,7 @@ export function App() {
           customEmojiMap={customEmojiMap}
           sidebarCollapsed={sidebarCollapsed}
           onShowSidebar={() => setSidebarCollapsed(false)}
+          onOpenMobileMenu={openMobileMenu}
           onRefresh={() => void refreshActivity()}
           onJumpToItem={(item) => {
             setMainView("channel");
@@ -3469,6 +3798,7 @@ export function App() {
           customEmojiMap={customEmojiMap}
           sidebarCollapsed={sidebarCollapsed}
           onShowSidebar={() => setSidebarCollapsed(false)}
+          onOpenMobileMenu={openMobileMenu}
           onRefresh={() => void refreshBookmarks()}
           onJumpToBookmark={(bm) => {
             setMainView("channel");
@@ -3501,10 +3831,19 @@ export function App() {
       <main className="main-stage" onDragOver={(e) => e.preventDefault()} onDrop={handleDrop}>
         <header className="channel-header">
           <div className="channel-title-wrap">
+            <button
+              type="button"
+              className="icon-btn mobile-menu-btn"
+              title="Open navigation"
+              aria-label="Open navigation"
+              onClick={openMobileMenu}
+            >
+              <Menu size={18} />
+            </button>
             {sidebarCollapsed && (
               <button
                 type="button"
-                className="icon-btn"
+                className="icon-btn desktop-sidebar-toggle"
                 title="Show Sidebar (⌘⇧D)"
                 onClick={() => setSidebarCollapsed(false)}
               >
@@ -3534,6 +3873,27 @@ export function App() {
                   <span>{getDmParticipantCount(activeChannel)}</span>
                 </button>
               )}
+            {activeChannel && (
+              <button
+                type="button"
+                className={`star-btn ${starredChannelIds.has(activeChannel.id) ? "starred" : ""}`}
+                aria-pressed={starredChannelIds.has(activeChannel.id)}
+                title={
+                  starredChannelIds.has(activeChannel.id)
+                    ? activeChannel.kind === "dm" || activeChannel.kind === "group_dm"
+                      ? "Unstar conversation"
+                      : "Unstar channel"
+                    : activeChannel.kind === "dm" || activeChannel.kind === "group_dm"
+                      ? "Star conversation"
+                      : "Star channel"
+                }
+                onClick={() => {
+                  void toggleStarChannel(activeChannel.id);
+                }}
+              >
+                <Star size={15} fill={starredChannelIds.has(activeChannel.id) ? "currentColor" : "none"} />
+              </button>
+            )}
             {activeChannel?.topic && <span className="channel-topic">— {activeChannel.topic}</span>}
           </div>
 
@@ -3604,16 +3964,23 @@ export function App() {
                 </button>
               )}
               {(activeChannel.kind === "public" || activeChannel.kind === "private") && (
-                <button type="button" className="btn btn-sm" onClick={() => setShowAddMember(true)}>
-                  <UserPlus size={14} /> Add Member
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  title="Add Member"
+                  onClick={() => setShowAddMember(true)}
+                >
+                  <UserPlus size={14} /> <span className="header-btn-label">Add Member</span>
                 </button>
               )}
               <button
                 type="button"
                 className={`btn btn-sm ${activeJamInChannel ? "btn-green" : ""}`}
+                title={activeJamInChannel ? "Join Live Jam" : "Start Jam"}
                 onClick={() => void handleStartOrJoinJam()}
               >
-                <Radio size={14} /> {activeJamInChannel ? "Join Live Jam" : "Start Jam"}
+                <Radio size={14} />{" "}
+                <span className="header-btn-label">{activeJamInChannel ? "Join Live Jam" : "Start Jam"}</span>
               </button>
               <button
                 type="button"
@@ -3891,7 +4258,7 @@ export function App() {
                         <button
                           key={emoji}
                           type="button"
-                          className="icon-btn"
+                          className="icon-btn msg-quick-react"
                           title={`React ${emoji}`}
                           onClick={() => void toggleReaction(msg.id, emoji)}
                         >
@@ -3926,6 +4293,30 @@ export function App() {
                       </button>
                       <button
                         type="button"
+                        className="icon-btn"
+                        title="Forward message"
+                        onClick={() => setForwardingMessage(msg)}
+                      >
+                        <Forward size={14} />
+                      </button>
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        title="Copy link to message"
+                        onClick={() => void copyMessageLink(msg)}
+                      >
+                        <Link2 size={14} />
+                      </button>
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        title="Quote reply"
+                        onClick={() => quoteReplyToComposer(msg)}
+                      >
+                        <Quote size={14} />
+                      </button>
+                      <button
+                        type="button"
                         className={`icon-btn ${isPinned ? "pin-active" : ""}`}
                         title={isPinned ? "Unpin Message" : "Pin Message"}
                         onClick={() => void togglePinMessage(msg.id)}
@@ -3942,27 +4333,27 @@ export function App() {
                         <Bookmark size={14} fill={isBookmarked ? "currentColor" : "none"} />
                       </button>
                       {msg.author_id === me?.id && (
-                        <>
-                          <button
-                            type="button"
-                            className="icon-btn"
-                            title="Edit Message"
-                            onClick={() => {
-                              setEditingMsgId(msg.id);
-                              setEditingDraft(msg.body);
-                            }}
-                          >
-                            <Pencil size={13} />
-                          </button>
-                          <button
-                            type="button"
-                            className="icon-btn"
-                            title="Delete Message"
-                            onClick={() => void api?.deleteMessage(msg.id)}
-                          >
-                            <Trash2 size={14} />
-                          </button>
-                        </>
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          title="Edit Message"
+                          onClick={() => {
+                            setEditingMsgId(msg.id);
+                            setEditingDraft(msg.body);
+                          }}
+                        >
+                          <Pencil size={13} />
+                        </button>
+                      )}
+                      {(msg.author_id === me?.id || isWorkspaceAdmin) && (
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          title={msg.author_id === me?.id ? "Delete Message" : "Moderate: Delete Message"}
+                          onClick={() => void api?.deleteMessage(msg.id)}
+                        >
+                          <Trash2 size={14} />
+                        </button>
                       )}
                       {isEmojiOpen && (
                         <EmojiPicker
@@ -4246,6 +4637,19 @@ export function App() {
               ))}
             </div>
           )}
+          {showFmtBar && (
+            <FormattingToolbar
+              textareaRef={composerInputRef}
+              value={draft}
+              disabled={!activeChannel}
+              onChange={(next, nextCaret) => {
+                setDraft(next);
+                setComposerCaret(nextCaret ?? next.length);
+                setSlashDismissed(false);
+                setTokenDismissed(false);
+              }}
+            />
+          )}
           <div className="composer-box">
             <input
               ref={fileInputRef}
@@ -4276,6 +4680,18 @@ export function App() {
               }
             >
               <Smile size={15} />
+            </button>
+            <button
+              type="button"
+              className={`icon-btn fmt-toggle-btn ${showFmtBar ? "active" : ""}`}
+              title={showFmtBar ? "Hide formatting toolbar" : "Show formatting toolbar"}
+              aria-label="Toggle formatting toolbar"
+              aria-pressed={showFmtBar}
+              disabled={!activeChannel}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={toggleFmtBar}
+            >
+              Aa
             </button>
             <textarea
               ref={composerInputRef}
@@ -4393,6 +4809,7 @@ export function App() {
           actorsById={actorsById}
           reactionsByMsg={reactionsByMsg}
           meId={me?.id}
+          canModerate={isWorkspaceAdmin}
           draft={getDraftText(drafts, threadDraftKey(openThreadRoot.id))}
           onDraftChange={(rootId, text) => setDraftForKey(threadDraftKey(rootId), text)}
           onClearDraft={(rootId) => clearDraftForKey(threadDraftKey(rootId))}
@@ -4426,6 +4843,9 @@ export function App() {
           }}
           onDismissUnfurls={dismissUnfurls}
           onOpenImage={(att) => openImageLightbox(att)}
+          highlightedMsgId={highlightedMsgId}
+          onCopyLink={(msg, threadRootId) => void copyMessageLink(msg, threadRootId)}
+          onForwardMessage={(msg) => setForwardingMessage(msg)}
           onSendReply={async (body, opts) => {
             const reply = await api.postMessage(openThreadRoot.channel_id, body, {
               thread_root_id: openThreadRoot.id,
@@ -4434,6 +4854,8 @@ export function App() {
             });
             setThreadReplies((prev) => (prev.some((r) => r.id === reply.id) ? prev : [...prev, reply]));
           }}
+          showFmtBar={showFmtBar}
+          onToggleFmtBar={toggleFmtBar}
           onClose={() => setOpenThreadId(null)}
         />
       ) : detailsTab && activeChannel && api && mainView === "channel" ? (
@@ -4501,6 +4923,39 @@ export function App() {
             setOpenThreadId(null);
           }}
           onClose={() => setShowNewDm(false)}
+        />
+      )}
+
+      {showAdminModal && api && workspace && (
+        <AdminModal
+          api={api}
+          workspace={workspace}
+          me={me}
+          isAdmin={isWorkspaceAdmin}
+          actors={actors}
+          actorsById={actorsById}
+          onOpenSpawnAgent={() => setShowSpawnAgent(true)}
+          onActorRevoked={(revokedIds) => {
+            const set = new Set(revokedIds);
+            setActors((prev) =>
+              prev.map((a) => (set.has(a.id) ? { ...a, status: "revoked" } : a)),
+            );
+          }}
+          onChannelUnarchived={(ch) => {
+            setChannels((prev) => {
+              if (prev.some((c) => c.id === ch.id)) {
+                return prev.map((c) => (c.id === ch.id ? { ...ch, archived_at: 0 } : c));
+              }
+              return [...prev, { ...ch, archived_at: 0 }];
+            });
+            socketRef.current?.subscribe([ch.id]);
+          }}
+          onWorkspaceUpdated={(updated) => {
+            setWorkspaces((prev) =>
+              prev.map((w) => (w.id === updated.id ? { ...w, name: updated.name } : w)),
+            );
+          }}
+          onClose={() => setShowAdminModal(false)}
         />
       )}
 
@@ -4582,6 +5037,46 @@ export function App() {
         />
       )}
 
+      {forwardingMessage && api && (
+        <ForwardMessageModal
+          api={api}
+          message={forwardingMessage}
+          sourceChannel={channelsById[forwardingMessage.channel_id] ?? activeChannel ?? undefined}
+          author={actorsById[forwardingMessage.author_id]}
+          channels={channels}
+          actors={actors}
+          meId={me?.id}
+          onForwarded={(targetChannel, posted) => {
+            setMessagesByChannel((prev) => {
+              const list = prev[targetChannel.id];
+              if (!list || list.some((m) => m.id === posted.id)) return prev;
+              return { ...prev, [targetChannel.id]: [...list, posted] };
+            });
+            const label =
+              targetChannel.kind === "dm" || targetChannel.kind === "group_dm"
+                ? targetChannel.name
+                : `#${targetChannel.name}`;
+            showToast(
+              `Forwarded to ${label}`,
+              targetChannel.id !== activeChannelId
+                ? {
+                    label: "View",
+                    onClick: () => {
+                      setCopyToast(null);
+                      void jumpToMessage({
+                        channelId: targetChannel.id,
+                        messageId: posted.id,
+                        seq: posted.seq,
+                      });
+                    },
+                  }
+                : undefined,
+            );
+          }}
+          onClose={() => setForwardingMessage(null)}
+        />
+      )}
+
       {showSearch && api && workspace && (
         <SearchModal
           api={api}
@@ -4594,6 +5089,22 @@ export function App() {
             setSearchInitialQuery("");
           }}
         />
+      )}
+
+      {copyToast && (
+        <div key={copyToast.id} className="copy-toast" role="status" aria-live="polite">
+          <Check size={14} className="copy-toast-icon" />
+          <span>{copyToast.message}</span>
+          {copyToast.action && (
+            <button
+              type="button"
+              className="copy-toast-action"
+              onClick={copyToast.action.onClick}
+            >
+              {copyToast.action.label}
+            </button>
+          )}
+        </div>
       )}
 
       {reminderToasts.length > 0 && (

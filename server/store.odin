@@ -83,12 +83,14 @@ Store :: struct {
 	jam_transcripts:       [dynamic]protocol.Jam_Transcript,
 	push_devices:          map[string]protocol.Push_Device,
 	bookmarks:             map[string]Bookmark_Record, // key: "<actor_id>:<message_id>"
+	channel_stars:         map[string]i64, // key: "<actor_id>:<channel_id>" -> created_at
 	notif_prefs:           map[string]Notif_Pref_Record, // key: "<actor_id>:<channel_id>"
 	unfurls:               map[string][dynamic]protocol.Link_Unfurl, // key: message_id
 	unfurls_dismissed:     map[string]bool, // key: message_id
 	custom_emoji:          map[string]protocol.Custom_Emoji, // key: "<workspace_id>:<shortcode>"
 	reminders:             map[string]protocol.Reminder,
 	scheduled_messages:    map[string]protocol.Scheduled_Message,
+	audit_logs:            [dynamic]protocol.Audit_Log_Entry,
 	events:                [dynamic]protocol.Event,
 }
 
@@ -116,12 +118,14 @@ store_init :: proc(s: ^Store, database_url := "") -> (err_msg: string) {
 	s.jam_transcripts = make([dynamic]protocol.Jam_Transcript)
 	s.push_devices = make(map[string]protocol.Push_Device)
 	s.bookmarks = make(map[string]Bookmark_Record)
+	s.channel_stars = make(map[string]i64)
 	s.notif_prefs = make(map[string]Notif_Pref_Record)
 	s.unfurls = make(map[string][dynamic]protocol.Link_Unfurl)
 	s.unfurls_dismissed = make(map[string]bool)
 	s.custom_emoji = make(map[string]protocol.Custom_Emoji)
 	s.reminders = make(map[string]protocol.Reminder)
 	s.scheduled_messages = make(map[string]protocol.Scheduled_Message)
+	s.audit_logs = make([dynamic]protocol.Audit_Log_Entry)
 	s.events = make([dynamic]protocol.Event)
 
 	if database_url != "" {
@@ -171,6 +175,7 @@ store_destroy :: proc(s: ^Store) {
 	delete(s.jam_transcripts)
 	delete(s.push_devices)
 	delete(s.bookmarks)
+	delete(s.channel_stars)
 	delete(s.notif_prefs)
 	for _, ulist in s.unfurls {
 		delete(ulist)
@@ -180,6 +185,7 @@ store_destroy :: proc(s: ^Store) {
 	delete(s.custom_emoji)
 	delete(s.reminders)
 	delete(s.scheduled_messages)
+	delete(s.audit_logs)
 	delete(s.events)
 }
 
@@ -451,6 +457,14 @@ store_create_agent :: proc(
 	}
 
 	token := issue_token_locked(s, workspace_id, agent.id, "agent-primary")
+	_ = record_audit_log_locked(
+		s,
+		workspace_id,
+		owner.id,
+		"agent.created",
+		agent.id,
+		fmt.tprintf("Spawned agent @%s (%s)", agent.handle, agent.display_name),
+	)
 	return Agent_Result{actor = agent, token = token}, ""
 }
 
@@ -473,6 +487,11 @@ store_revoke_actor :: proc(
 	target, ok := s.actors[target_id]
 	if !ok || target.workspace_id != workspace_id {
 		return nil, "actor not found"
+	}
+	is_self := target.id == requester.id
+	is_own_agent := target.kind == "agent" && target.owner_actor_id == requester.id
+	if !is_self && !is_own_agent && !actor_is_workspace_admin_locked(s, requester) {
+		return nil, "forbidden: workspace admin or owner required"
 	}
 
 	ids := make([dynamic]string, allocator)
@@ -505,6 +524,15 @@ store_revoke_actor :: proc(
 			{target_id, now_str},
 		)
 	}
+
+	_ = record_audit_log_locked(
+		s,
+		workspace_id,
+		requester.id,
+		"actor.revoked",
+		target_id,
+		fmt.tprintf("Revoked %s @%s (%d actor(s))", target.kind, target.handle, len(ids)),
+	)
 
 	return ids[:], ""
 }
@@ -639,7 +667,11 @@ store_update_channel :: proc(
 	defer sync.mutex_unlock(&s.mu)
 
 	existing, ok := s.channels[channel_id]
-	if !ok || !can_access_channel_locked(s, actor, existing) {
+	if !ok {
+		return {}, {}, "channel not found"
+	}
+	is_admin := existing.workspace_id == actor.workspace_id && actor_is_workspace_admin_locked(s, actor)
+	if !can_access_channel_locked(s, actor, existing) && !(is_admin && has_archived) {
 		return {}, {}, "channel not found"
 	}
 	is_dm := existing.kind == "dm" || existing.kind == "group_dm"
@@ -656,6 +688,7 @@ store_update_channel :: proc(
 	if has_topic {
 		existing.topic = strings.clone(strings.trim_space(topic))
 	}
+	archived_action := ""
 	if has_archived {
 		if is_dm {
 			return {}, {}, "cannot archive a direct message"
@@ -663,7 +696,13 @@ store_update_channel :: proc(
 		if archived && existing.name == "general" {
 			return {}, {}, "cannot archive #general"
 		}
-		existing.archived_at = protocol.now_unix() if archived else 0
+		if archived {
+			existing.archived_at = protocol.now_unix()
+			archived_action = "channel.archived"
+		} else {
+			existing.archived_at = 0
+			archived_action = "channel.unarchived"
+		}
 	}
 	s.channels[channel_id] = existing
 
@@ -676,6 +715,15 @@ store_update_channel :: proc(
 		); r != nil {
 			pq.PQclear(r)
 		}
+	}
+
+	if archived_action != "" {
+		detail := fmt.tprintf(
+			"%s #%s",
+			"Archived" if archived_action == "channel.archived" else "Unarchived",
+			existing.name,
+		)
+		_ = record_audit_log_locked(s, existing.workspace_id, actor.id, archived_action, existing.id, detail)
 	}
 
 	evt = append_event_locked(s, existing.workspace_id, existing.id, actor.id, "channel.updated", existing)
@@ -745,6 +793,7 @@ store_list_channels :: proc(
 	actor: protocol.Actor,
 	workspace_id: string,
 	allocator := context.temp_allocator,
+	include_archived := false,
 ) -> []protocol.Channel {
 	sync.mutex_lock(&s.mu)
 	defer sync.mutex_unlock(&s.mu)
@@ -753,11 +802,16 @@ store_list_channels :: proc(
 	if actor.workspace_id != workspace_id {
 		return out[:]
 	}
+	is_admin := include_archived && actor_is_workspace_admin_locked(s, actor)
 	for _, ch in s.channels {
-		if ch.archived_at != 0 {
+		if ch.workspace_id != workspace_id {
 			continue
 		}
-		if can_access_channel_locked(s, actor, ch) {
+		if ch.archived_at != 0 && !include_archived {
+			continue
+		}
+		can_see := can_access_channel_locked(s, actor, ch) || (is_admin && ch.archived_at != 0 && ch.kind != "dm" && ch.kind != "group_dm")
+		if can_see {
 			enriched := ch
 			rc_key := fmt.tprintf("%s:%s", actor.id, ch.id)
 			last_read: i64 = 0
@@ -806,7 +860,7 @@ sanitize_filename :: proc(name: string, allocator := context.temp_allocator) -> 
 	return res if res != "" else "file"
 }
 
-MAX_UPLOAD_BYTES :: 50 * 1024 * 1024
+MAX_UPLOAD_BYTES :: DEFAULT_MAX_UPLOAD_BYTES
 
 Upload_Result :: struct {
 	attachment:   protocol.Attachment `json:"attachment"`,
@@ -824,6 +878,7 @@ store_create_upload :: proc(
 	width: i32,
 	height: i32,
 	s3_cfg: protocol.S3_Config,
+	max_upload_bytes: i64 = MAX_UPLOAD_BYTES,
 ) -> (
 	res: Upload_Result,
 	err_msg: string,
@@ -838,8 +893,23 @@ store_create_upload :: proc(
 	if filename == "" {
 		return {}, "filename is required"
 	}
-	if byte_size < 0 || byte_size > MAX_UPLOAD_BYTES {
-		return {}, "file exceeds 50 MiB limit"
+	if byte_size < 0 {
+		return {}, "byte_size must be non-negative"
+	}
+	limit := max_upload_bytes if max_upload_bytes > 0 else MAX_UPLOAD_BYTES
+	if byte_size > limit {
+		return {}, "file exceeds maximum upload size"
+	}
+	if ws, wok := s.workspaces[ch.workspace_id]; wok && ws.storage_limit_bytes > 0 {
+		used: i64 = 0
+		for _, existing in s.attachments {
+			if existing.workspace_id == ch.workspace_id {
+				used += existing.byte_size
+			}
+		}
+		if byte_size > ws.storage_limit_bytes - used {
+			return {}, "workspace storage quota exceeded"
+		}
 	}
 
 	now := protocol.now_unix()
@@ -1370,8 +1440,10 @@ store_delete_message :: proc(
 	if !ok || m.workspace_id != actor.workspace_id || m.deleted_at != 0 {
 		return {}, "message not found"
 	}
-	if m.author_id != actor.id {
-		return {}, "forbidden: only author can delete message"
+	is_author := m.author_id == actor.id
+	is_moderated := !is_author && actor_is_workspace_admin_locked(s, actor)
+	if !is_author && !is_moderated {
+		return {}, "forbidden: only author or workspace admin can delete message"
 	}
 	m.deleted_at = protocol.now_unix()
 	s.messages[message_id] = m
@@ -1399,6 +1471,25 @@ store_delete_message :: proc(
 				pq.PQclear(r)
 			}
 		}
+	}
+
+	if is_moderated {
+		author_label := m.author_id
+		if author, aok := s.actors[m.author_id]; aok {
+			author_label = fmt.tprintf("@%s", author.handle)
+		}
+		ch_label := m.channel_id
+		if ch, cok := s.channels[m.channel_id]; cok {
+			ch_label = fmt.tprintf("#%s", ch.name)
+		}
+		_ = record_audit_log_locked(
+			s,
+			m.workspace_id,
+			actor.id,
+			"message.moderated_delete",
+			m.id,
+			fmt.tprintf("Deleted message by %s in %s", author_label, ch_label),
+		)
 	}
 
 	Payload :: struct {
@@ -1563,15 +1654,32 @@ store_search :: proc(
 	defer sync.mutex_unlock(&s.mu)
 
 	hits := make([dynamic]protocol.Search_Hit, allocator)
-	q := strings.to_lower(strings.trim_space(query), context.temp_allocator)
-	if q == "" || actor.workspace_id != workspace_id {
+	if actor.workspace_id != workspace_id {
+		return hits[:]
+	}
+
+	parsed := parse_search_query(query, context.temp_allocator)
+	if search_query_is_empty(parsed) {
 		return hits[:]
 	}
 
 	if s.pg != nil {
-		if pg_hits, pg_ok := pg_search_locked(s.pg, actor, workspace_id, query, channel_filter, allocator); pg_ok {
+		if pg_hits, pg_ok := pg_search_filtered_locked(
+			s.pg,
+			actor,
+			workspace_id,
+			parsed,
+			channel_filter,
+			allocator,
+		); pg_ok {
 			return pg_hits
 		}
+	}
+
+	lower_text := strings.to_lower(parsed.text, context.temp_allocator)
+	msgs_with_files: map[string]bool
+	if parsed.has_file {
+		msgs_with_files = collect_messages_with_attachments_locked(s, workspace_id, context.temp_allocator)
 	}
 
 	// Search messages.
@@ -1587,8 +1695,7 @@ store_search :: proc(
 		if !cok || !can_access_channel_locked(s, actor, ch) {
 			continue
 		}
-		lower_body := strings.to_lower(m.body, context.temp_allocator)
-		if strings.contains(lower_body, q) {
+		if search_message_matches_locked(s, parsed, lower_text, m, ch, msgs_with_files) {
 			append(
 				&hits,
 				protocol.Search_Hit{
@@ -1604,32 +1711,33 @@ store_search :: proc(
 	}
 
 	// Search live Jam transcripts alongside chat messages!
-	for i := len(s.jam_transcripts) - 1; i >= 0 && len(hits) < 100; i -= 1 {
-		tr := s.jam_transcripts[i]
-		if tr.workspace_id != workspace_id {
-			continue
-		}
-		if channel_filter != "" && tr.channel_id != channel_filter {
-			continue
-		}
-		ch, cok := s.channels[tr.channel_id]
-		if !cok || !can_access_channel_locked(s, actor, ch) {
-			continue
-		}
-		lower_text := strings.to_lower(tr.text, context.temp_allocator)
-		if strings.contains(lower_text, q) {
-			append(
-				&hits,
-				protocol.Search_Hit{
-					source     = "jam_transcript",
-					id         = tr.id,
-					channel_id = tr.channel_id,
-					actor_id   = tr.speaker_actor_id,
-					label      = tr.speaker_label,
-					snippet    = tr.text,
-					created_at = tr.created_at,
-				},
-			)
+	if !parsed.has_file && !parsed.has_link {
+		for i := len(s.jam_transcripts) - 1; i >= 0 && len(hits) < 100; i -= 1 {
+			tr := s.jam_transcripts[i]
+			if tr.workspace_id != workspace_id {
+				continue
+			}
+			if channel_filter != "" && tr.channel_id != channel_filter {
+				continue
+			}
+			ch, cok := s.channels[tr.channel_id]
+			if !cok || !can_access_channel_locked(s, actor, ch) {
+				continue
+			}
+			if search_transcript_matches_locked(s, parsed, lower_text, tr, ch) {
+				append(
+					&hits,
+					protocol.Search_Hit{
+						source     = "jam_transcript",
+						id         = tr.id,
+						channel_id = tr.channel_id,
+						actor_id   = tr.speaker_actor_id,
+						label      = tr.speaker_label,
+						snippet    = tr.text,
+						created_at = tr.created_at,
+					},
+				)
+			}
 		}
 	}
 

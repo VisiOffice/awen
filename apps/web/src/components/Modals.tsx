@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Bot, Check, Copy, Hash, Mic, Search, UserPlus, X } from "lucide-react";
 import type { AwenApi } from "../lib/api";
 import type { Actor, AgentCreateResponse, Channel, SearchHit } from "../lib/types";
@@ -295,6 +295,36 @@ export interface SearchHitSelection {
   seq?: number;
 }
 
+const SEARCH_FILTER_CHIPS: ReadonlyArray<{
+  token: string;
+  label: string;
+  title: string;
+  toggleable?: boolean;
+}> = [
+  { token: "from:@", label: "from:@", title: "Filter by author handle (e.g. from:@alice)" },
+  { token: "in:#", label: "in:#", title: "Filter by channel name (e.g. in:#general)" },
+  { token: "has:file", label: "has:file", title: "Only messages with file attachments", toggleable: true },
+  { token: "has:link", label: "has:link", title: "Only messages with links or previews", toggleable: true },
+  { token: "after:", label: "after:", title: "Only items on/after YYYY-MM-DD (e.g. after:2026-01-01)" },
+];
+
+const INCOMPLETE_FILTER_RE = /^(from:@?|in:#?|after:|before:|has:)$/i;
+
+function hasFilterToken(query: string, token: string): boolean {
+  const lower = token.toLowerCase();
+  const parts = query.trim().split(/\s+/);
+  return parts.some((part) => {
+    const p = part.toLowerCase();
+    if (lower === "has:file") return p === "has:file" || p === "has:attachment";
+    return p === lower;
+  });
+}
+
+function isOnlyIncompleteFilters(query: string): boolean {
+  const parts = query.trim().split(/\s+/).filter(Boolean);
+  return parts.length > 0 && parts.every((part) => INCOMPLETE_FILTER_RE.test(part));
+}
+
 export function SearchModal({
   api,
   workspaceId,
@@ -313,23 +343,70 @@ export function SearchModal({
   const [query, setQuery] = useState(initialQuery);
   const [hits, setHits] = useState<SearchHit[]>([]);
   const [loading, setLoading] = useState(false);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const immediateRef = useRef(false);
+
+  const trimmedQuery = query.trim();
+  const incompleteOnly = isOnlyIncompleteFilters(trimmedQuery);
 
   useEffect(() => {
-    const q = query.trim();
-    if (!q) {
+    if (!trimmedQuery || incompleteOnly) {
       setHits([]);
+      setLoading(false);
       return;
     }
+    let cancelled = false;
+    const delay = immediateRef.current ? 0 : 180;
+    immediateRef.current = false;
     const timer = window.setTimeout(() => {
       setLoading(true);
       api
-        .search(workspaceId, q)
-        .then((res) => setHits(res.hits ?? []))
-        .catch(() => setHits([]))
-        .finally(() => setLoading(false));
-    }, 180);
-    return () => window.clearTimeout(timer);
-  }, [api, workspaceId, query]);
+        .search(workspaceId, trimmedQuery)
+        .then((res) => {
+          if (!cancelled) setHits(res.hits ?? []);
+        })
+        .catch(() => {
+          if (!cancelled) setHits([]);
+        })
+        .finally(() => {
+          if (!cancelled) setLoading(false);
+        });
+    }, delay);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [api, workspaceId, trimmedQuery, incompleteOnly]);
+
+  function applyFilterChip(chip: (typeof SEARCH_FILTER_CHIPS)[number]) {
+    let nextQuery = "";
+    if (chip.toggleable && hasFilterToken(query, chip.token)) {
+      const lower = chip.token.toLowerCase();
+      nextQuery = query
+        .trim()
+        .split(/\s+/)
+        .filter((part) => {
+          const p = part.toLowerCase();
+          if (lower === "has:file") return p !== "has:file" && p !== "has:attachment";
+          return p !== lower;
+        })
+        .join(" ");
+    } else {
+      const trimmed = query.trimEnd();
+      nextQuery = trimmed ? `${trimmed} ${chip.token}` : chip.token;
+    }
+    if (chip.toggleable) {
+      immediateRef.current = true;
+    }
+    setQuery(nextQuery);
+    window.setTimeout(() => {
+      const el = inputRef.current;
+      if (el) {
+        el.focus();
+        el.setSelectionRange(nextQuery.length, nextQuery.length);
+      }
+    }, 0);
+  }
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
@@ -343,16 +420,38 @@ export function SearchModal({
           </button>
         </div>
         <input
+          ref={inputRef}
           className="input"
           autoFocus
-          placeholder="Search conversations, threads, and spoken Jam transcripts..."
+          placeholder="Search messages & Jams (e.g. from:@alice in:#general has:file)..."
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-          style={{ marginBottom: 12 }}
+          style={{ marginBottom: 8 }}
         />
+        <div className="search-filter-chips" role="toolbar" aria-label="Quick search filters">
+          {SEARCH_FILTER_CHIPS.map((chip) => {
+            const active = chip.toggleable ? hasFilterToken(query, chip.token) : false;
+            return (
+              <button
+                key={chip.token}
+                type="button"
+                className={`search-filter-chip${active ? " active" : ""}`}
+                title={chip.title}
+                onClick={() => applyFilterChip(chip)}
+              >
+                {chip.label}
+              </button>
+            );
+          })}
+        </div>
         <div style={{ maxHeight: 340, overflowY: "auto" }}>
           {loading && <div style={{ fontSize: 12.5, color: "var(--text-muted)", padding: 8 }}>Searching...</div>}
-          {!loading && query.trim() && hits.length === 0 && (
+          {!loading && incompleteOnly && (
+            <div style={{ fontSize: 12.5, color: "var(--text-muted)", padding: 8 }}>
+              Type a value after the filter (e.g. from:@alice, in:#general, after:2026-01-01).
+            </div>
+          )}
+          {!loading && trimmedQuery && !incompleteOnly && hits.length === 0 && (
             <div style={{ fontSize: 12.5, color: "var(--text-muted)", padding: 8 }}>No matches found.</div>
           )}
           {hits.map((h) => {
@@ -381,7 +480,9 @@ export function SearchModal({
                     {h.source === "jam_transcript" ? "Jam Transcript" : "Message"}
                   </span>
                 </div>
-                <div style={{ fontSize: 13.5, color: "var(--text-primary)" }}>{h.snippet}</div>
+                <div style={{ fontSize: 13.5, color: h.snippet ? "var(--text-primary)" : "var(--text-muted)" }}>
+                  {h.snippet || "(file attachment)"}
+                </div>
               </button>
             );
           })}

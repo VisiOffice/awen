@@ -7,7 +7,7 @@ import "core:fmt"
 import "core:strings"
 import "core:time"
 
-VERSION :: "0.2.0"
+VERSION :: "0.3.0"
 
 Workspace :: struct {
 	id:                  string `json:"id"`,
@@ -272,6 +272,16 @@ Event :: struct {
 	actor_id:     string `json:"actor_id"`,
 	type:         string `json:"type"`,
 	payload_json: string `json:"payload_json"`,
+	created_at:   i64    `json:"created_at"`,
+}
+
+Audit_Log_Entry :: struct {
+	id:           string `json:"id"`,
+	workspace_id: string `json:"workspace_id"`,
+	actor_id:     string `json:"actor_id"`,
+	action:       string `json:"action"`,
+	target_id:    string `json:"target_id"`,
+	detail:       string `json:"detail"`,
 	created_at:   i64    `json:"created_at"`,
 }
 

@@ -2,75 +2,117 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+bin_name="odin"
+archive_ext="tar.gz"
 case "$(uname -s)-$(uname -m)" in
   Linux-x86_64) platform_key="linux-amd64" ;;
+  Linux-aarch64|Linux-arm64) platform_key="linux-arm64" ;;
   Darwin-arm64) platform_key="macos-arm64" ;;
+  Darwin-x86_64) platform_key="macos-amd64" ;;
+  MINGW*-x86_64|MSYS*-x86_64|CYGWIN*-x86_64)
+    platform_key="windows-amd64"
+    bin_name="odin.exe"
+    archive_ext="zip"
+    ;;
   *)
-    echo "The current compiler pin supports Linux x86_64 and macOS ARM64 only." >&2
+    echo "Unsupported platform $(uname -s)-$(uname -m) for setup-odin.sh." >&2
     exit 1
     ;;
 esac
 
-for dependency in python3 curl tar; do
-  command -v "$dependency" >/dev/null || { echo "Missing dependency: $dependency" >&2; exit 1; }
-done
+if command -v python3 >/dev/null 2>&1 && python3 --version >/dev/null 2>&1; then
+  PYTHON=python3
+elif command -v python >/dev/null 2>&1 && python --version >/dev/null 2>&1; then
+  PYTHON=python
+else
+  echo "Missing dependency: python3 (or python)" >&2
+  exit 1
+fi
+
+command -v curl >/dev/null || { echo "Missing dependency: curl" >&2; exit 1; }
+if [[ "$archive_ext" == "tar.gz" ]]; then
+  command -v tar >/dev/null || { echo "Missing dependency: tar" >&2; exit 1; }
+fi
 
 pin=()
 while IFS= read -r line; do
-  pin+=("$line")
-done < <(PLATFORM_KEY="$platform_key" python3 - <<'PY'
-import json, os
+  pin+=("${line%$'\r'}")
+done < <("$PYTHON" - "$platform_key" "$archive_ext" <<'PY'
+import json, sys
+key, ext = sys.argv[1], sys.argv[2]
 data = json.load(open('awen.lock'))
-p = data.get('platforms', {}).get(os.environ['PLATFORM_KEY'], data['odin'])
-print(p['version'])
-print(p['url'])
-print(p['sha256'])
+p = data.get('platforms', {}).get(key)
+if p is None:
+    version = data['odin']['version']
+    url = f"https://github.com/odin-lang/Odin/releases/download/{version}/odin-{key}-{version}.{ext}"
+    sha256 = ""
+else:
+    version = p['version']
+    url = p['url']
+    sha256 = p.get('sha256', '')
+print(version)
+print(url)
+print(sha256)
 PY
 )
 
 destination="$PWD/.tools/odin-${pin[0]}"
-if [[ -x "$destination/odin" ]]; then
-  "$destination/odin" version
+if [[ -x "$destination/$bin_name" ]]; then
+  "$destination/$bin_name" version
   exit 0
 fi
 
 mkdir -p .tools
 stage=$(mktemp -d "$PWD/.tools/install.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
-archive="$stage/odin.tar.gz"
+archive="$stage/odin.$archive_ext"
 
 if [[ $# -eq 1 ]]; then
   cp -- "$1" "$archive"
 elif [[ $# -eq 0 ]]; then
-  curl --fail --location --retry 2 --connect-timeout 15 "${pin[1]}" --output "$archive"
+  curl --fail --location --retry 3 --connect-timeout 15 "${pin[1]}" --output "$archive"
 else
   echo 'Usage: bash scripts/setup-odin.sh [existing-release-archive]' >&2
   exit 1
 fi
 
-ARCHIVE_PATH="$archive" EXPECTED_SHA="${pin[2]}" python3 - <<'PY' || {
-import hashlib, os, sys
-actual = hashlib.sha256(open(os.environ['ARCHIVE_PATH'], 'rb').read()).hexdigest()
-if actual != os.environ['EXPECTED_SHA']:
-    print('Odin release checksum mismatch; nothing installed.', file=sys.stderr)
+"$PYTHON" - "$archive" "${pin[2]}" "$platform_key" <<'PY' || {
+import hashlib, sys
+archive_path, expected, platform_key = sys.argv[1], sys.argv[2].strip(), sys.argv[3]
+h = hashlib.sha256()
+with open(archive_path, 'rb') as f:
+    for chunk in iter(lambda: f.read(1024 * 1024), b''):
+        h.update(chunk)
+actual = h.hexdigest()
+if not expected:
+    print(f"Note: {platform_key} sha256 not pinned in awen.lock (got {actual}).", file=sys.stderr)
+elif actual != expected:
+    print(f"Odin release checksum mismatch (expected {expected}, got {actual}); nothing installed.", file=sys.stderr)
     sys.exit(1)
 PY
   exit 1
 }
 
 mkdir "$stage/unpacked"
-tar -xzf "$archive" -C "$stage/unpacked"
-compiler=$(python3 - "$stage/unpacked" <<'PY'
+if [[ "$archive_ext" == "zip" ]]; then
+  "$PYTHON" -m zipfile -e "$archive" "$stage/unpacked"
+else
+  tar -xzf "$archive" -C "$stage/unpacked"
+fi
+
+compiler=$("$PYTHON" - "$stage/unpacked" "$bin_name" <<'PY'
 from pathlib import Path
 import sys
-candidates = [p for p in Path(sys.argv[1]).rglob('odin') if p.is_file() and (p.parent / 'core').is_dir()]
+unpacked_dir, bin_name = sys.argv[1], sys.argv[2]
+candidates = [p for p in Path(unpacked_dir).rglob(bin_name) if p.is_file() and (p.parent / 'core').is_dir()]
 if len(candidates) != 1:
-    sys.exit('Expected one compiler beside its core library in the verified archive')
-print(candidates[0].parent)
+    sys.exit(f'Expected one {bin_name} compiler beside its core library in the verified archive')
+print(candidates[0].parent.as_posix())
 PY
 )
+compiler="${compiler%$'\r'}"
 
-"$compiler/odin" version
+"$compiler/$bin_name" version
 mv -- "$compiler" "$destination"
-echo "Installed Odin at $destination/odin"
+echo "Installed Odin at $destination/$bin_name"
 echo "Use ./scripts/odin.sh for the pinned compiler."

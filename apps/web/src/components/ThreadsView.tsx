@@ -1,5 +1,5 @@
 import { useState, type KeyboardEvent } from "react";
-import { Bot, Hash, Lock, MessageCircle, MessageSquare, PanelLeft, RefreshCw, Send } from "lucide-react";
+import { Bot, Hash, Lock, Menu, MessageCircle, MessageSquare, PanelLeft, RefreshCw, Send } from "lucide-react";
 import type { Actor, CustomEmoji, ThreadSummary } from "../lib/types";
 import { MarkdownBody } from "./MarkdownBody";
 
@@ -10,6 +10,7 @@ interface ThreadsViewProps {
   customEmojiMap?: Record<string, CustomEmoji>;
   sidebarCollapsed: boolean;
   onShowSidebar: () => void;
+  onOpenMobileMenu: () => void;
   onRefresh: () => void;
   onOpenChannel: (channelId: string) => void;
   onOpenThread: (channelId: string, rootId: string) => void;
@@ -39,6 +40,7 @@ export function ThreadsView({
   customEmojiMap,
   sidebarCollapsed,
   onShowSidebar,
+  onOpenMobileMenu,
   onRefresh,
   onOpenChannel,
   onOpenThread,
@@ -74,8 +76,22 @@ export function ThreadsView({
     <main className="main-stage">
       <header className="channel-header">
         <div className="channel-title-wrap">
+          <button
+            type="button"
+            className="icon-btn mobile-menu-btn"
+            title="Open navigation"
+            aria-label="Open navigation"
+            onClick={onOpenMobileMenu}
+          >
+            <Menu size={18} />
+          </button>
           {sidebarCollapsed && (
-            <button type="button" className="icon-btn" title="Show Sidebar (⌘⇧D)" onClick={onShowSidebar}>
+            <button
+              type="button"
+              className="icon-btn desktop-sidebar-toggle"
+              title="Show Sidebar (⌘⇧D)"
+              onClick={onShowSidebar}
+            >
               <PanelLeft size={16} />
             </button>
           )}
@@ -84,8 +100,8 @@ export function ThreadsView({
           <span className="channel-topic">— Threads you started or replied to across all channels</span>
         </div>
         <div className="header-actions">
-          <button type="button" className="btn btn-sm" onClick={onRefresh} disabled={loading}>
-            <RefreshCw size={13} /> Refresh
+          <button type="button" className="btn btn-sm" title="Refresh" onClick={onRefresh} disabled={loading}>
+            <RefreshCw size={13} /> <span className="header-btn-label">Refresh</span>
           </button>
         </div>
       </header>

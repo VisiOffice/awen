@@ -1,0 +1,259 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.3.0). Defaults to the git tag or v0.0.0-<short-sha>."
+        required: false
+        type: string
+
+permissions:
+  contents: write
+  packages: write
+
+jobs:
+  build-binaries:
+    name: Build binaries (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-amd64
+            os: ubuntu-24.04
+            ext: ""
+            build_server: true
+          - target: linux-arm64
+            os: ubuntu-24.04-arm
+            ext: ""
+            build_server: true
+          - target: darwin-arm64
+            os: macos-15
+            ext: ""
+            build_server: true
+          # Windows builds the zero-dependency awen CLI/MCP binary (.exe).
+          # awen-server targets Linux/macOS native hosts and multi-arch Docker (ghcr.io/visioffice/awen).
+          - target: windows-amd64
+            os: windows-latest
+            ext: ".exe"
+            build_server: false
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ca-certificates curl tar python3 clang lld libpq-dev libcurl4-openssl-dev zlib1g-dev
+
+      - name: Install macOS build dependencies
+        if: runner.os == 'macOS'
+        run: brew install libpq
+
+      - name: Install pinned Odin compiler
+        shell: bash
+        run: bash scripts/setup-odin.sh
+
+      - name: Build release binaries
+        shell: bash
+        env:
+          MSYS_NO_PATHCONV: "1"
+          TARGET: ${{ matrix.target }}
+          EXT: ${{ matrix.ext }}
+          BUILD_SERVER: ${{ matrix.build_server }}
+          RUNNER_OS_NAME: ${{ runner.os }}
+        run: |
+          set -euo pipefail
+          if command -v python3 >/dev/null 2>&1 && python3 --version >/dev/null 2>&1; then
+            PYTHON=python3
+          else
+            PYTHON=python
+          fi
+
+          ODIN_VERSION="$("$PYTHON" -c 'import json; print(json.load(open("awen.lock"))["odin"]["version"])')"
+          ODIN_VERSION="${ODIN_VERSION%$'\r'}"
+          ODIN_BIN="$PWD/.tools/odin-${ODIN_VERSION}/odin${EXT}"
+
+          "$ODIN_BIN" version
+          mkdir -p dist
+
+          "$ODIN_BIN" build cli \
+            -collection:awen=packages \
+            -o:speed \
+            -out:"dist/awen-${TARGET}${EXT}"
+
+          "./dist/awen-${TARGET}${EXT}" --help >/dev/null
+
+          if [[ "$BUILD_SERVER" == "true" ]]; then
+            if [[ "$RUNNER_OS_NAME" == "macOS" ]]; then
+              LIBPQ_LIB="$(brew --prefix libpq)/lib"
+              "$ODIN_BIN" build server \
+                -collection:awen=packages \
+                -o:speed \
+                -extra-linker-flags:"-L${LIBPQ_LIB} -Wl,-rpath,${LIBPQ_LIB}" \
+                -out:"dist/awen-server-${TARGET}${EXT}"
+            else
+              "$ODIN_BIN" build server \
+                -collection:awen=packages \
+                -o:speed \
+                -out:"dist/awen-server-${TARGET}${EXT}"
+            fi
+          fi
+
+          ls -lh dist/
+
+      - name: Upload built binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: awen-binaries-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+
+  docker-ghcr:
+    name: Build and push GHCR multi-arch image
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve release tag and image tags
+        id: meta
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          if [[ -n "${INPUT_TAG:-}" ]]; then
+            TAG="$INPUT_TAG"
+          elif [[ "${GITHUB_REF_TYPE:-}" == "tag" ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          else
+            TAG="v0.0.0-${GITHUB_SHA:0:7}"
+          fi
+
+          IMAGE="ghcr.io/visioffice/awen"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          {
+            echo "tags<<EOF"
+            echo "${IMAGE}:${TAG}"
+            if [[ "$TAG" == v* ]]; then
+              echo "${IMAGE}:${TAG#v}"
+            fi
+            echo "${IMAGE}:latest"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push multi-arch Docker image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: |
+            org.opencontainers.image.title=Awen
+            org.opencontainers.image.description=Open-source, agent-first team chat server and web client
+            org.opencontainers.image.source=https://github.com/VisiOffice/awen
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ steps.meta.outputs.tag }}
+            org.opencontainers.image.licenses=AGPL-3.0-only
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [build-binaries, docker-ghcr]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Resolve release tag
+        id: meta
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          if [[ -n "${INPUT_TAG:-}" ]]; then
+            TAG="$INPUT_TAG"
+          elif [[ "${GITHUB_REF_TYPE:-}" == "tag" ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          else
+            TAG="v0.0.0-${GITHUB_SHA:0:7}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Download all built binaries
+        uses: actions/download-artifact@v4
+        with:
+          pattern: awen-binaries-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        run: |
+          set -euo pipefail
+          cd release-assets
+          for f in *; do
+            if [[ "$f" != *.exe ]]; then
+              chmod +x "$f"
+            fi
+          done
+          find . -maxdepth 1 -type f ! -name 'SHA256SUMS.txt' -printf '%f\n' \
+            | LC_ALL=C sort \
+            | xargs sha256sum > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create or update GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: Awen ${{ steps.meta.outputs.tag }}
+          generate_release_notes: true
+          prerelease: ${{ contains(steps.meta.outputs.tag, '-') }}
+          files: |
+            release-assets/*
+          body: |
+            ## Docker Image (Multi-Arch: `linux/amd64`, `linux/arm64`)
+
+            Pull the prebuilt image from GitHub Container Registry without compiling Odin on your server:
+
+            ```bash
+            docker pull ghcr.io/visioffice/awen:${{ steps.meta.outputs.tag }}
+            # or track the latest release:
+            docker pull ghcr.io/visioffice/awen:latest
+            ```
+
+            See [`deploy/README.md`](https://github.com/VisiOffice/awen/blob/${{ steps.meta.outputs.tag }}/deploy/README.md) or the [Self-Hosting Guide](https://awenchat.app/docs/self-hosting.html) for Docker Compose setup.
+
+            ## Prebuilt Binaries
+
+            | Platform | CLI / MCP (`awen`) | Server (`awen-server`) |
+            | --- | --- | --- |
+            | Linux x86_64 | `awen-linux-amd64` | `awen-server-linux-amd64` |
+            | Linux ARM64 | `awen-linux-arm64` | `awen-server-linux-arm64` |
+            | macOS Apple Silicon | `awen-darwin-arm64` | `awen-server-darwin-arm64` |
+            | Windows x86_64 | `awen-windows-amd64.exe` | Run via Docker (`ghcr.io/visioffice/awen`) |
+
+            Verify binary checksums:
+
+            ```bash
+            sha256sum -c SHA256SUMS.txt --ignore-missing
+            ```

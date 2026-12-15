@@ -1,7 +1,7 @@
 # Deploying Awen (`chat.visioffice.app`)
 
 Production deployment uses `deploy/docker-compose.prod.yml` with:
-- `awen` (Odin server + compiled Vite/React SPA, listening on `127.0.0.1:${AWEN_BIND_PORT:-8080}`)
+- `awen` (Odin server + compiled Vite/React SPA, listening on `127.0.0.1:${AWEN_BIND_PORT:-8080}`, pulled from the multi-arch GHCR image `ghcr.io/visioffice/awen:latest` for `linux/amd64` and `linux/arm64` — or built from source with `--build`)
 - `postgres` (PostgreSQL 17 with embedded migrations applied on startup)
 - `livekit` (LiveKit SFU for Jams, signaling on `127.0.0.1:${AWEN_LIVEKIT_BIND_PORT:-7880}`, WebRTC on TCP `7881` + UDP `50000-50050`)
 - Cloudflare R2 for presigned attachment uploads (`AWEN_S3_REGION=auto`)
@@ -39,8 +39,13 @@ Create an R2 bucket (e.g. `awen-media`) and an R2 API token with Object Read & W
 If the host runs `kamal-proxy` on the external `kamal` Docker network, layer `deploy/docker-compose.kamal.yml` and register the two routes with `deploy/kamal-proxy-register.sh`:
 
 ```bash
-docker compose -f deploy/docker-compose.prod.yml -f deploy/docker-compose.kamal.yml --env-file deploy/.env.prod up -d --build
+# Using the prebuilt GHCR image (no Odin compilation on the host):
+docker compose -f deploy/docker-compose.prod.yml -f deploy/docker-compose.kamal.yml --env-file deploy/.env.prod pull awen
+docker compose -f deploy/docker-compose.prod.yml -f deploy/docker-compose.kamal.yml --env-file deploy/.env.prod up -d
 bash deploy/kamal-proxy-register.sh
+
+# Or build locally from source instead:
+docker compose -f deploy/docker-compose.prod.yml -f deploy/docker-compose.kamal.yml --env-file deploy/.env.prod up -d --build
 ```
 
 Note: `kamal-proxy` provisions Let's Encrypt TLS via HTTP-01, so both `chat.visioffice.app` and `rtc.chat.visioffice.app` should point to the host IP with Cloudflare proxy OFF (DNS-only / grey cloud) — at least during certificate issuance, and always for `rtc.chat.visioffice.app` so WebRTC UDP reaches LiveKit directly.
@@ -74,14 +79,32 @@ rtc.chat.visioffice.app {
 
 ## 4. Secrets & Launch
 
-Copy `deploy/.env.prod.example` to `deploy/.env.prod` (`chmod 600 deploy/.env.prod`) and populate secrets from VisiPass (`vp`) — `op://Awen/GRID_CLIENT/credential` for `AWEN_OIDC_CLIENT_SECRET`, plus Postgres, LiveKit, and R2 credentials stored in the `Awen` vault. Or inject `op://` references directly at start time via `vp run` / `vp inject`:
+Copy `deploy/.env.prod.example` to `deploy/.env.prod` (`chmod 600 deploy/.env.prod`) and populate secrets from VisiPass (`vp`) — `op://Awen/GRID_CLIENT/credential` for `AWEN_OIDC_CLIENT_SECRET`, plus Postgres, LiveKit, and R2 credentials stored in the `Awen` vault. Or inject `op://` references directly at start time via `vp run` / `vp inject`.
+
+### Prebuilt GHCR Image (Recommended)
+
+Every tagged release publishes multi-architecture (`linux/amd64`, `linux/arm64`) images to GitHub Container Registry (`ghcr.io/visioffice/awen:latest` and `ghcr.io/visioffice/awen:<tag>`). Pulling the prebuilt image deploys in seconds without compiling Odin or Node on your VPS. To pin a specific release, set `AWEN_IMAGE=ghcr.io/visioffice/awen:v0.3.0` in `deploy/.env.prod`.
 
 ```bash
 # Shared box (existing host reverse proxy):
-docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env.prod up -d --build
+docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env.prod pull awen
+docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env.prod up -d
 
 # Or render deploy/.env.prod from VisiPass without exposing secrets:
 vp inject -i deploy/.env.prod.template -o deploy/.env.prod
+
+# Standalone box (bundled Caddy):
+docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env.prod pull awen
+docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env.prod --profile caddy up -d
+```
+
+### Building from Source
+
+If you want to run an unreleased commit or local patches, pass `--build` to compile `Dockerfile` locally:
+
+```bash
+# Shared box:
+docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env.prod up -d --build
 
 # Standalone box (bundled Caddy):
 docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env.prod --profile caddy up -d --build

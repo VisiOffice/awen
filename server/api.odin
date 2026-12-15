@@ -158,6 +158,12 @@ infer_workspace_from_path :: proc(srv: ^Server, segs: []string) -> string {
 			if sm, ok := srv.store.scheduled_messages[segs[3]]; ok {
 				return sm.workspace_id
 			}
+		} else if len(segs) >= 4 && segs[2] == "stars" {
+			sync.mutex_lock(&srv.store.mu)
+			defer sync.mutex_unlock(&srv.store.mu)
+			if ch, ok := srv.store.channels[segs[3]]; ok {
+				return ch.workspace_id
+			}
 		}
 	case "jams":
 		sync.mutex_lock(&srv.store.mu)
@@ -172,6 +178,12 @@ infer_workspace_from_path :: proc(srv: ^Server, segs: []string) -> string {
 dispatch_api :: proc(srv: ^Server, req: Http_Request) -> Http_Response {
 	if req.method == "OPTIONS" {
 		return Http_Response{status = 204, body = ""}
+	}
+
+	if strings.has_prefix(req.path, "/auth/") || strings.has_prefix(req.path, "/v1/auth/") {
+		if resp, blocked := check_auth_rate_limit(srv, req); blocked {
+			return resp
+		}
 	}
 
 	// --- Suite OIDC / Auth Routes ---
@@ -280,6 +292,12 @@ dispatch_api :: proc(srv: ^Server, req: Http_Request) -> Http_Response {
 		ws_list: []protocol.Workspace
 		if auth_ctx.has_user {
 			ws_list = store_list_user_workspaces(&srv.store, auth_ctx.user.id)
+			for w in ws_list {
+				if w.id == ws.id {
+					ws.role = w.role
+					break
+				}
+			}
 		} else {
 			ws_list = {ws}
 		}
@@ -375,6 +393,10 @@ dispatch_api :: proc(srv: ^Server, req: Http_Request) -> Http_Response {
 
 	if segs[1] == "me" && len(segs) >= 3 && segs[2] == "scheduled" {
 		return handle_scheduled_route(srv, req, actor, segs)
+	}
+
+	if segs[1] == "me" && len(segs) >= 3 && segs[2] == "stars" {
+		return handle_stars_route(srv, req, actor, segs)
 	}
 
 	switch segs[1] {
@@ -526,12 +548,67 @@ handle_scheduled_route :: proc(srv: ^Server, req: Http_Request, actor: protocol.
 }
 
 @(private)
+handle_stars_route :: proc(srv: ^Server, req: Http_Request, actor: protocol.Actor, segs: []string) -> Http_Response {
+	if len(segs) == 3 && req.method == "GET" {
+		Resp :: struct {
+			channel_ids: []string `json:"channel_ids"`,
+		}
+		return json_response(200, Resp{channel_ids = store_list_starred_channels(&srv.store, actor)})
+	}
+	if len(segs) == 4 && req.method == "POST" {
+		ch_id, serr := store_star_channel(&srv.store, actor, segs[3])
+		if serr != "" {
+			return json_error(404 if serr == "channel not found" else 500, serr)
+		}
+		Resp :: struct {
+			channel_id: string `json:"channel_id"`,
+			starred:    bool   `json:"starred"`,
+		}
+		return json_response(201, Resp{channel_id = ch_id, starred = true})
+	}
+	if len(segs) == 4 && req.method == "DELETE" {
+		if serr := store_unstar_channel(&srv.store, actor, segs[3]); serr != "" {
+			return json_error(500, serr)
+		}
+		Resp :: struct {
+			channel_id: string `json:"channel_id"`,
+			starred:    bool   `json:"starred"`,
+		}
+		return json_response(200, Resp{channel_id = segs[3], starred = false})
+	}
+	return json_error(404, "not found")
+}
+
+@(private)
 handle_workspaces_route :: proc(srv: ^Server, req: Http_Request, actor: protocol.Actor, segs: []string) -> Http_Response {
 	if len(segs) == 4 && segs[2] == "by-slug" && req.method == "GET" {
 		ws, ok := store_get_workspace_by_slug(&srv.store, segs[3])
 		if !ok || ws.id != actor.workspace_id {
 			return json_error(404, "workspace not found")
 		}
+		return json_response(200, ws)
+	}
+
+	if len(segs) == 3 && req.method == "PATCH" {
+		ws_id := segs[2]
+		Body :: struct {
+			name: string `json:"name"`,
+		}
+		b: Body
+		if err := json.unmarshal(transmute([]byte)req.body, &b, allocator = context.temp_allocator); err != nil {
+			return json_error(400, "invalid JSON body")
+		}
+		ws, evt, serr := store_update_workspace(&srv.store, actor, ws_id, b.name)
+		if serr != "" {
+			status := 400
+			if strings.has_prefix(serr, "forbidden") {
+				status = 403
+			} else if strings.contains(serr, "not found") {
+				status = 404
+			}
+			return json_error(status, serr)
+		}
+		hub_broadcast_event(&srv.hub, evt)
 		return json_response(200, ws)
 	}
 
@@ -594,12 +671,19 @@ handle_workspaces_route :: proc(srv: ^Server, req: Http_Request, actor: protocol
 
 	case "channels":
 		if req.method == "GET" && len(segs) == 4 {
+			include_archived := false
+			if ia := query_param(req.query, "include_archived"); ia == "true" || ia == "1" {
+				include_archived = true
+			}
 			Resp :: struct {
 				channels: []protocol.Channel `json:"channels"`,
 			}
-			return json_response(200, Resp{channels = store_list_channels(&srv.store, actor, ws_id)})
+			return json_response(200, Resp{channels = store_list_channels(&srv.store, actor, ws_id, include_archived = include_archived)})
 		}
 		if req.method == "POST" && len(segs) == 4 {
+			if resp, blocked := check_actor_rate_limit(srv, actor.id, "post", srv.cfg.rate_limit.post_per_min); blocked {
+				return resp
+			}
 			Body :: struct {
 				kind:  string `json:"kind"`,
 				name:  string `json:"name"`,
@@ -619,6 +703,9 @@ handle_workspaces_route :: proc(srv: ^Server, req: Http_Request, actor: protocol
 
 	case "dms":
 		if req.method == "POST" && len(segs) == 4 {
+			if resp, blocked := check_actor_rate_limit(srv, actor.id, "post", srv.cfg.rate_limit.post_per_min); blocked {
+				return resp
+			}
 			Body :: struct {
 				participant_actor_ids: []string `json:"participant_actor_ids"`,
 			}
@@ -666,6 +753,9 @@ handle_workspaces_route :: proc(srv: ^Server, req: Http_Request, actor: protocol
 
 	case "search":
 		if req.method == "GET" && len(segs) == 4 {
+			if resp, blocked := check_actor_rate_limit(srv, actor.id, "search", srv.cfg.rate_limit.search_per_min); blocked {
+				return resp
+			}
 			q := query_param(req.query, "q")
 			ch_filter := query_param(req.query, "channel_id")
 			Resp :: struct {
@@ -711,6 +801,24 @@ handle_workspaces_route :: proc(srv: ^Server, req: Http_Request, actor: protocol
 				events: []protocol.Event `json:"events"`,
 			}
 			return json_response(200, Resp{events = store_list_events(&srv.store, actor, ws_id, after_seq, limit)})
+		}
+
+	case "audit-logs":
+		if req.method == "GET" && len(segs) == 4 {
+			limit := 100
+			if s := query_param(req.query, "limit"); s != "" {
+				if v, ok := strconv.parse_int(s); ok {
+					limit = v
+				}
+			}
+			entries, serr := store_list_audit_logs(&srv.store, actor, ws_id, limit)
+			if serr != "" {
+				return json_error(403 if strings.has_prefix(serr, "forbidden") else 400, serr)
+			}
+			Resp :: struct {
+				audit_logs: []protocol.Audit_Log_Entry `json:"audit_logs"`,
+			}
+			return json_response(200, Resp{audit_logs = entries})
 		}
 
 	case "emoji":
@@ -961,6 +1069,9 @@ handle_channels_route :: proc(srv: ^Server, req: Http_Request, actor: protocol.A
 			return json_response(200, Resp{messages = msgs, has_more = has_more})
 		}
 		if req.method == "POST" {
+			if resp, blocked := check_actor_rate_limit(srv, actor.id, "post", srv.cfg.rate_limit.post_per_min); blocked {
+				return resp
+			}
 			Body :: struct {
 				body:                 string   `json:"body"`,
 				thread_root_id:       string   `json:"thread_root_id"`,
@@ -1014,6 +1125,9 @@ handle_channels_route :: proc(srv: ^Server, req: Http_Request, actor: protocol.A
 
 	case "uploads":
 		if req.method == "POST" {
+			if resp, blocked := check_actor_rate_limit(srv, actor.id, "upload", srv.cfg.rate_limit.upload_per_min); blocked {
+				return resp
+			}
 			Body :: struct {
 				filename:  string `json:"filename"`,
 				mime_type: string `json:"mime_type"`,
@@ -1025,9 +1139,26 @@ handle_channels_route :: proc(srv: ^Server, req: Http_Request, actor: protocol.A
 			if err := json.unmarshal(transmute([]byte)req.body, &b, allocator = context.temp_allocator); err != nil {
 				return json_error(400, "invalid JSON body")
 			}
-			res, serr := store_create_upload(&srv.store, actor, ch_id, b.filename, b.mime_type, b.byte_size, b.width, b.height, srv.cfg.s3)
+			res, serr := store_create_upload(
+				&srv.store,
+				actor,
+				ch_id,
+				b.filename,
+				b.mime_type,
+				b.byte_size,
+				b.width,
+				b.height,
+				srv.cfg.s3,
+				srv.cfg.max_upload_bytes,
+			)
 			if serr != "" {
-				return json_error(400, serr)
+				status := 400
+				if serr == "file exceeds maximum upload size" || serr == "workspace storage quota exceeded" {
+					status = 413
+				} else if serr == "channel not found" {
+					status = 404
+				}
+				return json_error(status, serr)
 			}
 			return json_response(201, res)
 		}
@@ -1161,6 +1292,9 @@ handle_messages_route :: proc(srv: ^Server, req: Http_Request, actor: protocol.A
 	}
 
 	if len(segs) == 4 && segs[3] == "reactions" && req.method == "POST" {
+		if resp, blocked := check_actor_rate_limit(srv, actor.id, "post", srv.cfg.rate_limit.post_per_min); blocked {
+			return resp
+		}
 		Body :: struct {
 			emoji: string `json:"emoji"`,
 		}

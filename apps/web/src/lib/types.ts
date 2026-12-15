@@ -246,6 +246,16 @@ export interface AwenEvent {
   created_at: number;
 }
 
+export interface AuditLogEntry {
+  id: string;
+  workspace_id: string;
+  actor_id: string;
+  action: string;
+  target_id: string;
+  detail: string;
+  created_at: number;
+}
+
 export interface SearchHit {
   source: "message" | "jam_transcript";
   id: string;

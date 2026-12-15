@@ -9,8 +9,11 @@ import {
 import {
   Bot,
   FileText,
+  Forward,
+  Link2,
   Paperclip,
   Pencil,
+  Quote,
   Send,
   Smile,
   SmilePlus,
@@ -20,6 +23,12 @@ import {
 import type { AwenApi } from "../lib/api";
 import type { Actor, Attachment, Channel, CustomEmoji, Message, Reaction } from "../lib/types";
 import { EmojiPicker } from "./EmojiPicker";
+import {
+  FormattingToolbar,
+  loadFmtBarVisible,
+  prependQuoteReply,
+  saveFmtBarVisible,
+} from "./FormattingToolbar";
 import { MarkdownBody, renderEmojiGlyph } from "./MarkdownBody";
 import { UnfurlCards } from "./UnfurlCards";
 
@@ -31,6 +40,7 @@ interface ThreadPanelProps {
   actorsById: Record<string, Actor>;
   reactionsByMsg: Record<string, Reaction[]>;
   meId?: string;
+  canModerate?: boolean;
   draft: string;
   onDraftChange: (rootId: string, text: string) => void;
   onClearDraft: (rootId: string) => void;
@@ -46,10 +56,15 @@ interface ThreadPanelProps {
   onDeleteMessage: (msgId: string) => Promise<void>;
   onDismissUnfurls?: (msgId: string, channelId: string) => Promise<void>;
   onOpenImage?: (attachment: Attachment) => void;
+  highlightedMsgId?: string | null;
+  onCopyLink?: (msg: Message, threadRootId?: string) => void;
+  onForwardMessage?: (msg: Message) => void;
   onSendReply: (
     body: string,
     opts: { also_send_to_channel: boolean; attachment_ids: string[] },
   ) => Promise<void>;
+  showFmtBar?: boolean;
+  onToggleFmtBar?: () => void;
   onClose: () => void;
 }
 
@@ -72,6 +87,7 @@ export function ThreadPanel({
   actorsById,
   reactionsByMsg,
   meId,
+  canModerate = false,
   draft,
   onDraftChange,
   onClearDraft,
@@ -87,9 +103,16 @@ export function ThreadPanel({
   onDeleteMessage,
   onDismissUnfurls,
   onOpenImage,
+  highlightedMsgId,
+  onCopyLink,
+  onForwardMessage,
   onSendReply,
+  showFmtBar,
+  onToggleFmtBar,
   onClose,
 }: ThreadPanelProps) {
+  const [localFmtBar, setLocalFmtBar] = useState<boolean>(() => loadFmtBarVisible());
+  const fmtBarOpen = showFmtBar ?? localFmtBar;
   const [alsoSend, setAlsoSend] = useState(false);
   const [sending, setSending] = useState(false);
   const [uploading, setUploading] = useState(false);
@@ -104,8 +127,14 @@ export function ThreadPanel({
   const endRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
+    if (
+      highlightedMsgId &&
+      (highlightedMsgId === root.id || replies.some((r) => r.id === highlightedMsgId))
+    ) {
+      return;
+    }
     endRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [replies.length, root.id]);
+  }, [replies.length, root.id, highlightedMsgId, replies]);
 
   useEffect(() => {
     setAlsoSend(false);
@@ -169,6 +198,30 @@ export function ThreadPanel({
     window.requestAnimationFrame(() => {
       el.focus();
       el.setSelectionRange(start + prefix.length, start + prefix.length + sel.length);
+    });
+  }
+
+  function handleToggleFmtBar() {
+    if (onToggleFmtBar) {
+      onToggleFmtBar();
+      return;
+    }
+    setLocalFmtBar((prev) => {
+      const next = !prev;
+      saveFmtBarVisible(next);
+      return next;
+    });
+  }
+
+  function quoteReply(msg: Message) {
+    const fallback = msg.attachments?.[0]?.filename ? `[${msg.attachments[0].filename}]` : "";
+    const next = prependQuoteReply(draft, msg.body, fallback);
+    onDraftChange(root.id, next);
+    window.requestAnimationFrame(() => {
+      const el = inputRef.current;
+      if (!el) return;
+      el.focus();
+      el.setSelectionRange(next.length, next.length);
     });
   }
 
@@ -269,7 +322,8 @@ export function ThreadPanel({
     return (
       <div
         key={msg.id}
-        className={`message-card ${isAgent ? "from-agent" : ""} ${isRoot ? "thread-root-card" : ""}`}
+        data-msg-id={msg.id}
+        className={`message-card ${isAgent ? "from-agent" : ""} ${isRoot ? "thread-root-card" : ""} ${highlightedMsgId === msg.id ? "msg-highlight" : ""}`}
       >
         <div className={`avatar ${isAgent ? "agent" : ""}`}>
           {isAgent ? <Bot size={14} /> : (author?.display_name ?? "?").slice(0, 1).toUpperCase()}
@@ -403,28 +457,56 @@ export function ThreadPanel({
           >
             <SmilePlus size={13} />
           </button>
+          <button
+            type="button"
+            className="icon-btn"
+            title="Quote reply"
+            onClick={() => quoteReply(msg)}
+          >
+            <Quote size={13} />
+          </button>
+          {onCopyLink && (
+            <button
+              type="button"
+              className="icon-btn"
+              title="Copy link to message"
+              onClick={() => onCopyLink(msg, isRoot ? undefined : root.id)}
+            >
+              <Link2 size={13} />
+            </button>
+          )}
+          {onForwardMessage && (
+            <button
+              type="button"
+              className="icon-btn"
+              title="Forward message"
+              onClick={() => onForwardMessage(msg)}
+            >
+              <Forward size={13} />
+            </button>
+          )}
           {msg.author_id === meId && (
-            <>
-              <button
-                type="button"
-                className="icon-btn"
-                title="Edit"
-                onClick={() => {
-                  setEditingMsgId(msg.id);
-                  setEditingDraft(msg.body);
-                }}
-              >
-                <Pencil size={12} />
-              </button>
-              <button
-                type="button"
-                className="icon-btn"
-                title="Delete"
-                onClick={() => void onDeleteMessage(msg.id)}
-              >
-                <Trash2 size={13} />
-              </button>
-            </>
+            <button
+              type="button"
+              className="icon-btn"
+              title="Edit"
+              onClick={() => {
+                setEditingMsgId(msg.id);
+                setEditingDraft(msg.body);
+              }}
+            >
+              <Pencil size={12} />
+            </button>
+          )}
+          {(msg.author_id === meId || canModerate) && (
+            <button
+              type="button"
+              className="icon-btn"
+              title={msg.author_id === meId ? "Delete" : "Moderate: Delete Message"}
+              onClick={() => void onDeleteMessage(msg.id)}
+            >
+              <Trash2 size={13} />
+            </button>
           )}
           {isEmojiOpen && (
             <EmojiPicker
@@ -516,6 +598,14 @@ export function ThreadPanel({
           </div>
         )}
 
+        {fmtBarOpen && (
+          <FormattingToolbar
+            textareaRef={inputRef}
+            value={draft}
+            onChange={(next) => onDraftChange(root.id, next)}
+          />
+        )}
+
         <div className="composer-box">
           <input
             ref={fileInputRef}
@@ -543,6 +633,17 @@ export function ThreadPanel({
             onClick={() => setEmojiTarget((cur) => (cur?.kind === "composer" ? null : { kind: "composer" }))}
           >
             <Smile size={14} />
+          </button>
+          <button
+            type="button"
+            className={`icon-btn fmt-toggle-btn ${fmtBarOpen ? "active" : ""}`}
+            title={fmtBarOpen ? "Hide formatting toolbar" : "Show formatting toolbar"}
+            aria-label="Toggle formatting toolbar"
+            aria-pressed={fmtBarOpen}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={handleToggleFmtBar}
+          >
+            Aa
           </button>
           <textarea
             ref={inputRef}

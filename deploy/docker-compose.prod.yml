@@ -26,6 +26,14 @@ services:
         condition: service_started
 
   awen:
+    # Prebuilt multi-arch (linux/amd64, linux/arm64) image published to GHCR on each release.
+    # Pin a specific version via AWEN_IMAGE=ghcr.io/visioffice/awen:v0.3.0 in deploy/.env.prod.
+    # Deploy using the prebuilt image (no Odin compilation on your VPS):
+    #   docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env.prod pull awen
+    #   docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env.prod up -d
+    # Or build locally from source instead:
+    #   docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env.prod up -d --build
+    image: ${AWEN_IMAGE:-ghcr.io/visioffice/awen:latest}
     build:
       context: ..
       dockerfile: Dockerfile

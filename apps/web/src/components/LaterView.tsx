@@ -1,4 +1,4 @@
-import { Bookmark, Bot, ExternalLink, FileText, Hash, Lock, MessageCircle, PanelLeft, RefreshCw, Trash2 } from "lucide-react";
+import { Bookmark, Bot, ExternalLink, FileText, Hash, Lock, Menu, MessageCircle, PanelLeft, RefreshCw, Trash2 } from "lucide-react";
 import type { Actor, BookmarkItem, CustomEmoji } from "../lib/types";
 import { MarkdownBody } from "./MarkdownBody";
 
@@ -12,6 +12,7 @@ interface LaterViewProps {
   customEmojiMap?: Record<string, CustomEmoji>;
   sidebarCollapsed: boolean;
   onShowSidebar: () => void;
+  onOpenMobileMenu: () => void;
   onRefresh: () => void;
   onJumpToBookmark: (item: BookmarkItem) => void;
   onRemoveBookmark: (messageId: string) => void;
@@ -43,6 +44,7 @@ export function LaterView({
   customEmojiMap,
   sidebarCollapsed,
   onShowSidebar,
+  onOpenMobileMenu,
   onRefresh,
   onJumpToBookmark,
   onRemoveBookmark,
@@ -53,8 +55,22 @@ export function LaterView({
     <main className="main-stage">
       <header className="channel-header">
         <div className="channel-title-wrap">
+          <button
+            type="button"
+            className="icon-btn mobile-menu-btn"
+            title="Open navigation"
+            aria-label="Open navigation"
+            onClick={onOpenMobileMenu}
+          >
+            <Menu size={18} />
+          </button>
           {sidebarCollapsed && (
-            <button type="button" className="icon-btn" title="Show Sidebar (⌘⇧D)" onClick={onShowSidebar}>
+            <button
+              type="button"
+              className="icon-btn desktop-sidebar-toggle"
+              title="Show Sidebar (⌘⇧D)"
+              onClick={onShowSidebar}
+            >
               <PanelLeft size={16} />
             </button>
           )}
@@ -63,8 +79,8 @@ export function LaterView({
           <span className="channel-topic">— Messages you bookmarked to follow up on</span>
         </div>
         <div className="header-actions">
-          <button type="button" className="btn btn-sm" onClick={onRefresh} disabled={loading}>
-            <RefreshCw size={13} /> Refresh
+          <button type="button" className="btn btn-sm" title="Refresh" onClick={onRefresh} disabled={loading}>
+            <RefreshCw size={13} /> <span className="header-btn-label">Refresh</span>
           </button>
         </div>
       </header>

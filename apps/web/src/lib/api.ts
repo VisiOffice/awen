@@ -3,6 +3,7 @@ import type {
   Actor,
   AgentCreateResponse,
   Attachment,
+  AuditLogEntry,
   AuthSessionResponse,
   AwenEvent,
   BookmarkItem,
@@ -73,6 +74,17 @@ export class AwenApi {
 
   listWorkspaces() {
     return this.request<{ workspaces: Workspace[] }>("GET", "/v1/workspaces");
+  }
+
+  updateWorkspace(workspaceId: string, name: string) {
+    return this.request<Workspace>("PATCH", `/v1/workspaces/${workspaceId}`, { name });
+  }
+
+  listAuditLogs(workspaceId: string, limit = 100) {
+    return this.request<{ audit_logs: AuditLogEntry[] }>(
+      "GET",
+      `/v1/workspaces/${workspaceId}/audit-logs?limit=${limit}`,
+    );
   }
 
   health() {
@@ -180,8 +192,9 @@ export class AwenApi {
     );
   }
 
-  listChannels(workspaceId: string) {
-    return this.request<{ channels: Channel[] }>("GET", `/v1/workspaces/${workspaceId}/channels`);
+  listChannels(workspaceId: string, includeArchived = false) {
+    const qs = includeArchived ? "?include_archived=true" : "";
+    return this.request<{ channels: Channel[] }>("GET", `/v1/workspaces/${workspaceId}/channels${qs}`);
   }
 
   createChannel(workspaceId: string, name: string, kind: Channel["kind"], topic: string) {
@@ -267,6 +280,28 @@ export class AwenApi {
 
   removeBookmark(messageId: string, workspaceId?: string) {
     return this.request<{ ok: boolean }>("DELETE", `/v1/me/bookmarks/${messageId}`, undefined, workspaceId);
+  }
+
+  listStars(workspaceId?: string) {
+    return this.request<{ channel_ids: string[] }>("GET", "/v1/me/stars", undefined, workspaceId);
+  }
+
+  starChannel(channelId: string, workspaceId?: string) {
+    return this.request<{ channel_id: string; starred: boolean }>(
+      "POST",
+      `/v1/me/stars/${channelId}`,
+      {},
+      workspaceId,
+    );
+  }
+
+  unstarChannel(channelId: string, workspaceId?: string) {
+    return this.request<{ channel_id: string; starred: boolean }>(
+      "DELETE",
+      `/v1/me/stars/${channelId}`,
+      undefined,
+      workspaceId,
+    );
   }
 
   listReminders(workspaceId?: string) {

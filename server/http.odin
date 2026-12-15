@@ -33,30 +33,34 @@ Config :: struct {
 	livekit_api_secret:  string,
 	s3:                    protocol.S3_Config,
 	push:                  Push_Config,
+	rate_limit:            Rate_Limit_Config,
+	max_upload_bytes:      i64,
 	disable_unfurl_fetch:  bool,
 	enable_unfurl_in_test: bool,
 }
 
 Server :: struct {
-	cfg:         Config,
-	store:       Store,
-	hub:         Hub,
-	oidc:        OIDC_Manager,
-	apns_signer: APNs_Token_Signer,
-	listen_sock: net.TCP_Socket,
-	bound_port:  int,
-	running:     bool,
+	cfg:          Config,
+	store:        Store,
+	hub:          Hub,
+	rate_limiter: Rate_Limiter,
+	oidc:         OIDC_Manager,
+	apns_signer:  APNs_Token_Signer,
+	listen_sock:  net.TCP_Socket,
+	bound_port:   int,
+	running:      bool,
 	accept_thr:   ^thread.Thread,
 	storage_thr:  ^thread.Thread,
 	schedule_thr: ^thread.Thread,
 }
 
 Http_Request :: struct {
-	method:  string,
-	path:    string,
-	query:   string,
-	headers: map[string]string,
-	body:    string,
+	method:      string,
+	path:        string,
+	query:       string,
+	headers:     map[string]string,
+	body:        string,
+	remote_addr: string,
 }
 
 Http_Response :: struct {
@@ -101,11 +105,27 @@ server_init :: proc(srv: ^Server, cfg: Config) -> string {
 	if srv.cfg.s3.secret_key == "" {
 		srv.cfg.s3.secret_key = "awen_dev_password"
 	}
+	if srv.cfg.rate_limit.auth_per_min == 0 {
+		srv.cfg.rate_limit.auth_per_min = DEFAULT_RATE_LIMIT_AUTH_PER_MIN
+	}
+	if srv.cfg.rate_limit.post_per_min == 0 {
+		srv.cfg.rate_limit.post_per_min = DEFAULT_RATE_LIMIT_POST_PER_MIN
+	}
+	if srv.cfg.rate_limit.upload_per_min == 0 {
+		srv.cfg.rate_limit.upload_per_min = DEFAULT_RATE_LIMIT_UPLOAD_PER_MIN
+	}
+	if srv.cfg.rate_limit.search_per_min == 0 {
+		srv.cfg.rate_limit.search_per_min = DEFAULT_RATE_LIMIT_SEARCH_PER_MIN
+	}
+	if srv.cfg.max_upload_bytes <= 0 {
+		srv.cfg.max_upload_bytes = DEFAULT_MAX_UPLOAD_BYTES
+	}
 
 	if err := store_init(&srv.store, cfg.database_url); err != "" {
 		return err
 	}
 	hub_init(&srv.hub)
+	rate_limiter_init(&srv.rate_limiter)
 
 	addr, aok := net.parse_ip4_address(srv.cfg.host)
 	if !aok {
@@ -114,6 +134,9 @@ server_init :: proc(srv: ^Server, cfg: Config) -> string {
 	ep := net.Endpoint{address = addr, port = srv.cfg.port}
 	sock, lerr := net.listen_tcp(ep)
 	if lerr != nil {
+		rate_limiter_destroy(&srv.rate_limiter)
+		hub_destroy(&srv.hub)
+		store_destroy(&srv.store)
 		return fmt.aprintf("listen_tcp failed: %v", lerr)
 	}
 	srv.listen_sock = sock
@@ -129,6 +152,7 @@ server_init :: proc(srv: ^Server, cfg: Config) -> string {
 
 	if oerr := oidc_init(&srv.oidc, srv.cfg); oerr != "" {
 		net.close(srv.listen_sock)
+		rate_limiter_destroy(&srv.rate_limiter)
 		hub_destroy(&srv.hub)
 		store_destroy(&srv.store)
 		return oerr
@@ -137,6 +161,7 @@ server_init :: proc(srv: ^Server, cfg: Config) -> string {
 	if aerr := apns_signer_init_from_config(&srv.apns_signer, srv.cfg.push); aerr != "" {
 		oidc_destroy(&srv.oidc)
 		net.close(srv.listen_sock)
+		rate_limiter_destroy(&srv.rate_limiter)
 		hub_destroy(&srv.hub)
 		store_destroy(&srv.store)
 		return aerr
@@ -179,20 +204,22 @@ server_stop :: proc(srv: ^Server) {
 	}
 	apns_signer_destroy(&srv.apns_signer)
 	oidc_destroy(&srv.oidc)
+	rate_limiter_destroy(&srv.rate_limiter)
 	hub_destroy(&srv.hub)
 	store_destroy(&srv.store)
 }
 
 @(private)
 Conn_Arg :: struct {
-	srv:  ^Server,
-	sock: net.TCP_Socket,
+	srv:       ^Server,
+	sock:      net.TCP_Socket,
+	peer_addr: net.Address,
 }
 
 @(private)
 accept_loop :: proc(srv: ^Server) {
 	for sync.atomic_load(&srv.running) {
-		client_sock, _, err := net.accept_tcp(srv.listen_sock)
+		client_sock, client_ep, err := net.accept_tcp(srv.listen_sock)
 		if err != nil {
 			if !sync.atomic_load(&srv.running) {
 				break
@@ -202,6 +229,7 @@ accept_loop :: proc(srv: ^Server) {
 		arg := new(Conn_Arg)
 		arg.srv = srv
 		arg.sock = client_sock
+		arg.peer_addr = client_ep.address
 		_ = thread.create_and_start_with_poly_data(arg, handle_connection_thread, self_cleanup = true)
 	}
 }
@@ -210,6 +238,7 @@ accept_loop :: proc(srv: ^Server) {
 handle_connection_thread :: proc(arg: ^Conn_Arg) {
 	srv := arg.srv
 	sock := arg.sock
+	peer_addr := arg.peer_addr
 	free(arg)
 	defer free_all(context.temp_allocator)
 
@@ -217,6 +246,9 @@ handle_connection_thread :: proc(arg: ^Conn_Arg) {
 	if !ok {
 		net.close(sock)
 		return
+	}
+	if peer_addr != nil {
+		req.remote_addr = net.address_to_string(peer_addr, context.temp_allocator)
 	}
 
 	if req.method == "GET" && req.path == "/v1/ws" {
@@ -338,6 +370,10 @@ status_reason :: proc(code: int) -> string {
 		return "Method Not Allowed"
 	case 409:
 		return "Conflict"
+	case 413:
+		return "Payload Too Large"
+	case 429:
+		return "Too Many Requests"
 	case 501:
 		return "Not Implemented"
 	case 503:

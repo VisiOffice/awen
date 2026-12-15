@@ -26,6 +26,31 @@ env_bool :: proc(key: string, fallback: bool) -> bool {
 	return fallback
 }
 
+env_rate_limit :: proc(key: string, fallback: int) -> int {
+	v := strings.trim_space(env_or(key, ""))
+	if v == "" {
+		return fallback
+	}
+	if parsed, ok := strconv.parse_int(v); ok {
+		if parsed <= 0 {
+			return -1
+		}
+		return parsed
+	}
+	return fallback
+}
+
+env_i64_positive :: proc(key: string, fallback: i64) -> i64 {
+	v := strings.trim_space(env_or(key, ""))
+	if v == "" {
+		return fallback
+	}
+	if parsed, ok := strconv.parse_i64(v); ok && parsed > 0 {
+		return parsed
+	}
+	return fallback
+}
+
 main :: proc() {
 	port := 8080
 	if p_str := env_or("AWEN_PORT", "8080"); p_str != "" {
@@ -85,6 +110,13 @@ main :: proc() {
 			fcm_project_id        = env_or("AWEN_FCM_PROJECT_ID", ""),
 			fcm_bearer_token      = env_or("AWEN_FCM_BEARER_TOKEN", ""),
 		},
+		rate_limit = Rate_Limit_Config{
+			auth_per_min   = env_rate_limit("AWEN_RATE_LIMIT_AUTH_PER_MIN", DEFAULT_RATE_LIMIT_AUTH_PER_MIN),
+			post_per_min   = env_rate_limit("AWEN_RATE_LIMIT_POST_PER_MIN", DEFAULT_RATE_LIMIT_POST_PER_MIN),
+			upload_per_min = env_rate_limit("AWEN_RATE_LIMIT_UPLOAD_PER_MIN", DEFAULT_RATE_LIMIT_UPLOAD_PER_MIN),
+			search_per_min = env_rate_limit("AWEN_RATE_LIMIT_SEARCH_PER_MIN", DEFAULT_RATE_LIMIT_SEARCH_PER_MIN),
+		},
+		max_upload_bytes     = env_i64_positive("AWEN_MAX_UPLOAD_BYTES", DEFAULT_MAX_UPLOAD_BYTES),
 		disable_unfurl_fetch = env_bool("AWEN_DISABLE_UNFURL_FETCH", false),
 	}
 

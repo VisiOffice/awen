@@ -196,6 +196,64 @@ function renderInline(
   return out;
 }
 
+function renderTextChunk(
+  chunk: string,
+  keyPrefix: string,
+  opts: Omit<MarkdownBodyProps, "text">,
+): ReactNode[] {
+  if (!/^>/m.test(chunk)) {
+    return [<span key={`${keyPrefix}-t`}>{renderInline(chunk, `${keyPrefix}-i`, opts)}</span>];
+  }
+
+  const lines = chunk.split("\n");
+  const segments: Array<{ kind: "quote" | "text"; lines: string[] }> = [];
+  for (const line of lines) {
+    const qMatch = /^>\s?(.*)$/.exec(line);
+    if (qMatch) {
+      const prev = segments[segments.length - 1];
+      if (prev && prev.kind === "quote") {
+        prev.lines.push(qMatch[1]);
+      } else {
+        segments.push({ kind: "quote", lines: [qMatch[1]] });
+      }
+    } else {
+      const prev = segments[segments.length - 1];
+      if (prev && prev.kind === "text") {
+        prev.lines.push(line);
+      } else {
+        segments.push({ kind: "text", lines: [line] });
+      }
+    }
+  }
+
+  const out: ReactNode[] = [];
+  segments.forEach((seg, idx) => {
+    if (seg.kind === "quote") {
+      const joined = seg.lines.join("\n");
+      out.push(
+        <blockquote key={`${keyPrefix}-q-${idx}`} className="md-blockquote">
+          {renderInline(joined, `${keyPrefix}-qi-${idx}`, opts)}
+        </blockquote>,
+      );
+    } else {
+      const copy = [...seg.lines];
+      if (idx > 0 && segments[idx - 1].kind === "quote" && copy[0] === "") {
+        copy.shift();
+      }
+      if (idx < segments.length - 1 && segments[idx + 1].kind === "quote" && copy[copy.length - 1] === "") {
+        copy.pop();
+      }
+      const joined = copy.join("\n");
+      if (joined.length > 0) {
+        out.push(
+          <span key={`${keyPrefix}-p-${idx}`}>{renderInline(joined, `${keyPrefix}-pi-${idx}`, opts)}</span>,
+        );
+      }
+    }
+  });
+  return out;
+}
+
 export function MarkdownBody({
   text,
   currentHandle,
@@ -215,9 +273,7 @@ export function MarkdownBody({
   while ((match = fenceRe.exec(text)) !== null) {
     if (match.index > last) {
       const plain = text.slice(last, match.index);
-      blocks.push(
-        <span key={`t-${blockIdx++}`}>{renderInline(plain, `i-${blockIdx}`, opts)}</span>,
-      );
+      blocks.push(...renderTextChunk(plain, `t-${blockIdx++}`, opts));
     }
     const lang = match[1];
     const code = match[2].replace(/\n$/, "");
@@ -231,9 +287,7 @@ export function MarkdownBody({
   }
 
   if (last < text.length) {
-    blocks.push(
-      <span key={`t-${blockIdx++}`}>{renderInline(text.slice(last), `i-${blockIdx}`, opts)}</span>,
-    );
+    blocks.push(...renderTextChunk(text.slice(last), `t-${blockIdx++}`, opts));
   }
 
   return <div className="message-body">{blocks}</div>;
