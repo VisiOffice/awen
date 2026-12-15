@@ -8,7 +8,7 @@ struct WorkspaceSplitView: View {
         @Bindable var bindableStore = store
         NavigationSplitView(columnVisibility: $bindableStore.sidebarVisibility) {
             List {
-                // Workspace Switcher
+                // Workspace Switcher + Status / DND Header Pill
                 if let ws = store.activeWorkspace {
                     Section {
                         Menu {
@@ -42,23 +42,142 @@ struct WorkspaceSplitView: View {
                                     .foregroundStyle(.secondary)
                             }
                         }
+
+                        // Status & DND Pill
+                        Button {
+                            store.showStatusAndDND = true
+                        } label: {
+                            HStack(spacing: 8) {
+                                Circle()
+                                    .fill(store.isDndActive ? Color.orange : Color.green)
+                                    .frame(width: 8, height: 8)
+                                if let status = store.me?.formattedStatus, !status.isEmpty {
+                                    Text(status)
+                                        .font(.caption)
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(1)
+                                } else {
+                                    Text(store.isDndActive ? "Do Not Disturb" : "Set status or DND…")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                if store.isDndActive {
+                                    Image(systemName: "moon.zzz.fill")
+                                        .font(.caption)
+                                        .foregroundStyle(.orange)
+                                }
+                            }
+                            .padding(.vertical, 4)
+                            .padding(.horizontal, 8)
+                            .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+
+                // Top Navigation: Threads, Activity, Later, Reminders & Scheduled
+                Section {
+                    Button {
+                        store.detailDestination = .threads
+                        Task { await store.loadThreads() }
+                    } label: {
+                        HStack {
+                            Label("Threads", systemImage: "text.bubble")
+                                .foregroundStyle(.primary)
+                            Spacer()
+                            if store.unreadThreadsCount > 0 {
+                                badgeView(store.unreadThreadsCount, tint: .indigo)
+                            } else if !store.threads.isEmpty {
+                                Text("\(store.threads.count)")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    .listRowBackground(store.detailDestination == .threads ? Color.indigo.opacity(0.18) : nil)
+
+                    Button {
+                        store.detailDestination = .activity
+                        Task { await store.loadActivity() }
+                    } label: {
+                        HStack {
+                            Label("Activity", systemImage: "bell.badge")
+                                .foregroundStyle(.primary)
+                            Spacer()
+                            if !store.activityItems.isEmpty {
+                                badgeView(store.activityItems.count, tint: .pink)
+                            }
+                        }
+                    }
+                    .listRowBackground(store.detailDestination == .activity ? Color.indigo.opacity(0.18) : nil)
+
+                    Button {
+                        store.detailDestination = .later
+                        Task { await store.loadBookmarks() }
+                    } label: {
+                        HStack {
+                            Label("Later", systemImage: "bookmark")
+                                .foregroundStyle(.primary)
+                            Spacer()
+                            if !store.bookmarks.isEmpty {
+                                Text("\(store.bookmarks.count)")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    .listRowBackground(store.detailDestination == .later ? Color.indigo.opacity(0.18) : nil)
+
+                    Button {
+                        Task { await store.refreshRemindersAndScheduled() }
+                        store.showRemindersAndScheduled = true
+                    } label: {
+                        HStack {
+                            Label("Reminders & Scheduled", systemImage: "clock.badge")
+                                .foregroundStyle(.primary)
+                            Spacer()
+                            let total = store.reminders.count + store.scheduledMessages.count
+                            if total > 0 {
+                                badgeView(total, tint: .orange)
+                            }
+                        }
+                    }
+                }
+
+                // Starred Channels & DMs
+                if !store.starredChannels.isEmpty {
+                    Section("Starred") {
+                        ForEach(store.starredChannels) { ch in
+                            channelRow(ch)
+                        }
                     }
                 }
 
                 // Channels
                 Section("Channels") {
-                    ForEach(store.channels.filter { !$0.isDM }) { ch in
+                    ForEach(store.nonStarredPublicPrivateChannels) { ch in
                         channelRow(ch)
                     }
                 }
 
                 // Direct Messages
-                let dms = store.channels.filter(\.isDM)
-                if !dms.isEmpty {
-                    Section("Direct Messages") {
-                        ForEach(dms) { ch in
-                            channelRow(ch)
+                Section {
+                    ForEach(store.nonStarredDMChannels) { ch in
+                        channelRow(ch)
+                    }
+                } header: {
+                    HStack {
+                        Text("Direct Messages")
+                        Spacer()
+                        Button {
+                            store.showGroupDMPicker = true
+                        } label: {
+                            Image(systemName: "plus.circle")
+                                .font(.caption)
                         }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("New Direct Message or Group DM")
                     }
                 }
 
@@ -70,7 +189,7 @@ struct WorkspaceSplitView: View {
                             Button {
                                 Task { await store.openDM(with: agent) }
                             } label: {
-                                Label(agent.displayName, systemImage: "cpu")
+                                actorRow(agent)
                             }
                         }
                     }
@@ -84,11 +203,7 @@ struct WorkspaceSplitView: View {
                             Button {
                                 Task { await store.openDM(with: person) }
                             } label: {
-                                HStack {
-                                    Label(person.displayName, systemImage: "person.circle")
-                                    Spacer()
-                                    Text("@\(person.handle)").font(.caption).foregroundStyle(.secondary)
-                                }
+                                actorRow(person)
                             }
                         }
                     }
@@ -96,19 +211,27 @@ struct WorkspaceSplitView: View {
             }
             .navigationTitle("Awen")
             .toolbar {
+                #if os(iOS)
                 ToolbarItemGroup(placement: .topBarTrailing) {
-                    Button {
-                        store.quickSwitcherDMsOnly = false
-                        store.showQuickSwitcher = true
-                    } label: {
-                        Image(systemName: "magnifyingglass")
-                    }
-                    Button { store.showNewChannel = true } label: { Image(systemName: "plus") }
-                    Button { store.showShortcuts = true } label: { Image(systemName: "keyboard") }
+                    sidebarToolbarButtons
                 }
+                #else
+                ToolbarItemGroup(placement: .automatic) {
+                    sidebarToolbarButtons
+                }
+                #endif
             }
         } detail: {
-            ChannelTimelineView()
+            switch store.detailDestination {
+            case .channel:
+                ChannelTimelineView()
+            case .threads:
+                ThreadsView()
+            case .activity:
+                ActivityView()
+            case .later:
+                LaterView()
+            }
         }
         .sheet(isPresented: $bindableStore.showQuickSwitcher) {
             QuickSwitcherSheetView(dmsOnly: store.quickSwitcherDMsOnly)
@@ -116,35 +239,170 @@ struct WorkspaceSplitView: View {
         .sheet(isPresented: $bindableStore.showSearch) { SearchSheetView() }
         .sheet(isPresented: $bindableStore.showNewChannel) { NewChannelSheetView() }
         .sheet(isPresented: $bindableStore.showShortcuts) { ShortcutsSheetView() }
+        .sheet(isPresented: $bindableStore.showGroupDMPicker) { GroupDMPickerSheetView() }
+        .sheet(isPresented: $bindableStore.showStatusAndDND) { StatusAndDNDSheetView() }
+        .sheet(isPresented: $bindableStore.showRemindersAndScheduled) { RemindersAndScheduledSheetView() }
+        .sheet(item: $bindableStore.openThreadRoot) { root in
+            ThreadSheetView(root: root)
+        }
+        .sheet(item: $bindableStore.forwardingMessage) { msg in
+            ForwardMessageSheetView(message: msg)
+        }
+        .sheet(item: $bindableStore.editingMessage) { msg in
+            EditMessageSheetView(message: msg)
+        }
+        #if os(iOS)
+        .fullScreenCover(item: $bindableStore.lightboxAttachment) { att in
+            ImageLightboxView(attachment: att)
+        }
+        #else
+        .sheet(item: $bindableStore.lightboxAttachment) { att in
+            ImageLightboxView(attachment: att)
+                .frame(minWidth: 640, minHeight: 480)
+        }
+        #endif
+    }
+
+    @ViewBuilder
+    private var sidebarToolbarButtons: some View {
+        Button {
+            store.quickSwitcherDMsOnly = false
+            store.showQuickSwitcher = true
+        } label: {
+            Image(systemName: "magnifyingglass")
+        }
+        Button { store.showNewChannel = true } label: { Image(systemName: "plus") }
+        Button { store.showShortcuts = true } label: { Image(systemName: "keyboard") }
+    }
+
+    @ViewBuilder
+    private func badgeView(_ count: Int, tint: Color) -> some View {
+        Text("\(count)")
+            .font(.caption2.bold())
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(tint, in: Capsule())
+            .foregroundStyle(.white)
+    }
+
+    @ViewBuilder
+    private func actorRow(_ actor: Actor) -> some View {
+        let online = store.isActorOnline(actor.id)
+        HStack(spacing: 8) {
+            ZStack(alignment: .bottomTrailing) {
+                Image(systemName: actor.isAgent ? "cpu" : "person.circle.fill")
+                    .font(.body)
+                    .foregroundStyle(actor.isAgent ? .cyan : .secondary)
+                Circle()
+                    .fill(online ? Color.green : Color.gray.opacity(0.45))
+                    .frame(width: 8, height: 8)
+                    .overlay(Circle().stroke(Color.black.opacity(0.6), lineWidth: 1))
+                    .offset(x: 2, y: 2)
+            }
+            Text(actor.displayName)
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+            if let emoji = actor.statusEmoji, !emoji.isEmpty {
+                Text(emoji)
+                    .font(.caption)
+            }
+            Spacer()
+            if actor.isDndActive() {
+                Image(systemName: "moon.zzz.fill")
+                    .font(.caption2)
+                    .foregroundStyle(.orange)
+            }
+            Text("@\(actor.handle)")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+        }
     }
 
     @ViewBuilder
     private func channelRow(_ ch: Channel) -> some View {
         let unread = store.unreadByChannel[ch.id] ?? 0
         let hasJam = store.activeJamByChannel[ch.id] != nil
+        let notifLevel = store.notificationLevel(for: ch.id)
+        let isStarred = store.isChannelStarred(ch.id)
+        let isSelected = store.detailDestination == .channel && ch.id == store.activeChannelId
+        let dmPeer = store.dmPeerActor(for: ch)
+
         Button {
             Task { await store.selectChannel(ch.id) }
         } label: {
-            HStack {
-                Image(systemName: ch.isDM ? "bubble.left" : (ch.isPrivate ? "lock" : "number"))
-                    .foregroundStyle(.secondary)
-                Text(ch.name)
-                    .fontWeight(ch.id == store.activeChannelId ? .semibold : .regular)
-                    .foregroundStyle(.primary)
-                Spacer()
-                if hasJam {
-                    Image(systemName: "waveform").foregroundStyle(.green)
+            HStack(spacing: 8) {
+                if ch.isDM {
+                    if let peer = dmPeer {
+                        Circle()
+                            .fill(store.isActorOnline(peer.id) ? Color.green : Color.gray.opacity(0.45))
+                            .frame(width: 8, height: 8)
+                    } else {
+                        Image(systemName: ch.isGroupDM ? "person.2" : "bubble.left")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                } else {
+                    Image(systemName: ch.isPrivate ? "lock" : "number")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
+
+                Text(ch.name)
+                    .fontWeight(isSelected || unread > 0 ? .semibold : .regular)
+                    .foregroundStyle(notifLevel == .muted ? .secondary : .primary)
+                    .lineLimit(1)
+
+                if let peerEmoji = dmPeer?.statusEmoji, !peerEmoji.isEmpty {
+                    Text(peerEmoji)
+                        .font(.caption)
+                }
+
+                Spacer()
+
+                if notifLevel == .muted {
+                    Image(systemName: "bell.slash")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                } else if notifLevel == .mentions {
+                    Image(systemName: "bell.badge")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+
+                if hasJam {
+                    Image(systemName: "waveform")
+                        .font(.caption)
+                        .foregroundStyle(.green)
+                }
+
                 if unread > 0 {
-                    Text("\(unread)")
-                        .font(.caption2.bold())
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(Color.indigo, in: Capsule())
-                        .foregroundStyle(.white)
+                    badgeView(unread, tint: notifLevel == .muted ? .gray : .indigo)
                 }
             }
         }
-        .listRowBackground(ch.id == store.activeChannelId ? Color.indigo.opacity(0.18) : nil)
+        .listRowBackground(isSelected ? Color.indigo.opacity(0.18) : nil)
+        .contextMenu {
+            Button {
+                Task { await store.toggleStar(channelId: ch.id) }
+            } label: {
+                Label(isStarred ? "Unstar" : "Star Channel", systemImage: isStarred ? "star.slash" : "star")
+            }
+
+            Menu {
+                ForEach(ChannelNotifLevel.allCases, id: \.self) { level in
+                    Button {
+                        Task { await store.setChannelNotificationLevel(channelId: ch.id, level: level) }
+                    } label: {
+                        Label(
+                            level.displayName,
+                            systemImage: notifLevel == level ? "checkmark" : "bell"
+                        )
+                    }
+                }
+            } label: {
+                Label("Notifications", systemImage: "bell")
+            }
+        }
     }
 }

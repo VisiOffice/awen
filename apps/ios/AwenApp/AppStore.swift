@@ -3,8 +3,19 @@ import AwenKit
 import Foundation
 import Observation
 import SwiftUI
-import UIKit
 import UserNotifications
+#if os(iOS)
+import UIKit
+#elseif os(macOS)
+import AppKit
+#endif
+
+enum DetailDestination: Hashable {
+    case channel
+    case threads
+    case activity
+    case later
+}
 
 @Observable
 @MainActor
@@ -15,6 +26,7 @@ final class AppStore {
     var isSignedIn = false
     var isBusy = false
     var errorMessage: String?
+    var statusNotice: String?
 
     var me: Actor?
     var workspaces: [Workspace] = []
@@ -22,6 +34,7 @@ final class AppStore {
     var actors: [Actor] = []
     var channels: [Channel] = []
     var activeChannelId: String?
+    var detailDestination: DetailDestination = .channel
 
     var messagesByChannel: [String: [Message]] = [:]
     var reactionsByMessage: [String: [Reaction]] = [:]
@@ -32,13 +45,43 @@ final class AppStore {
     var wsStatus: AwenSocketStatus = .disconnected
     var typingByChannel: [String: Set<String>] = [:]
 
-    // Navigation & Slack-compatible hotkey sheet state
+    // v0.2.0 / v0.3.0 parity state
+    var onlineActorIDs: Set<String> = []
+    var starredChannelIDs: Set<String> = []
+    var notifPrefsByChannel: [String: ChannelNotifLevel] = [:]
+    var dndUntil: Int64 = 0
+    var bookmarkedMessageIDs: Set<String> = []
+    var bookmarks: [BookmarkItem] = []
+    var activityItems: [ActivityItem] = []
+    var threads: [ThreadSummary] = []
+    var reminders: [Reminder] = []
+    var scheduledMessages: [ScheduledMessage] = []
+    var customEmoji: [CustomEmoji] = []
+    var pinsByChannel: [String: [ChannelPin]] = [:]
+    var channelPins: [ChannelPin] = []
+    var channelMembers: [ChannelMemberInfo] = []
+    var channelFiles: [Attachment] = []
+    var hasMoreByChannel: [String: Bool] = [:]
+    var hasMoreMessages = false
+    var isLoadingOlderMessages = false
+    var highlightedMessageID: String?
+    var lightboxAttachment: Attachment?
+    var forwardingMessage: Message?
+    var editingMessage: Message?
+    var openThreadRoot: Message?
+    var composerDraft = ""
+
+    // Navigation & sheet state
     var showQuickSwitcher = false
     var quickSwitcherDMsOnly = false
     var showSearch = false
     var showNewChannel = false
     var showShortcuts = false
     var showJamSheet = false
+    var showChannelDetails = false
+    var showGroupDMPicker = false
+    var showStatusAndDND = false
+    var showRemindersAndScheduled = false
     var sidebarVisibility: NavigationSplitViewVisibility = .automatic
 
     private var client: AwenClient?
@@ -51,6 +94,10 @@ final class AppStore {
         Dictionary(uniqueKeysWithValues: actors.map { ($0.id, $0) })
     }
 
+    var channelsById: [String: Channel] {
+        Dictionary(uniqueKeysWithValues: channels.map { ($0.id, $0) })
+    }
+
     var activeChannel: Channel? {
         guard let id = activeChannelId else { return nil }
         return channels.first { $0.id == id }
@@ -61,9 +108,66 @@ final class AppStore {
         return messagesByChannel[id] ?? []
     }
 
-    var orderedChannels: [Channel] {
-        channels.filter { !$0.isDM } + channels.filter(\.isDM)
+    var starredChannels: [Channel] {
+        channels.filter { starredChannelIDs.contains($0.id) }
     }
+
+    var nonStarredPublicPrivateChannels: [Channel] {
+        channels.filter { !$0.isDM && !starredChannelIDs.contains($0.id) }
+    }
+
+    var nonStarredDMChannels: [Channel] {
+        channels.filter { $0.isDM && !starredChannelIDs.contains($0.id) }
+    }
+
+    var orderedChannels: [Channel] {
+        starredChannels + nonStarredPublicPrivateChannels + nonStarredDMChannels
+    }
+
+    var unreadThreadsCount: Int {
+        threads.filter(\.unread).count
+    }
+
+    var isDndActive: Bool {
+        dndUntil > Int64(Date().timeIntervalSince1970)
+    }
+
+    func notificationLevel(for channelId: String) -> ChannelNotifLevel {
+        notifPrefsByChannel[channelId] ?? .all
+    }
+
+    func isChannelStarred(_ channelId: String) -> Bool {
+        starredChannelIDs.contains(channelId)
+    }
+
+    func isMessagePinned(_ messageId: String, in channelId: String) -> Bool {
+        (pinsByChannel[channelId] ?? []).contains(where: { $0.messageId == messageId })
+    }
+
+    func isActorOnline(_ actorId: String) -> Bool {
+        onlineActorIDs.contains(actorId)
+    }
+
+    func dmPeerActor(for channel: Channel) -> Actor? {
+        guard channel.isDM, !channel.isGroupDM else { return nil }
+        let peerIds = channel.dmPeerIds(excluding: me?.id)
+        if let firstId = peerIds.first, let actor = actorsById[firstId] {
+            return actor
+        }
+        return actors.first { $0.displayName == channel.name || $0.handle == channel.name }
+    }
+
+    func showNotice(_ message: String) {
+        statusNotice = message
+        Task {
+            try? await Task.sleep(nanoseconds: 3_500_000_000)
+            if statusNotice == message {
+                statusNotice = nil
+            }
+        }
+    }
+
+    // MARK: - Navigation Helpers
 
     func selectAdjacentChannel(delta: Int, unreadOnly: Bool = false) async {
         let list = orderedChannels
@@ -125,6 +229,8 @@ final class AppStore {
     func toggleSidebar() {
         sidebarVisibility = (sidebarVisibility == .detailOnly) ? .all : .detailOnly
     }
+
+    // MARK: - Boot & Auth
 
     func bootIfNeeded() async {
         guard !hasBooted else { return }
@@ -205,10 +311,22 @@ final class AppStore {
 
         do {
             let tempClient = AwenClient(baseURL: baseURL, token: "")
+            let deviceLabel: String
+            let platformName: String
+            #if os(iOS)
+            deviceLabel = UIDevice.current.name
+            platformName = "ios"
+            #elseif os(macOS)
+            deviceLabel = Host.current().localizedName ?? "Mac"
+            platformName = "macos"
+            #else
+            deviceLabel = "Apple Device"
+            platformName = "ios"
+            #endif
             let exchanged = try await tempClient.exchangeNativeCode(
                 code: code,
-                platform: "ios",
-                label: UIDevice.current.name
+                platform: platformName,
+                label: deviceLabel
             )
             let initialWs = exchanged.workspaces.first?.id
             let saved = StoredSession(
@@ -244,6 +362,11 @@ final class AppStore {
         }
         joinedJam = nil
         activeChannelId = nil
+        detailDestination = .channel
+        pinsByChannel = [:]
+        channelPins = []
+        channelMembers = []
+        channelFiles = []
         await loadWorkspace(workspaceId: workspace.id)
     }
 
@@ -252,19 +375,70 @@ final class AppStore {
         do {
             let meRes = try await client.getMe(workspaceId: workspaceId)
             self.me = meRes.actor
+            self.dndUntil = meRes.actor.dndUntil ?? 0
             self.activeWorkspace = meRes.workspace
             if let wsList = meRes.workspaces, !wsList.isEmpty {
                 self.workspaces = wsList
             } else {
                 self.workspaces = [meRes.workspace]
             }
-            client.workspaceId = meRes.workspace.id
+            let wsId = meRes.workspace.id
+            client.workspaceId = wsId
 
-            async let actorsReq = client.listActors(workspaceId: meRes.workspace.id)
-            async let channelsReq = client.listChannels(workspaceId: meRes.workspace.id)
+            async let actorsReq = client.listActors(workspaceId: wsId)
+            async let channelsReq = client.listChannels(workspaceId: wsId)
+            async let presenceReq = try? client.getPresence(workspaceId: wsId)
+            async let starsReq = try? client.listStars(workspaceId: wsId)
+            async let notifReq = try? client.getNotificationPrefs(workspaceId: wsId)
+            async let bookmarksReq = try? client.listBookmarks(workspaceId: wsId)
+            async let remindersReq = try? client.listReminders(workspaceId: wsId)
+            async let scheduledReq = try? client.listScheduledMessages(workspaceId: wsId)
+            async let emojiReq = try? client.listEmoji(workspaceId: wsId)
+            async let threadsReq = try? client.listThreads(workspaceId: wsId)
+            async let activityReq = try? client.listActivity(workspaceId: wsId)
+
             let (loadedActors, loadedChannels) = try await (actorsReq, channelsReq)
             self.actors = loadedActors
             self.channels = loadedChannels.sorted { $0.name < $1.name }
+
+            let (presence, stars, notifs, loadedBookmarks, loadedReminders, loadedScheduled, loadedEmoji, loadedThreads, loadedActivity) = await (
+                presenceReq,
+                starsReq,
+                notifReq,
+                bookmarksReq,
+                remindersReq,
+                scheduledReq,
+                emojiReq,
+                threadsReq,
+                activityReq
+            )
+
+            var online = Set(presence?.onlineActorIds ?? [])
+            online.insert(meRes.actor.id)
+            self.onlineActorIDs = online
+
+            self.starredChannelIDs = Set(stars ?? [])
+
+            if let notifs {
+                self.dndUntil = notifs.dndUntil
+                self.notifPrefsByChannel = Dictionary(uniqueKeysWithValues: notifs.channels.map { ($0.channelId, $0.level) })
+            } else {
+                self.notifPrefsByChannel = [:]
+            }
+
+            if let loadedBookmarks {
+                self.bookmarks = loadedBookmarks
+                self.bookmarkedMessageIDs = Set(loadedBookmarks.map(\.messageId))
+            } else {
+                self.bookmarks = []
+                self.bookmarkedMessageIDs = []
+            }
+
+            self.reminders = (loadedReminders ?? []).sorted { $0.remindAt < $1.remindAt }
+            self.scheduledMessages = (loadedScheduled ?? []).sorted { $0.sendAt < $1.sendAt }
+            self.customEmoji = (loadedEmoji ?? []).sorted { $0.shortcode < $1.shortcode }
+            self.threads = loadedThreads ?? []
+            self.activityItems = loadedActivity ?? []
 
             var unread: [String: Int] = [:]
             for ch in loadedChannels {
@@ -276,26 +450,44 @@ final class AppStore {
                 await selectChannel(first.id)
             }
 
-            await connectSocket(workspaceId: meRes.workspace.id, channelIds: loadedChannels.map(\.id))
+            await connectSocket(workspaceId: wsId, channelIds: loadedChannels.map(\.id))
         } catch {
             errorMessage = error.localizedDescription
         }
     }
 
+    // MARK: - Channel Selection, Scrollback & Jump-to-Message
+
     func selectChannel(_ channelId: String) async {
+        detailDestination = .channel
         activeChannelId = channelId
+        highlightedMessageID = nil
         unreadByChannel.removeValue(forKey: channelId)
+        channelPins = pinsByChannel[channelId] ?? []
+        hasMoreMessages = hasMoreByChannel[channelId] ?? false
+
         guard let client else { return }
         do {
             async let msgsReq = client.listMessages(channelId: channelId, limit: 100)
             async let jamReq = client.getActiveJam(channelId: channelId)
-            let (msgs, jamRes) = try await (msgsReq, jamReq)
-            messagesByChannel[channelId] = msgs
-            for m in msgs {
+            async let pinsReq = try? client.listChannelPins(channelId: channelId)
+            let (msgResp, jamRes, pins) = try await (msgsReq, jamReq, pinsReq)
+            messagesByChannel[channelId] = msgResp.messages
+            hasMoreByChannel[channelId] = msgResp.hasMore
+            if activeChannelId == channelId {
+                hasMoreMessages = msgResp.hasMore
+            }
+            for m in msgResp.messages {
                 if let rx = m.reactions { reactionsByMessage[m.id] = rx }
             }
             activeJamByChannel[channelId] = jamRes.active ? jamRes.jam : nil
-            if let lastSeq = msgs.last?.seq, lastSeq > 0 {
+            if let pins {
+                pinsByChannel[channelId] = pins
+                if activeChannelId == channelId {
+                    channelPins = pins
+                }
+            }
+            if let lastSeq = msgResp.messages.last?.seq, lastSeq > 0 {
                 try? await client.markRead(channelId: channelId, lastReadSeq: lastSeq)
             }
         } catch {
@@ -303,12 +495,89 @@ final class AppStore {
         }
     }
 
+    func loadOlderMessages() async {
+        guard let client,
+              let channelId = activeChannelId,
+              !isLoadingOlderMessages,
+              hasMoreMessages,
+              let oldestSeq = messagesByChannel[channelId]?.first?.seq,
+              oldestSeq > 1 else {
+            return
+        }
+
+        isLoadingOlderMessages = true
+        defer { isLoadingOlderMessages = false }
+
+        do {
+            let resp = try await client.listMessages(channelId: channelId, beforeSeq: oldestSeq, limit: 50)
+            let existing = messagesByChannel[channelId] ?? []
+            var seen = Set(existing.map(\.id))
+            var merged: [Message] = []
+            for m in resp.messages where seen.insert(m.id).inserted {
+                merged.append(m)
+                if let rx = m.reactions { reactionsByMessage[m.id] = rx }
+            }
+            merged.append(contentsOf: existing)
+            merged.sort { $0.seq < $1.seq }
+            messagesByChannel[channelId] = merged
+            hasMoreByChannel[channelId] = resp.hasMore
+            if activeChannelId == channelId {
+                hasMoreMessages = resp.hasMore
+            }
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func jumpToMessage(channelId: String, seq: Int64?, messageId: String) async {
+        detailDestination = .channel
+        activeChannelId = channelId
+        unreadByChannel.removeValue(forKey: channelId)
+        guard let client else { return }
+
+        do {
+            let msgResp: MessageListResponse
+            if let seq, seq > 0 {
+                msgResp = try await client.listMessages(channelId: channelId, aroundSeq: seq, limit: 60)
+            } else {
+                msgResp = try await client.listMessages(channelId: channelId, limit: 100)
+            }
+            messagesByChannel[channelId] = msgResp.messages
+            hasMoreByChannel[channelId] = msgResp.hasMore
+            if activeChannelId == channelId {
+                hasMoreMessages = msgResp.hasMore
+            }
+            for m in msgResp.messages {
+                if let rx = m.reactions { reactionsByMessage[m.id] = rx }
+            }
+            if let pins = try? await client.listChannelPins(channelId: channelId) {
+                pinsByChannel[channelId] = pins
+                if activeChannelId == channelId {
+                    channelPins = pins
+                }
+            }
+            if let jamRes = try? await client.getActiveJam(channelId: channelId) {
+                activeJamByChannel[channelId] = jamRes.active ? jamRes.jam : nil
+            }
+            highlightedMessageID = messageId
+            Task {
+                try? await Task.sleep(nanoseconds: 3_500_000_000)
+                if highlightedMessageID == messageId {
+                    highlightedMessageID = nil
+                }
+            }
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    // MARK: - Messaging, Quoting, Forwarding & Slash Commands
+
     func sendMessage(text: String, attachmentIds: [String] = []) async {
         guard let client, let channelId = activeChannelId else { return }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || !attachmentIds.isEmpty else { return }
 
-        // Basic client-side slash commands matching web (/shrug, /me, /topic, /jam, /dm)
         if trimmed.hasPrefix("/") && attachmentIds.isEmpty {
             if await handleSlashCommand(trimmed) { return }
         }
@@ -322,44 +591,441 @@ final class AppStore {
     }
 
     private func handleSlashCommand(_ raw: String) async -> Bool {
-        guard let client, let activeChannel, let activeWorkspace else { return false }
-        let parts = raw.dropFirst().split(separator: " ", maxSplits: 1, omittingEmptySubsequences: true)
-        guard let cmd = parts.first?.lowercased() else { return false }
-        let arg = parts.count > 1 ? String(parts[1]).trimmingCharacters(in: .whitespaces) : ""
+        guard let command = SlashCommandParser.parse(raw),
+              let client,
+              let activeChannel,
+              activeWorkspace != nil else {
+            return false
+        }
 
-        switch cmd {
-        case "shrug":
-            let body = arg.isEmpty ? "¯\\_(ツ)_/¯" : "\(arg) ¯\\_(ツ)_/¯"
+        switch command {
+        case let .status(emoji, text):
+            await updateStatus(text: text, emoji: emoji)
+            return true
+        case let .dnd(minutes):
+            if let minutes {
+                await setDnd(minutes: minutes)
+            } else {
+                await setDndUntil(0)
+            }
+            return true
+        case let .remind(remindAt, text):
+            await createReminder(channelId: activeChannel.id, text: text, remindAt: remindAt)
+            return true
+        case .remindList:
+            await refreshRemindersAndScheduled()
+            showRemindersAndScheduled = true
+            return true
+        case let .dm(handles):
+            let matchedIds = handles.compactMap { handle -> String? in
+                actors.first(where: { $0.handle.lowercased() == handle && !$0.isRevoked && $0.id != me?.id })?.id
+            }
+            if matchedIds.isEmpty {
+                showNotice("No matching workspace member found for \(handles.map { "@\($0)" }.joined(separator: ", ")).")
+            } else {
+                await openDM(with: matchedIds)
+            }
+            return true
+        case let .shrug(text):
+            let body = text.isEmpty ? "¯\\_(ツ)_/¯" : "\(text) ¯\\_(ツ)_/¯"
             if let msg = try? await client.postMessage(channelId: activeChannel.id, body: body) {
                 appendMessage(msg)
             }
             return true
-        case "me":
-            guard !arg.isEmpty else { return true }
-            if let msg = try? await client.postMessage(channelId: activeChannel.id, body: "*\(arg)*") {
+        case let .me(action):
+            if let msg = try? await client.postMessage(channelId: activeChannel.id, body: "*\(action)*") {
                 appendMessage(msg)
             }
             return true
-        case "topic":
-            guard !arg.isEmpty else { return true }
-            let next = arg.lowercased() == "clear" ? "" : arg
-            if let updated = try? await client.updateChannel(channelId: activeChannel.id, topic: next) {
+        case let .topic(nextTopic):
+            if let updated = try? await client.updateChannel(channelId: activeChannel.id, topic: nextTopic) {
                 channels = channels.map { $0.id == updated.id ? updated : $0 }
+                showNotice(nextTopic.isEmpty ? "Cleared topic." : "Updated topic.")
             }
             return true
-        case "jam":
-            await startOrJoinJam(title: arg)
-            return true
-        case "dm", "msg":
-            let handle = arg.replacingOccurrences(of: "@", with: "").split(separator: " ").first?.lowercased() ?? ""
-            if let target = actors.first(where: { $0.handle.lowercased() == handle && $0.id != me?.id }) {
-                await openDM(with: target)
+        case let .jam(title):
+            await startOrJoinJam(title: title)
+            if joinedJam != nil {
+                showJamSheet = true
             }
             return true
-        default:
-            return false
+        case .mute:
+            await setChannelNotificationLevel(channelId: activeChannel.id, level: .muted)
+            showNotice("Muted #\(activeChannel.name).")
+            return true
+        case .unmute:
+            await setChannelNotificationLevel(channelId: activeChannel.id, level: .all)
+            showNotice("Unmuted #\(activeChannel.name).")
+            return true
+        case let .invalid(usage):
+            showNotice(usage)
+            return true
         }
     }
+
+    func editMessage(_ message: Message, newBody: String) async {
+        guard let client else { return }
+        let trimmed = newBody.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        do {
+            let updated = try await client.editMessage(messageId: message.id, body: trimmed)
+            messagesByChannel[updated.channelId] = (messagesByChannel[updated.channelId] ?? []).map {
+                $0.id == updated.id ? updated : $0
+            }
+            editingMessage = nil
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func deleteMessage(_ message: Message) async {
+        guard let client else { return }
+        do {
+            try await client.deleteMessage(messageId: message.id)
+            messagesByChannel[message.channelId]?.removeAll { $0.id == message.id }
+            bookmarks.removeAll { $0.messageId == message.id }
+            bookmarkedMessageIDs.remove(message.id)
+            if var pins = pinsByChannel[message.channelId] {
+                pins.removeAll { $0.messageId == message.id }
+                pinsByChannel[message.channelId] = pins
+                if activeChannelId == message.channelId {
+                    channelPins = pins
+                }
+            }
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func quoteReply(message: Message) {
+        let authorName = actorsById[message.authorId]?.displayName ?? message.authorId
+        let quotedLines = message.body
+            .split(separator: "\n", omittingEmptySubsequences: false)
+            .map { "> \($0)" }
+            .joined(separator: "\n")
+        let quoteBlock = "> **\(authorName)**:\n\(quotedLines)\n\n"
+        if composerDraft.isEmpty {
+            composerDraft = quoteBlock
+        } else {
+            composerDraft = "\(quoteBlock)\(composerDraft)"
+        }
+    }
+
+    func forwardMessage(_ message: Message, toChannelId: String, note: String = "") async {
+        guard let client else { return }
+        let sourceChannel = channelsById[message.channelId]
+        let sourceLabel = sourceChannel.map { $0.isDM ? $0.name : "#\($0.name)" } ?? "channel"
+        let authorName = actorsById[message.authorId]?.displayName ?? message.authorId
+        let quoted = message.body
+            .split(separator: "\n", omittingEmptySubsequences: false)
+            .map { "> \($0)" }
+            .joined(separator: "\n")
+        let trimmedNote = note.trimmingCharacters(in: .whitespacesAndNewlines)
+        var bodyParts: [String] = []
+        if !trimmedNote.isEmpty {
+            bodyParts.append(trimmedNote)
+        }
+        bodyParts.append("_Forwarded from **\(authorName)** in \(sourceLabel)_:\n\(quoted)")
+        let payload = bodyParts.joined(separator: "\n\n")
+
+        do {
+            let posted = try await client.postMessage(channelId: toChannelId, body: payload)
+            appendMessage(posted)
+            forwardingMessage = nil
+            let destLabel = channelsById[toChannelId].map { $0.isDM ? $0.name : "#\($0.name)" } ?? "channel"
+            showNotice("Forwarded to \(destLabel).")
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func copyMessageLink(_ message: Message) {
+        guard let client,
+              let ws = activeWorkspace,
+              let ch = channelsById[message.channelId] else {
+            return
+        }
+        let permalink = client.messagePermalink(workspaceSlug: ws.slug, channelName: ch.name, messageId: message.id)
+        #if os(iOS)
+        UIPasteboard.general.string = permalink
+        #elseif os(macOS)
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(permalink, forType: .string)
+        #endif
+        showNotice("Message link copied.")
+    }
+
+    func dismissUnfurls(messageId: String, channelId: String) async {
+        guard let client else { return }
+        do {
+            try await client.dismissUnfurls(messageId: messageId)
+            applyUnfurlUpdate(channelId: channelId, messageId: messageId, unfurls: [])
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    // MARK: - Status, DND, Stars & Notification Preferences
+
+    func updateStatus(text: String, emoji: String) async {
+        guard let client, let ws = activeWorkspace else { return }
+        do {
+            let updated = try await client.updateMyStatus(statusText: text, statusEmoji: emoji, workspaceId: ws.id)
+            me = updated
+            actors = actors.map { $0.id == updated.id ? updated : $0 }
+            let formatted = updated.formattedStatus
+            showNotice(formatted.isEmpty ? "Status cleared." : "Status set: \(formatted)")
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func setDnd(minutes: Int) async {
+        guard let client, let ws = activeWorkspace else { return }
+        do {
+            let updated = try await client.setDnd(minutes: minutes, workspaceId: ws.id)
+            me = updated
+            dndUntil = updated.dndUntil ?? 0
+            actors = actors.map { $0.id == updated.id ? updated : $0 }
+            showNotice("Do Not Disturb enabled for \(minutes)m.")
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func setDndUntil(_ timestamp: Int64) async {
+        guard let client, let ws = activeWorkspace else { return }
+        do {
+            let updated = try await client.setDnd(dndUntil: timestamp, workspaceId: ws.id)
+            me = updated
+            dndUntil = updated.dndUntil ?? 0
+            actors = actors.map { $0.id == updated.id ? updated : $0 }
+            showNotice(dndUntil > 0 ? "Do Not Disturb enabled." : "Do Not Disturb turned off.")
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func toggleStar(channelId: String) async {
+        guard let client, let ws = activeWorkspace else { return }
+        let currentlyStarred = starredChannelIDs.contains(channelId)
+        do {
+            if currentlyStarred {
+                _ = try await client.unstarChannel(channelId: channelId, workspaceId: ws.id)
+                starredChannelIDs.remove(channelId)
+            } else {
+                _ = try await client.starChannel(channelId: channelId, workspaceId: ws.id)
+                starredChannelIDs.insert(channelId)
+            }
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func setChannelNotificationLevel(channelId: String, level: ChannelNotifLevel) async {
+        guard let client else { return }
+        do {
+            let pref = try await client.setChannelNotificationLevel(channelId: channelId, level: level)
+            notifPrefsByChannel[pref.channelId] = pref.level
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    // MARK: - Channel Details (Pins, Members, Files)
+
+    func loadChannelDetails(channelId: String) async {
+        guard let client else { return }
+        async let pinsReq = try? client.listChannelPins(channelId: channelId)
+        async let membersReq = try? client.listChannelMembers(channelId: channelId)
+        async let filesReq = try? client.listChannelFiles(channelId: channelId)
+        let (pins, members, files) = await (pinsReq, membersReq, filesReq)
+        if let pins {
+            pinsByChannel[channelId] = pins
+            if activeChannelId == channelId {
+                channelPins = pins
+            }
+        }
+        if let members, activeChannelId == channelId {
+            channelMembers = members
+        }
+        if let files, activeChannelId == channelId {
+            channelFiles = files
+        }
+    }
+
+    func togglePin(message: Message) async {
+        guard let client else { return }
+        let pinned = isMessagePinned(message.id, in: message.channelId)
+        do {
+            if pinned {
+                try await client.unpinMessage(channelId: message.channelId, messageId: message.id)
+                var list = pinsByChannel[message.channelId] ?? []
+                list.removeAll { $0.messageId == message.id }
+                pinsByChannel[message.channelId] = list
+                if activeChannelId == message.channelId { channelPins = list }
+                showNotice("Message unpinned.")
+            } else {
+                let pin = try await client.pinMessage(channelId: message.channelId, messageId: message.id)
+                var list = (pinsByChannel[message.channelId] ?? []).filter { $0.messageId != pin.messageId }
+                list.insert(pin, at: 0)
+                pinsByChannel[message.channelId] = list
+                if activeChannelId == message.channelId { channelPins = list }
+                showNotice("Message pinned.")
+            }
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func addChannelMember(channelId: String, actorId: String, role: String = "member") async {
+        guard let client else { return }
+        do {
+            try await client.addChannelMember(channelId: channelId, actorId: actorId, role: role)
+            await loadChannelDetails(channelId: channelId)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func removeChannelMember(channelId: String, actorId: String) async {
+        guard let client else { return }
+        do {
+            try await client.removeChannelMember(channelId: channelId, actorId: actorId)
+            await loadChannelDetails(channelId: channelId)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    // MARK: - Threads, Activity, Later Bookmarks
+
+    func loadThreads() async {
+        guard let client, let ws = activeWorkspace else { return }
+        if let list = try? await client.listThreads(workspaceId: ws.id) {
+            threads = list
+        }
+    }
+
+    func loadActivity() async {
+        guard let client, let ws = activeWorkspace else { return }
+        if let list = try? await client.listActivity(workspaceId: ws.id) {
+            activityItems = list
+        }
+    }
+
+    func loadBookmarks() async {
+        guard let client, let ws = activeWorkspace else { return }
+        if let list = try? await client.listBookmarks(workspaceId: ws.id) {
+            bookmarks = list
+            bookmarkedMessageIDs = Set(list.map(\.messageId))
+        }
+    }
+
+    func toggleBookmark(message: Message) async {
+        guard let client, let ws = activeWorkspace else { return }
+        let saved = bookmarkedMessageIDs.contains(message.id)
+        do {
+            if saved {
+                try await client.removeBookmark(messageId: message.id, workspaceId: ws.id)
+                bookmarkedMessageIDs.remove(message.id)
+                bookmarks.removeAll { $0.messageId == message.id }
+                showNotice("Removed from Later.")
+            } else {
+                let item = try await client.addBookmark(messageId: message.id, workspaceId: ws.id)
+                bookmarkedMessageIDs.insert(item.messageId)
+                bookmarks.removeAll { $0.messageId == item.messageId }
+                bookmarks.insert(item, at: 0)
+                showNotice("Saved for Later.")
+            }
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func removeBookmark(messageId: String) async {
+        guard let client, let ws = activeWorkspace else { return }
+        do {
+            try await client.removeBookmark(messageId: messageId, workspaceId: ws.id)
+            bookmarkedMessageIDs.remove(messageId)
+            bookmarks.removeAll { $0.messageId == messageId }
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    // MARK: - Reminders & Scheduled Messages
+
+    func refreshRemindersAndScheduled() async {
+        guard let client, let ws = activeWorkspace else { return }
+        async let remReq = try? client.listReminders(workspaceId: ws.id)
+        async let schedReq = try? client.listScheduledMessages(workspaceId: ws.id)
+        let (rems, scheds) = await (remReq, schedReq)
+        if let rems { reminders = rems.sorted { $0.remindAt < $1.remindAt } }
+        if let scheds { scheduledMessages = scheds.sorted { $0.sendAt < $1.sendAt } }
+    }
+
+    func createReminder(channelId: String, text: String, remindAt: Int64) async {
+        guard let client, let ws = activeWorkspace else { return }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        do {
+            let created = try await client.createReminder(
+                channelId: channelId,
+                text: trimmed,
+                remindAt: remindAt,
+                workspaceId: ws.id
+            )
+            reminders.removeAll { $0.id == created.id }
+            reminders.append(created)
+            reminders.sort { $0.remindAt < $1.remindAt }
+            showNotice("Reminder scheduled.")
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func deleteReminder(id: String) async {
+        guard let client, let ws = activeWorkspace else { return }
+        do {
+            try await client.deleteReminder(reminderId: id, workspaceId: ws.id)
+            reminders.removeAll { $0.id == id }
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func scheduleMessage(channelId: String, body: String, sendAt: Int64, threadRootId: String = "") async {
+        guard let client else { return }
+        let trimmed = body.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        do {
+            let created = try await client.scheduleMessage(
+                channelId: channelId,
+                body: trimmed,
+                sendAt: sendAt,
+                threadRootId: threadRootId
+            )
+            scheduledMessages.removeAll { $0.id == created.id }
+            scheduledMessages.append(created)
+            scheduledMessages.sort { $0.sendAt < $1.sendAt }
+            showNotice("Message scheduled.")
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func cancelScheduledMessage(id: String) async {
+        guard let client, let ws = activeWorkspace else { return }
+        do {
+            try await client.cancelScheduledMessage(scheduledId: id, workspaceId: ws.id)
+            scheduledMessages.removeAll { $0.id == id }
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    // MARK: - Uploads, Reactions, DMs, Channels, Threads, Search, Jams
 
     func uploadPhotoData(_ data: Data, filename: String = "photo.jpg", mimeType: String = "image/jpeg") async -> Attachment? {
         guard let client, let channelId = activeChannelId else { return nil }
@@ -388,11 +1054,19 @@ final class AppStore {
     }
 
     func openDM(with actor: Actor) async {
-        guard let client, let ws = activeWorkspace, actor.id != me?.id else { return }
+        guard actor.id != me?.id else { return }
+        await openDM(with: [actor.id])
+    }
+
+    func openDM(with participantActorIds: [String]) async {
+        guard let client, let ws = activeWorkspace else { return }
+        let filtered = Array(Set(participantActorIds.filter { $0 != me?.id }))
+        guard !filtered.isEmpty else { return }
         do {
-            let dm = try await client.createOrGetDM(workspaceId: ws.id, participantActorIds: [actor.id])
+            let dm = try await client.createOrGetDm(workspaceId: ws.id, participantActorIds: filtered)
             if !channels.contains(where: { $0.id == dm.id }) {
                 channels.append(dm)
+                Task { await socket?.subscribe([dm.id]) }
             }
             await selectChannel(dm.id)
         } catch {
@@ -411,6 +1085,7 @@ final class AppStore {
             )
             if !channels.contains(where: { $0.id == ch.id }) {
                 channels.append(ch)
+                Task { await socket?.subscribe([ch.id]) }
             }
             await selectChannel(ch.id)
         } catch {
@@ -418,19 +1093,33 @@ final class AppStore {
         }
     }
 
-    func listReplies(rootId: String) async -> [Message] {
-        guard let client, let channelId = activeChannelId else { return [] }
-        return (try? await client.listMessages(channelId: channelId, threadRootId: rootId)) ?? []
+    func listReplies(channelId: String? = nil, rootId: String) async -> [Message] {
+        guard let client, let cid = channelId ?? activeChannelId else { return [] }
+        return (try? await client.listMessages(channelId: cid, threadRootId: rootId).messages) ?? []
     }
 
-    func sendReply(rootId: String, body: String) async -> Message? {
-        guard let client, let channelId = activeChannelId else { return nil }
-        return try? await client.postMessage(channelId: channelId, body: body, threadRootId: rootId)
+    func sendReply(channelId: String? = nil, rootId: String, body: String, alsoSendToChannel: Bool = false) async -> Message? {
+        guard let client, let cid = channelId ?? activeChannelId else { return nil }
+        do {
+            let reply = try await client.postMessage(
+                channelId: cid,
+                body: body,
+                threadRootId: rootId,
+                alsoSendToChannel: alsoSendToChannel
+            )
+            if alsoSendToChannel {
+                appendMessage(reply)
+            }
+            return reply
+        } catch {
+            errorMessage = error.localizedDescription
+            return nil
+        }
     }
 
-    func search(query: String) async -> [SearchHit] {
+    func search(query: String, channelId: String? = nil) async -> [SearchHit] {
         guard let client, let ws = activeWorkspace else { return [] }
-        return (try? await client.search(workspaceId: ws.id, query: query)) ?? []
+        return (try? await client.search(workspaceId: ws.id, query: query, channelId: channelId)) ?? []
     }
 
     func startOrJoinJam(title: String = "") async {
@@ -465,9 +1154,35 @@ final class AppStore {
         actors = []
         channels = []
         activeChannelId = nil
+        detailDestination = .channel
         messagesByChannel = [:]
         reactionsByMessage = [:]
+        unreadByChannel = [:]
+        activeJamByChannel = [:]
         joinedJam = nil
+        onlineActorIDs = []
+        starredChannelIDs = []
+        notifPrefsByChannel = [:]
+        dndUntil = 0
+        bookmarkedMessageIDs = []
+        bookmarks = []
+        activityItems = []
+        threads = []
+        reminders = []
+        scheduledMessages = []
+        customEmoji = []
+        pinsByChannel = [:]
+        channelPins = []
+        channelMembers = []
+        channelFiles = []
+        hasMoreByChannel = [:]
+        hasMoreMessages = false
+        highlightedMessageID = nil
+        lightboxAttachment = nil
+        forwardingMessage = nil
+        editingMessage = nil
+        openThreadRoot = nil
+        composerDraft = ""
     }
 
     func registerAPNsToken(_ hexToken: String) async {
@@ -479,11 +1194,17 @@ final class AppStore {
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .badge, .sound]) { granted, _ in
             if granted {
                 DispatchQueue.main.async {
+                    #if os(iOS)
                     UIApplication.shared.registerForRemoteNotifications()
+                    #elseif os(macOS)
+                    NSApplication.shared.registerForRemoteNotifications()
+                    #endif
                 }
             }
         }
     }
+
+    // MARK: - WebSocket Connection & Live Updates
 
     private func connectSocket(workspaceId: String, channelIds: [String]) async {
         await socket?.disconnect()
@@ -502,54 +1223,101 @@ final class AppStore {
     }
 
     private func handleFrame(_ frame: WsServerFrame) {
-        if frame.op == "ephemeral", frame.type == "typing", let cid = frame.channelId, let aid = frame.actorId, aid != me?.id {
-            var set = typingByChannel[cid] ?? []
-            set.insert(aid)
-            typingByChannel[cid] = set
-            Task {
-                try? await Task.sleep(nanoseconds: 3_500_000_000)
-                typingByChannel[cid]?.remove(aid)
+        if frame.op == "hello" {
+            if let aid = frame.actorId, !aid.isEmpty {
+                onlineActorIDs.insert(aid)
+            }
+            if let wsId = frame.workspaceId ?? activeWorkspace?.id, let client {
+                Task {
+                    if let res = try? await client.getPresence(workspaceId: wsId) {
+                        var next = Set(res.onlineActorIds)
+                        if let aid = frame.actorId ?? me?.id { next.insert(aid) }
+                        onlineActorIDs = next
+                    }
+                }
             }
             return
         }
+
+        if frame.op == "ephemeral" {
+            if frame.type == AwenEventType.presenceUpdated,
+               let aid = frame.presenceActorId,
+               let isOnline = frame.presenceOnline {
+                if isOnline {
+                    onlineActorIDs.insert(aid)
+                } else {
+                    onlineActorIDs.remove(aid)
+                }
+                return
+            }
+
+            if frame.type == "typing", let cid = frame.channelId, let aid = frame.actorId, aid != me?.id {
+                var set = typingByChannel[cid] ?? []
+                set.insert(aid)
+                typingByChannel[cid] = set
+                Task {
+                    try? await Task.sleep(nanoseconds: 3_500_000_000)
+                    typingByChannel[cid]?.remove(aid)
+                }
+                return
+            }
+        }
+
         guard frame.op == "event", let evt = frame.event,
               let data = evt.payloadJson.data(using: .utf8) else { return }
         let dec = JSONDecoder()
 
         switch evt.type {
-        case "channel.created":
+        case AwenEventType.channelCreated:
             if let ch = try? dec.decode(Channel.self, from: data), !channels.contains(where: { $0.id == ch.id }) {
                 channels.append(ch)
                 Task { await socket?.subscribe([ch.id]) }
             }
-        case "channel.updated":
+        case AwenEventType.channelUpdated:
             if let ch = try? dec.decode(Channel.self, from: data) {
                 if let arch = ch.archivedAt, arch > 0 {
                     channels.removeAll { $0.id == ch.id }
+                    starredChannelIDs.remove(ch.id)
                     if activeChannelId == ch.id { activeChannelId = channels.first?.id }
                 } else {
                     channels = channels.map { $0.id == ch.id ? ch : $0 }
                 }
             }
-        case "message.created":
-            if let msg = try? dec.decode(Message.self, from: data), (msg.threadRootId ?? "").isEmpty {
-                appendMessage(msg)
-                if msg.channelId == activeChannelId {
-                    Task { try? await client?.markRead(channelId: msg.channelId, lastReadSeq: msg.seq) }
-                } else if msg.authorId != me?.id {
-                    unreadByChannel[msg.channelId, default: 0] += 1
+        case AwenEventType.messageCreated:
+            if let msg = try? dec.decode(Message.self, from: data) {
+                let isTopLevel = (msg.threadRootId ?? "").isEmpty
+                if isTopLevel || msg.alsoSendToChannel == true {
+                    appendMessage(msg)
+                    if msg.channelId == activeChannelId && detailDestination == .channel {
+                        Task { try? await client?.markRead(channelId: msg.channelId, lastReadSeq: msg.seq) }
+                    } else if msg.authorId != me?.id && notificationLevel(for: msg.channelId) != .muted {
+                        unreadByChannel[msg.channelId, default: 0] += 1
+                    }
+                }
+                if let rootId = msg.threadRootId, !rootId.isEmpty {
+                    updateThreadSummaryOnRoot(channelId: msg.channelId, rootId: rootId, reply: msg)
                 }
             }
-        case "message.updated":
+        case AwenEventType.messageUpdated:
             if let msg = try? dec.decode(Message.self, from: data) {
                 messagesByChannel[msg.channelId] = (messagesByChannel[msg.channelId] ?? []).map { $0.id == msg.id ? msg : $0 }
             }
-        case "message.deleted":
-            struct Del: Decodable { let message_id, channel_id: String }
-            if let d = try? dec.decode(Del.self, from: data) {
-                messagesByChannel[d.channel_id]?.removeAll { $0.id == d.message_id }
+        case AwenEventType.messageUnfurlsUpdated:
+            if let upd = try? dec.decode(WsUnfurlsUpdatedPayload.self, from: data) {
+                applyUnfurlUpdate(channelId: upd.channelId, messageId: upd.messageId, unfurls: upd.unfurls ?? [])
             }
-        case "reaction.added":
+        case AwenEventType.messageDeleted:
+            if let d = try? dec.decode(WsMessageDeletedPayload.self, from: data) {
+                messagesByChannel[d.channelId]?.removeAll { $0.id == d.messageId }
+                bookmarks.removeAll { $0.messageId == d.messageId }
+                bookmarkedMessageIDs.remove(d.messageId)
+                if var pins = pinsByChannel[d.channelId] {
+                    pins.removeAll { $0.messageId == d.messageId }
+                    pinsByChannel[d.channelId] = pins
+                    if activeChannelId == d.channelId { channelPins = pins }
+                }
+            }
+        case AwenEventType.reactionAdded:
             if let rx = try? dec.decode(Reaction.self, from: data) {
                 var list = reactionsByMessage[rx.messageId] ?? []
                 if !list.contains(where: { $0.actorId == rx.actorId && $0.emoji == rx.emoji }) {
@@ -557,20 +1325,128 @@ final class AppStore {
                     reactionsByMessage[rx.messageId] = list
                 }
             }
-        case "reaction.removed":
+        case AwenEventType.reactionRemoved:
             if let rx = try? dec.decode(Reaction.self, from: data) {
                 reactionsByMessage[rx.messageId]?.removeAll { $0.actorId == rx.actorId && $0.emoji == rx.emoji }
             }
-        case "jam.started":
+        case AwenEventType.actorStatusUpdated:
+            if let upd = try? dec.decode(WsActorStatusUpdatedPayload.self, from: data) {
+                actors = actors.map {
+                    $0.id == upd.actorId ? $0.updatingStatus(text: upd.statusText ?? "", emoji: upd.statusEmoji ?? "") : $0
+                }
+                if let current = me, current.id == upd.actorId {
+                    me = current.updatingStatus(text: upd.statusText ?? "", emoji: upd.statusEmoji ?? "")
+                }
+            }
+        case AwenEventType.actorDndUpdated:
+            if let upd = try? dec.decode(WsActorDndUpdatedPayload.self, from: data) {
+                let until = upd.dndUntil ?? 0
+                actors = actors.map { $0.id == upd.actorId ? $0.updatingDnd(until: until) : $0 }
+                if let current = me, current.id == upd.actorId {
+                    dndUntil = until
+                    me = current.updatingDnd(until: until)
+                }
+            }
+        case AwenEventType.channelPinAdded:
+            if let pin = try? dec.decode(ChannelPin.self, from: data) {
+                var list = (pinsByChannel[pin.channelId] ?? []).filter { $0.messageId != pin.messageId }
+                list.insert(pin, at: 0)
+                pinsByChannel[pin.channelId] = list
+                if activeChannelId == pin.channelId { channelPins = list }
+            }
+        case AwenEventType.channelPinRemoved:
+            if let rem = try? dec.decode(WsPinRemovedPayload.self, from: data) {
+                var list = pinsByChannel[rem.channelId] ?? []
+                list.removeAll { $0.messageId == rem.messageId }
+                pinsByChannel[rem.channelId] = list
+                if activeChannelId == rem.channelId { channelPins = list }
+            }
+        case AwenEventType.channelStarUpdated:
+            if let upd = try? dec.decode(WsStarUpdatedPayload.self, from: data) {
+                if upd.starred {
+                    starredChannelIDs.insert(upd.channelId)
+                } else {
+                    starredChannelIDs.remove(upd.channelId)
+                }
+            }
+        case AwenEventType.channelNotificationsUpdated:
+            if let pref = try? dec.decode(ChannelNotifPref.self, from: data) {
+                notifPrefsByChannel[pref.channelId] = pref.level
+            }
+        case AwenEventType.memberJoined:
+            if let p = try? dec.decode(WsMemberEventPayload.self, from: data),
+               let cid = p.channelId, cid == activeChannelId {
+                Task { await loadChannelDetails(channelId: cid) }
+            }
+        case AwenEventType.channelMemberRemoved:
+            if let p = try? dec.decode(WsMemberEventPayload.self, from: data), let cid = p.channelId {
+                if cid == activeChannelId {
+                    Task { await loadChannelDetails(channelId: cid) }
+                }
+                if p.actorId == me?.id {
+                    channels.removeAll { $0.id == cid }
+                    starredChannelIDs.remove(cid)
+                    if activeChannelId == cid {
+                        activeChannelId = channels.first?.id
+                    }
+                }
+            }
+        case AwenEventType.reminderCreated:
+            if let rem = try? dec.decode(Reminder.self, from: data) {
+                if me == nil || rem.actorId == me?.id {
+                    reminders.removeAll { $0.id == rem.id }
+                    reminders.append(rem)
+                    reminders.sort { $0.remindAt < $1.remindAt }
+                }
+            }
+        case AwenEventType.reminderTriggered, AwenEventType.reminderDelivered:
+            if let rem = try? dec.decode(Reminder.self, from: data) {
+                if me == nil || rem.actorId == me?.id {
+                    reminders.removeAll { $0.id == rem.id }
+                    showNotice("⏰ Reminder: \(rem.text)")
+                }
+            }
+        case AwenEventType.reminderDeleted:
+            if let p = try? dec.decode(WsIdPayload.self, from: data), let id = p.id ?? p.reminderId {
+                reminders.removeAll { $0.id == id }
+            }
+        case AwenEventType.scheduledMessageCreated:
+            if let sm = try? dec.decode(ScheduledMessage.self, from: data) {
+                if me == nil || sm.authorId == me?.id {
+                    scheduledMessages.removeAll { $0.id == sm.id }
+                    scheduledMessages.append(sm)
+                    scheduledMessages.sort { $0.sendAt < $1.sendAt }
+                }
+            }
+        case AwenEventType.scheduledMessageSent, AwenEventType.scheduledMessageCanceled:
+            if let sm = try? dec.decode(ScheduledMessage.self, from: data) {
+                scheduledMessages.removeAll { $0.id == sm.id }
+            } else if let p = try? dec.decode(WsIdPayload.self, from: data), let id = p.id ?? p.scheduledId {
+                scheduledMessages.removeAll { $0.id == id }
+            }
+        case AwenEventType.workspaceEmojiAdded, AwenEventType.emojiAdded, AwenEventType.emojiCreated:
+            if let emoji = try? dec.decode(CustomEmoji.self, from: data) {
+                customEmoji.removeAll { $0.shortcode == emoji.shortcode }
+                customEmoji.append(emoji)
+                customEmoji.sort { $0.shortcode < $1.shortcode }
+            }
+        case AwenEventType.workspaceEmojiRemoved, AwenEventType.emojiRemoved, AwenEventType.emojiDeleted:
+            if let rem = try? dec.decode(WsEmojiRemovedPayload.self, from: data) {
+                customEmoji.removeAll { item in
+                    (rem.shortcode != nil && item.shortcode == rem.shortcode) ||
+                    (rem.id != nil && item.id == rem.id)
+                }
+            }
+        case AwenEventType.jamStarted:
             if let jam = try? dec.decode(Jam.self, from: data) {
                 activeJamByChannel[jam.channelId] = jam
             }
-        case "jam.ended":
+        case AwenEventType.jamEnded:
             if let jam = try? dec.decode(Jam.self, from: data) {
                 activeJamByChannel.removeValue(forKey: jam.channelId)
                 if joinedJam?.jam.id == jam.id { joinedJam = nil }
             }
-        case "jam.transcript":
+        case AwenEventType.jamTranscript:
             if let tr = try? dec.decode(JamTranscript.self, from: data), joinedJam?.jam.id == tr.jamId {
                 if !jamTranscripts.contains(where: { $0.id == tr.id }) {
                     jamTranscripts.append(tr)
@@ -581,10 +1457,44 @@ final class AppStore {
         }
     }
 
+    private func applyUnfurlUpdate(channelId: String, messageId: String, unfurls: [LinkUnfurl]) {
+        if let list = messagesByChannel[channelId] {
+            messagesByChannel[channelId] = list.map {
+                $0.id == messageId ? $0.updatingUnfurls(unfurls) : $0
+            }
+        }
+        if let pins = pinsByChannel[channelId] {
+            let updatedPins = pins.map {
+                $0.messageId == messageId ? $0.updatingMessageUnfurls(unfurls) : $0
+            }
+            pinsByChannel[channelId] = updatedPins
+            if activeChannelId == channelId {
+                channelPins = updatedPins
+            }
+        }
+    }
+
+    private func updateThreadSummaryOnRoot(channelId: String, rootId: String, reply: Message) {
+        guard let list = messagesByChannel[channelId] else { return }
+        messagesByChannel[channelId] = list.map { msg in
+            guard msg.id == rootId else { return msg }
+            var participants = msg.threadParticipantIds ?? []
+            if !participants.contains(reply.authorId) {
+                participants.append(reply.authorId)
+            }
+            return msg.updatingThreadMeta(
+                replyCount: msg.replyCount + 1,
+                lastReplyAt: max(msg.lastReplyAt ?? 0, reply.createdAt),
+                threadParticipantIds: participants
+            )
+        }
+    }
+
     private func appendMessage(_ msg: Message) {
         var list = messagesByChannel[msg.channelId] ?? []
         if !list.contains(where: { $0.id == msg.id }) {
             list.append(msg)
+            list.sort { $0.seq < $1.seq }
             messagesByChannel[msg.channelId] = list
         }
     }
@@ -592,9 +1502,15 @@ final class AppStore {
 
 private final class WebAuthAnchor: NSObject, ASWebAuthenticationPresentationContextProviding {
     func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
+        #if os(iOS)
         UIApplication.shared.connectedScenes
             .compactMap { $0 as? UIWindowScene }
             .flatMap(\.windows)
             .first { $0.isKeyWindow } ?? ASPresentationAnchor()
+        #elseif os(macOS)
+        NSApplication.shared.keyWindow ?? NSApplication.shared.windows.first ?? ASPresentationAnchor()
+        #else
+        ASPresentationAnchor()
+        #endif
     }
 }

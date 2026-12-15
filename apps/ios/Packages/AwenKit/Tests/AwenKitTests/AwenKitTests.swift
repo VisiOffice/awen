@@ -38,4 +38,453 @@ final class AwenKitTests: XCTestCase {
         XCTAssertEqual(decoded.deviceToken, "awen_dev_abc123")
         XCTAssertEqual(decoded.workspaces.first?.slug, "westholme-park")
     }
+
+    func testDecodeAndEncodeActorWithStatusAndDnd() throws {
+        let json = """
+        {
+          "id": "act_1",
+          "workspace_id": "ws_1",
+          "user_id": "usr_1",
+          "kind": "human",
+          "handle": "ryan",
+          "display_name": "Ryan",
+          "avatar_url": "https://cdn.example.com/a.png",
+          "status": "active",
+          "status_text": "Deep focus",
+          "status_emoji": "🎯",
+          "dnd_until": 1900000000,
+          "created_at": 1700000000
+        }
+        """.data(using: .utf8)!
+        let actor = try JSONDecoder().decode(Actor.self, from: json)
+        XCTAssertEqual(actor.statusText, "Deep focus")
+        XCTAssertEqual(actor.statusEmoji, "🎯")
+        XCTAssertEqual(actor.dndUntil, 1900000000)
+        XCTAssertEqual(actor.formattedStatus, "🎯 Deep focus")
+        XCTAssertTrue(actor.isDndActive(nowUnix: 1800000000))
+        XCTAssertFalse(actor.isDndActive(nowUnix: 1950000000))
+
+        let cleared = actor.updatingStatus(text: "", emoji: "").updatingDnd(until: 0)
+        XCTAssertEqual(cleared.formattedStatus, "")
+        XCTAssertFalse(cleared.isDndActive(nowUnix: 1800000000))
+
+        let encoded = try JSONEncoder().encode(actor)
+        let roundTrip = try JSONDecoder().decode(Actor.self, from: encoded)
+        XCTAssertEqual(roundTrip, actor)
+    }
+
+    func testDecodeMessageWithThreadMetadataUnfurlsAndPagination() throws {
+        let json = """
+        {
+          "messages": [
+            {
+              "id": "msg_1",
+              "seq": 42,
+              "workspace_id": "ws_1",
+              "channel_id": "ch_1",
+              "thread_root_id": "msg_0",
+              "also_send_to_channel": true,
+              "author_id": "act_1",
+              "body": "Check https://example.com",
+              "reply_count": 3,
+              "last_reply_at": 1700000300,
+              "thread_participant_ids": ["act_1", "act_2"],
+              "unfurls": [
+                {
+                  "url": "https://example.com",
+                  "title": "Example Domain",
+                  "description": "Illustrative examples",
+                  "site_name": "Example",
+                  "image_url": "https://example.com/og.png"
+                }
+              ],
+              "created_at": 1700000100
+            }
+          ],
+          "has_more": true
+        }
+        """.data(using: .utf8)!
+        let response = try JSONDecoder().decode(MessageListResponse.self, from: json)
+        XCTAssertTrue(response.hasMore)
+        XCTAssertEqual(response.messages.count, 1)
+        let msg = try XCTUnwrap(response.messages.first)
+        XCTAssertEqual(msg.alsoSendToChannel, true)
+        XCTAssertEqual(msg.lastReplyAt, 1700000300)
+        XCTAssertEqual(msg.threadParticipantIds, ["act_1", "act_2"])
+        XCTAssertEqual(msg.unfurls?.first?.siteName, "Example")
+        XCTAssertEqual(msg.unfurls?.first?.imageUrl, "https://example.com/og.png")
+
+        let dismissed = msg.updatingUnfurls([])
+        XCTAssertEqual(dismissed.unfurls?.isEmpty, true)
+    }
+
+    func testDecodeSearchHitWithSeq() throws {
+        let json = """
+        {
+          "source": "message",
+          "id": "msg_99",
+          "channel_id": "ch_1",
+          "actor_id": "act_1",
+          "snippet": "shipped v0.3.0",
+          "seq": 99,
+          "created_at": 1700000999
+        }
+        """.data(using: .utf8)!
+        let hit = try JSONDecoder().decode(SearchHit.self, from: json)
+        XCTAssertEqual(hit.seq, 99)
+        XCTAssertEqual(hit.actorId, "act_1")
+        XCTAssertEqual(hit.channelId, "ch_1")
+    }
+
+    func testDecodeChannelDetailsThreadsActivityBookmarksModels() throws {
+        let pinJson = """
+        {
+          "workspace_id": "ws_1",
+          "channel_id": "ch_1",
+          "message_id": "msg_1",
+          "pinned_by": "act_1",
+          "pinned_at": 1700000500,
+          "message": {
+            "id": "msg_1",
+            "seq": 10,
+            "workspace_id": "ws_1",
+            "channel_id": "ch_1",
+            "author_id": "act_1",
+            "body": "Important note",
+            "reply_count": 0,
+            "created_at": 1700000100
+          }
+        }
+        """.data(using: .utf8)!
+        let pin = try JSONDecoder().decode(ChannelPin.self, from: pinJson)
+        XCTAssertEqual(pin.messageId, "msg_1")
+        XCTAssertEqual(pin.message.body, "Important note")
+
+        let memberJson = """
+        {
+          "actor": {
+            "id": "act_2",
+            "workspace_id": "ws_1",
+            "kind": "human",
+            "handle": "alice",
+            "display_name": "Alice",
+            "status": "active",
+            "created_at": 1700000000
+          },
+          "role": "admin",
+          "joined_at": 1700000050
+        }
+        """.data(using: .utf8)!
+        let member = try JSONDecoder().decode(ChannelMemberInfo.self, from: memberJson)
+        XCTAssertEqual(member.actor.handle, "alice")
+        XCTAssertEqual(member.role, "admin")
+
+        let threadJson = """
+        {
+          "root": {
+            "id": "msg_1",
+            "seq": 10,
+            "workspace_id": "ws_1",
+            "channel_id": "ch_1",
+            "author_id": "act_1",
+            "body": "Root post",
+            "reply_count": 2,
+            "created_at": 1700000100
+          },
+          "channel_id": "ch_1",
+          "channel_name": "general",
+          "channel_kind": "public",
+          "recent_replies": [],
+          "unread": true
+        }
+        """.data(using: .utf8)!
+        let thread = try JSONDecoder().decode(ThreadSummary.self, from: threadJson)
+        XCTAssertEqual(thread.channelName, "general")
+        XCTAssertTrue(thread.unread)
+
+        let activityJson = """
+        {
+          "id": "actv_1",
+          "kind": "reaction",
+          "channel_id": "ch_1",
+          "channel_name": "general",
+          "channel_kind": "public",
+          "actor_id": "act_2",
+          "emoji": "🚀",
+          "message": {
+            "id": "msg_1",
+            "seq": 10,
+            "workspace_id": "ws_1",
+            "channel_id": "ch_1",
+            "author_id": "act_1",
+            "body": "Shipped",
+            "reply_count": 0,
+            "created_at": 1700000100
+          },
+          "created_at": 1700000200
+        }
+        """.data(using: .utf8)!
+        let activity = try JSONDecoder().decode(ActivityItem.self, from: activityJson)
+        XCTAssertEqual(activity.kind, "reaction")
+        XCTAssertEqual(activity.emoji, "🚀")
+
+        let bookmarkJson = """
+        {
+          "message_id": "msg_1",
+          "channel_id": "ch_1",
+          "channel_name": "general",
+          "channel_kind": "public",
+          "created_at": 1700000300,
+          "message": {
+            "id": "msg_1",
+            "seq": 10,
+            "workspace_id": "ws_1",
+            "channel_id": "ch_1",
+            "author_id": "act_1",
+            "body": "Save this",
+            "reply_count": 0,
+            "created_at": 1700000100
+          }
+        }
+        """.data(using: .utf8)!
+        let bookmark = try JSONDecoder().decode(BookmarkItem.self, from: bookmarkJson)
+        XCTAssertEqual(bookmark.messageId, "msg_1")
+        XCTAssertEqual(bookmark.message.body, "Save this")
+    }
+
+    func testDecodeNotifPrefsRemindersScheduledEmojiAndPresence() throws {
+        let notifJson = """
+        {
+          "dnd_until": 1800000000,
+          "channels": [
+            { "channel_id": "ch_1", "level": "mentions", "updated_at": 1700000100 },
+            { "channel_id": "ch_2", "level": "muted", "updated_at": 1700000200 }
+          ]
+        }
+        """.data(using: .utf8)!
+        let prefs = try JSONDecoder().decode(NotificationPrefsResponse.self, from: notifJson)
+        XCTAssertEqual(prefs.dndUntil, 1800000000)
+        XCTAssertEqual(prefs.channels.count, 2)
+        XCTAssertEqual(prefs.channels[0].level, .mentions)
+        XCTAssertEqual(prefs.channels[1].level, .muted)
+
+        let nullNotifJson = #"{"dnd_until":0,"channels":null}"#.data(using: .utf8)!
+        let nullPrefs = try JSONDecoder().decode(NotificationPrefsResponse.self, from: nullNotifJson)
+        XCTAssertEqual(nullPrefs.channels, [])
+
+        let reminderJson = """
+        {
+          "id": "rem_1",
+          "workspace_id": "ws_1",
+          "channel_id": "ch_1",
+          "actor_id": "act_1",
+          "text": "Check deploy",
+          "remind_at": 1700003600,
+          "created_at": 1700000000
+        }
+        """.data(using: .utf8)!
+        let reminder = try JSONDecoder().decode(Reminder.self, from: reminderJson)
+        XCTAssertEqual(reminder.text, "Check deploy")
+        XCTAssertEqual(reminder.remindAt, 1700003600)
+
+        let schedJson = """
+        {
+          "id": "sch_1",
+          "workspace_id": "ws_1",
+          "channel_id": "ch_1",
+          "thread_root_id": "msg_0",
+          "author_id": "act_1",
+          "body": "Morning update",
+          "send_at": 1700010000,
+          "created_at": 1700000000
+        }
+        """.data(using: .utf8)!
+        let sched = try JSONDecoder().decode(ScheduledMessage.self, from: schedJson)
+        XCTAssertEqual(sched.body, "Morning update")
+        XCTAssertEqual(sched.threadRootId, "msg_0")
+
+        let emojiJson = """
+        {
+          "id": "emj_1",
+          "workspace_id": "ws_1",
+          "shortcode": "ship_it",
+          "object_key": "emoji/ship_it.png",
+          "image_url": "https://cdn.example.com/ship_it.png",
+          "created_by": "act_1",
+          "created_at": 1700000000
+        }
+        """.data(using: .utf8)!
+        let emoji = try JSONDecoder().decode(CustomEmoji.self, from: emojiJson)
+        XCTAssertEqual(emoji.shortcode, "ship_it")
+
+        let presenceJson = #"{"online_actor_ids":["act_1","act_2"]}"#.data(using: .utf8)!
+        let presence = try JSONDecoder().decode(PresenceResponse.self, from: presenceJson)
+        XCTAssertEqual(presence.onlineActorIds, ["act_1", "act_2"])
+
+        let nullPresence = try JSONDecoder().decode(PresenceResponse.self, from: #"{"online_actor_ids":null}"#.data(using: .utf8)!)
+        XCTAssertEqual(nullPresence.onlineActorIds, [])
+    }
+
+    func testDecodeWsPresenceAndEventFrames() throws {
+        let presenceFrameJson = """
+        {
+          "op": "ephemeral",
+          "type": "presence.updated",
+          "actor_id": "act_2",
+          "online": true,
+          "payload": {
+            "actor_id": "act_2",
+            "online": true
+          },
+          "ts": 1700000123
+        }
+        """.data(using: .utf8)!
+        let frame = try JSONDecoder().decode(WsServerFrame.self, from: presenceFrameJson)
+        XCTAssertEqual(frame.op, "ephemeral")
+        XCTAssertEqual(frame.type, AwenEventType.presenceUpdated)
+        XCTAssertEqual(frame.presenceActorId, "act_2")
+        XCTAssertEqual(frame.presenceOnline, true)
+        XCTAssertEqual(frame.payload, WsPresencePayload(actorId: "act_2", online: true))
+
+        let topLevelOnlyJson = """
+        {
+          "op": "ephemeral",
+          "type": "presence.updated",
+          "actor_id": "act_3",
+          "online": false,
+          "ts": 1700000200
+        }
+        """.data(using: .utf8)!
+        let topFrame = try JSONDecoder().decode(WsServerFrame.self, from: topLevelOnlyJson)
+        XCTAssertEqual(topFrame.presenceActorId, "act_3")
+        XCTAssertEqual(topFrame.presenceOnline, false)
+
+        let unfurlEventJson = """
+        {
+          "op": "event",
+          "event": {
+            "seq": 55,
+            "id": "evt_55",
+            "workspace_id": "ws_1",
+            "channel_id": "ch_1",
+            "actor_id": "act_1",
+            "type": "message.unfurls_updated",
+            "payload_json": "{\\"message_id\\":\\"msg_1\\",\\"channel_id\\":\\"ch_1\\",\\"unfurls\\":[{\\"url\\":\\"https://awen.dev\\",\\"title\\":\\"Awen\\"}]}",
+            "created_at": 1700000500
+          }
+        }
+        """.data(using: .utf8)!
+        let evtFrame = try JSONDecoder().decode(WsServerFrame.self, from: unfurlEventJson)
+        XCTAssertEqual(evtFrame.event?.type, AwenEventType.messageUnfurlsUpdated)
+        let payloadData = try XCTUnwrap(evtFrame.event?.payloadJson.data(using: .utf8))
+        let unfurlPayload = try JSONDecoder().decode(WsUnfurlsUpdatedPayload.self, from: payloadData)
+        XCTAssertEqual(unfurlPayload.messageId, "msg_1")
+        XCTAssertEqual(unfurlPayload.unfurls?.first?.title, "Awen")
+    }
+
+    func testSlashCommandParser() {
+        let fixedNow = Date(timeIntervalSince1970: 1_700_000_000)
+
+        // /status
+        XCTAssertEqual(
+            SlashCommandParser.parse("/status 🎯 Deep work", now: fixedNow),
+            .status(emoji: "🎯", text: "Deep work")
+        )
+        XCTAssertEqual(
+            SlashCommandParser.parse("/status In a meeting", now: fixedNow),
+            .status(emoji: "", text: "In a meeting")
+        )
+        XCTAssertEqual(
+            SlashCommandParser.parse("/status clear", now: fixedNow),
+            .status(emoji: "", text: "")
+        )
+        XCTAssertEqual(
+            SlashCommandParser.parse("/status", now: fixedNow),
+            .status(emoji: "", text: "")
+        )
+
+        // /dnd
+        XCTAssertEqual(SlashCommandParser.parse("/dnd 30", now: fixedNow), .dnd(minutes: 30))
+        XCTAssertEqual(SlashCommandParser.parse("/dnd 45m", now: fixedNow), .dnd(minutes: 45))
+        XCTAssertEqual(SlashCommandParser.parse("/dnd 2h", now: fixedNow), .dnd(minutes: 120))
+        XCTAssertEqual(SlashCommandParser.parse("/dnd 1d", now: fixedNow), .dnd(minutes: 1440))
+        XCTAssertEqual(SlashCommandParser.parse("/dnd off", now: fixedNow), .dnd(minutes: nil))
+        XCTAssertEqual(SlashCommandParser.parse("/dnd clear", now: fixedNow), .dnd(minutes: nil))
+        XCTAssertEqual(SlashCommandParser.parse("/dnd 0", now: fixedNow), .dnd(minutes: nil))
+
+        // /remind
+        XCTAssertEqual(
+            SlashCommandParser.parse("/remind 15m check deploy", now: fixedNow),
+            .remind(remindAt: 1_700_000_000 + 900, text: "check deploy")
+        )
+        XCTAssertEqual(
+            SlashCommandParser.parse("/remind in 2h review PR", now: fixedNow),
+            .remind(remindAt: 1_700_000_000 + 7200, text: "review PR")
+        )
+        XCTAssertEqual(
+            SlashCommandParser.parse("/remind me in 1d to follow up", now: fixedNow),
+            .remind(remindAt: 1_700_000_000 + 86400, text: "follow up")
+        )
+        XCTAssertEqual(
+            SlashCommandParser.parse("/remind 1h30m standup", now: fixedNow),
+            .remind(remindAt: 1_700_000_000 + 5400, text: "standup")
+        )
+        XCTAssertEqual(SlashCommandParser.parse("/remind list", now: fixedNow), .remindList)
+        XCTAssertEqual(SlashCommandParser.parse("/remind", now: fixedNow), .remindList)
+
+        // /dm
+        XCTAssertEqual(
+            SlashCommandParser.parse("/dm @alice", now: fixedNow),
+            .dm(handles: ["alice"])
+        )
+        XCTAssertEqual(
+            SlashCommandParser.parse("/dm @alice @bob @alice", now: fixedNow),
+            .dm(handles: ["alice", "bob"])
+        )
+        XCTAssertEqual(
+            SlashCommandParser.parse("/msg @carol, @dave", now: fixedNow),
+            .dm(handles: ["carol", "dave"])
+        )
+
+        // Misc & non-commands
+        XCTAssertEqual(SlashCommandParser.parse("/shrug done"), .shrug(text: "done"))
+        XCTAssertEqual(SlashCommandParser.parse("/topic clear"), .topic(topic: ""))
+        XCTAssertEqual(SlashCommandParser.parse("/mute"), .mute)
+        XCTAssertEqual(SlashCommandParser.parse("/unmute"), .unmute)
+        XCTAssertNil(SlashCommandParser.parse("hello world"))
+        XCTAssertNil(SlashCommandParser.parse("/unknowncmd foo"))
+    }
+
+    func testURLQueryBuildingForScrollbackJumpAndSearch() throws {
+        let base = URL(string: "https://chat.visioffice.app")!
+        let client = AwenClient(baseURL: base, token: "awen_dev_tok", workspaceId: "ws_1")
+
+        let beforeURL = try XCTUnwrap(client.messagesURL(channelId: "ch_1", beforeSeq: 120, limit: 50))
+        let beforeComps = try XCTUnwrap(URLComponents(url: beforeURL, resolvingAgainstBaseURL: false))
+        let beforeMap = Dictionary(uniqueKeysWithValues: (beforeComps.queryItems ?? []).map { ($0.name, $0.value ?? "") })
+        XCTAssertEqual(beforeMap["limit"], "50")
+        XCTAssertEqual(beforeMap["before_seq"], "120")
+        XCTAssertNil(beforeMap["around_seq"])
+
+        let aroundURL = try XCTUnwrap(client.messagesURL(channelId: "ch_1", aroundSeq: 42, limit: 60))
+        let aroundComps = try XCTUnwrap(URLComponents(url: aroundURL, resolvingAgainstBaseURL: false))
+        let aroundMap = Dictionary(uniqueKeysWithValues: (aroundComps.queryItems ?? []).map { ($0.name, $0.value ?? "") })
+        XCTAssertEqual(aroundMap["limit"], "60")
+        XCTAssertEqual(aroundMap["around_seq"], "42")
+        XCTAssertNil(aroundMap["before_seq"])
+
+        let threadURL = try XCTUnwrap(client.messagesURL(channelId: "ch_1", threadRootId: "msg_root", limit: 100))
+        let threadComps = try XCTUnwrap(URLComponents(url: threadURL, resolvingAgainstBaseURL: false))
+        let threadMap = Dictionary(uniqueKeysWithValues: (threadComps.queryItems ?? []).map { ($0.name, $0.value ?? "") })
+        XCTAssertEqual(threadMap["thread_root_id"], "msg_root")
+
+        let searchURL = try XCTUnwrap(client.searchURL(workspaceId: "ws_1", query: "from:@ryan has:file deploy", channelId: "ch_1"))
+        let searchComps = try XCTUnwrap(URLComponents(url: searchURL, resolvingAgainstBaseURL: false))
+        let searchMap = Dictionary(uniqueKeysWithValues: (searchComps.queryItems ?? []).map { ($0.name, $0.value ?? "") })
+        XCTAssertEqual(searchMap["q"], "from:@ryan has:file deploy")
+        XCTAssertEqual(searchMap["channel_id"], "ch_1")
+
+        let permalink = client.messagePermalink(workspaceSlug: "westholme", channelName: "general", messageId: "msg_42")
+        XCTAssertEqual(permalink, "https://chat.visioffice.app/westholme/general?msg=msg_42")
+    }
 }

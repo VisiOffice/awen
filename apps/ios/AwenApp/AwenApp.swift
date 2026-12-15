@@ -1,7 +1,12 @@
 import SwiftUI
-import UIKit
 import UserNotifications
+#if os(iOS)
+import UIKit
+#elseif os(macOS)
+import AppKit
+#endif
 
+#if os(iOS)
 final class AwenAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
     weak var store: AppStore?
 
@@ -31,10 +36,37 @@ final class AwenAppDelegate: NSObject, UIApplicationDelegate, UNUserNotification
         [.banner, .sound, .badge]
     }
 }
+#elseif os(macOS)
+final class AwenAppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
+    weak var store: AppStore?
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        UNUserNotificationCenter.current().delegate = self
+    }
+
+    func application(_ application: NSApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
+        let hex = deviceToken.map { String(format: "%02x", $0) }.joined()
+        Task { @MainActor [weak self] in
+            await self?.store?.registerAPNsToken(hex)
+        }
+    }
+
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification
+    ) async -> UNNotificationPresentationOptions {
+        [.banner, .sound, .badge]
+    }
+}
+#endif
 
 @main
 struct AwenApp: App {
+    #if os(iOS)
     @UIApplicationDelegateAdaptor(AwenAppDelegate.self) private var delegate
+    #elseif os(macOS)
+    @NSApplicationDelegateAdaptor(AwenAppDelegate.self) private var delegate
+    #endif
     @State private var store = AppStore()
 
     var body: some Scene {
@@ -49,7 +81,9 @@ struct AwenApp: App {
             .environment(store)
             .preferredColorScheme(.dark)
             .onAppear {
+                #if os(iOS) || os(macOS)
                 delegate.store = store
+                #endif
                 Task { await store.bootIfNeeded() }
             }
             .onOpenURL { url in
@@ -95,6 +129,35 @@ struct AwenCommands: Commands {
                 Task { @MainActor in store.showNewChannel = true }
             }
             .keyboardShortcut("n", modifiers: .command)
+            .disabled(!store.isSignedIn)
+
+            Divider()
+
+            Button("Threads") {
+                Task { @MainActor in
+                    store.detailDestination = .threads
+                    await store.loadThreads()
+                }
+            }
+            .keyboardShortcut("t", modifiers: [.command, .shift])
+            .disabled(!store.isSignedIn)
+
+            Button("Activity") {
+                Task { @MainActor in
+                    store.detailDestination = .activity
+                    await store.loadActivity()
+                }
+            }
+            .keyboardShortcut("a", modifiers: [.command, .shift])
+            .disabled(!store.isSignedIn)
+
+            Button("Later") {
+                Task { @MainActor in
+                    store.detailDestination = .later
+                    await store.loadBookmarks()
+                }
+            }
+            .keyboardShortcut("s", modifiers: [.command, .shift])
             .disabled(!store.isSignedIn)
 
             Divider()
@@ -160,6 +223,19 @@ struct AwenCommands: Commands {
                 .keyboardShortcut(KeyEquivalent(Character("\(idx + 1)")), modifiers: .command)
             }
             Divider()
+            Button("Status & Do Not Disturb") {
+                Task { @MainActor in store.showStatusAndDND = true }
+            }
+            .disabled(!store.isSignedIn)
+
+            Button("Reminders & Scheduled") {
+                Task { @MainActor in
+                    await store.refreshRemindersAndScheduled()
+                    store.showRemindersAndScheduled = true
+                }
+            }
+            .disabled(!store.isSignedIn)
+
             Button("Keyboard Shortcuts") {
                 Task { @MainActor in store.showShortcuts.toggle() }
             }

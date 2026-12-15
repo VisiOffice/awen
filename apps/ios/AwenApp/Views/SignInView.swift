@@ -36,9 +36,11 @@ struct SignInView: View {
 
                 VStack(spacing: 12) {
                     TextField("Server URL", text: $store.serverURLString)
+                        #if os(iOS)
                         .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
                         .keyboardType(.URL)
+                        #endif
+                        .autocorrectionDisabled()
                         .padding(12)
                         .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 10))
 
@@ -66,7 +68,9 @@ struct SignInView: View {
                         .disabled(store.isBusy)
                     } else {
                         SecureField("Bearer Token (awen_tok_... / awen_dev_...)", text: $manualToken)
+                            #if os(iOS)
                             .textInputAutocapitalization(.never)
+                            #endif
                             .autocorrectionDisabled()
                             .padding(12)
                             .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 10))

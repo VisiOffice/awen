@@ -47,6 +47,59 @@ public final class AwenClient: @unchecked Sendable {
         return comps?.url
     }
 
+    public static func messagesQueryItems(
+        threadRootId: String? = nil,
+        beforeSeq: Int64? = nil,
+        aroundSeq: Int64? = nil,
+        limit: Int = 100
+    ) -> [URLQueryItem] {
+        var query = [URLQueryItem(name: "limit", value: String(limit))]
+        if let root = threadRootId, !root.isEmpty {
+            query.append(URLQueryItem(name: "thread_root_id", value: root))
+        }
+        if let beforeSeq, beforeSeq > 0 {
+            query.append(URLQueryItem(name: "before_seq", value: String(beforeSeq)))
+        }
+        if let aroundSeq, aroundSeq > 0 {
+            query.append(URLQueryItem(name: "around_seq", value: String(aroundSeq)))
+        }
+        return query
+    }
+
+    public func messagesURL(
+        channelId: String,
+        threadRootId: String? = nil,
+        beforeSeq: Int64? = nil,
+        aroundSeq: Int64? = nil,
+        limit: Int = 100
+    ) -> URL? {
+        let query = Self.messagesQueryItems(
+            threadRootId: threadRootId,
+            beforeSeq: beforeSeq,
+            aroundSeq: aroundSeq,
+            limit: limit
+        )
+        return buildURL(path: "/v1/channels/\(channelId)/messages", query: query)
+    }
+
+    public func searchURL(workspaceId: String, query: String, channelId: String? = nil) -> URL? {
+        var items = [URLQueryItem(name: "q", value: query)]
+        if let channelId, !channelId.isEmpty {
+            items.append(URLQueryItem(name: "channel_id", value: channelId))
+        }
+        return buildURL(path: "/v1/workspaces/\(workspaceId)/search", query: items)
+    }
+
+    public func messagePermalink(workspaceSlug: String, channelName: String, messageId: String) -> String {
+        let base = baseURL.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let encodedSlug = workspaceSlug.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? workspaceSlug
+        let encodedChannel = channelName.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? channelName
+        let encodedMsg = messageId.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? messageId
+        return "\(base)/\(encodedSlug)/\(encodedChannel)?msg=\(encodedMsg)"
+    }
+
+    // MARK: - Auth & Workspace
+
     public func exchangeNativeCode(
         code: String,
         platform: String = "ios",
@@ -74,21 +127,75 @@ public final class AwenClient: @unchecked Sendable {
     }
 
     public func listWorkspaces() async throws -> [Workspace] {
-        struct Resp: Decodable { let workspaces: [Workspace] }
+        struct Resp: Decodable { let workspaces: [Workspace]? }
         let res: Resp = try await request(method: "GET", path: "/v1/workspaces")
-        return res.workspaces
+        return res.workspaces ?? []
     }
 
     public func listActors(workspaceId: String) async throws -> [Actor] {
-        struct Resp: Decodable { let actors: [Actor] }
+        struct Resp: Decodable { let actors: [Actor]? }
         let res: Resp = try await request(method: "GET", path: "/v1/workspaces/\(workspaceId)/actors", workspaceOverride: workspaceId)
-        return res.actors
+        return res.actors ?? []
     }
 
+    // MARK: - Presence, Status & DND
+
+    public func getPresence(workspaceId: String) async throws -> PresenceResponse {
+        try await request(
+            method: "GET",
+            path: "/v1/workspaces/\(workspaceId)/presence",
+            workspaceOverride: workspaceId
+        )
+    }
+
+    public func updateMyStatus(
+        statusText: String,
+        statusEmoji: String = "",
+        workspaceId: String? = nil
+    ) async throws -> Actor {
+        struct Body: Encodable {
+            let statusText: String
+            let statusEmoji: String
+            enum CodingKeys: String, CodingKey {
+                case statusText = "status_text"
+                case statusEmoji = "status_emoji"
+            }
+        }
+        return try await request(
+            method: "PATCH",
+            path: "/v1/me/status",
+            body: Body(statusText: statusText, statusEmoji: statusEmoji),
+            workspaceOverride: workspaceId
+        )
+    }
+
+    public func setDnd(
+        dndUntil: Int64? = nil,
+        minutes: Int? = nil,
+        workspaceId: String? = nil
+    ) async throws -> Actor {
+        struct Body: Encodable {
+            let dndUntil: Int64?
+            let minutes: Int?
+            enum CodingKeys: String, CodingKey {
+                case dndUntil = "dnd_until"
+                case minutes
+            }
+        }
+        return try await request(
+            method: "PATCH",
+            path: "/v1/me/dnd",
+            body: Body(dndUntil: dndUntil, minutes: minutes),
+            workspaceOverride: workspaceId
+        )
+    }
+
+    // MARK: - Channels & Group DMs
+
     public func listChannels(workspaceId: String) async throws -> [Channel] {
-        struct Resp: Decodable { let channels: [Channel] }
+        struct Resp: Decodable { let channels: [Channel]? }
         let res: Resp = try await request(method: "GET", path: "/v1/workspaces/\(workspaceId)/channels", workspaceOverride: workspaceId)
-        return res.channels
+        return res.channels ?? []
     }
 
     public func createChannel(workspaceId: String, name: String, kind: String = "public", topic: String = "") async throws -> Channel {
@@ -114,7 +221,7 @@ public final class AwenClient: @unchecked Sendable {
         )
     }
 
-    public func createOrGetDM(workspaceId: String, participantActorIds: [String]) async throws -> Channel {
+    public func createOrGetDm(workspaceId: String, participantActorIds: [String]) async throws -> Channel {
         struct Body: Encodable {
             let participantActorIds: [String]
             enum CodingKeys: String, CodingKey { case participantActorIds = "participant_actor_ids" }
@@ -127,30 +234,132 @@ public final class AwenClient: @unchecked Sendable {
         )
     }
 
-    public func listMessages(channelId: String, threadRootId: String? = nil, limit: Int = 100) async throws -> [Message] {
-        struct Resp: Decodable { let messages: [Message] }
-        var query = [URLQueryItem(name: "limit", value: String(limit))]
-        if let root = threadRootId, !root.isEmpty {
-            query.append(URLQueryItem(name: "thread_root_id", value: root))
+    public func createOrGetDM(workspaceId: String, participantActorIds: [String]) async throws -> Channel {
+        try await createOrGetDm(workspaceId: workspaceId, participantActorIds: participantActorIds)
+    }
+
+    // MARK: - Channel Details (Pins, Members, Shared Files)
+
+    public func listChannelPins(channelId: String) async throws -> [ChannelPin] {
+        struct Resp: Decodable { let pins: [ChannelPin]? }
+        let res: Resp = try await request(method: "GET", path: "/v1/channels/\(channelId)/pins")
+        return res.pins ?? []
+    }
+
+    public func pinMessage(channelId: String, messageId: String) async throws -> ChannelPin {
+        struct Empty: Encodable {}
+        return try await request(
+            method: "POST",
+            path: "/v1/channels/\(channelId)/pins/\(messageId)",
+            body: Empty()
+        )
+    }
+
+    public func unpinMessage(channelId: String, messageId: String) async throws {
+        struct Ignored: Decodable {}
+        let _: Ignored = try await request(method: "DELETE", path: "/v1/channels/\(channelId)/pins/\(messageId)")
+    }
+
+    public func listChannelMembers(channelId: String) async throws -> [ChannelMemberInfo] {
+        struct Resp: Decodable { let members: [ChannelMemberInfo]? }
+        let res: Resp = try await request(method: "GET", path: "/v1/channels/\(channelId)/members")
+        return res.members ?? []
+    }
+
+    public func addChannelMember(channelId: String, actorId: String, role: String = "member") async throws {
+        struct Body: Encodable {
+            let actorId: String
+            let role: String
+            enum CodingKeys: String, CodingKey {
+                case actorId = "actor_id"
+                case role
+            }
         }
-        let res: Resp = try await request(method: "GET", path: "/v1/channels/\(channelId)/messages", query: query)
-        return res.messages
+        struct Ignored: Decodable {}
+        let _: Ignored = try await request(
+            method: "POST",
+            path: "/v1/channels/\(channelId)/members",
+            body: Body(actorId: actorId, role: role)
+        )
+    }
+
+    public func removeChannelMember(channelId: String, actorId: String) async throws {
+        struct Ignored: Decodable {}
+        let _: Ignored = try await request(method: "DELETE", path: "/v1/channels/\(channelId)/members/\(actorId)")
+    }
+
+    public func listChannelFiles(channelId: String) async throws -> [Attachment] {
+        struct Resp: Decodable { let files: [Attachment]? }
+        let res: Resp = try await request(method: "GET", path: "/v1/channels/\(channelId)/files")
+        return res.files ?? []
+    }
+
+    // MARK: - Starred Channels
+
+    public func listStars(workspaceId: String? = nil) async throws -> [String] {
+        struct Resp: Decodable {
+            let channelIds: [String]?
+            enum CodingKeys: String, CodingKey {
+                case channelIds = "channel_ids"
+            }
+        }
+        let res: Resp = try await request(method: "GET", path: "/v1/me/stars", workspaceOverride: workspaceId)
+        return res.channelIds ?? []
+    }
+
+    public func starChannel(channelId: String, workspaceId: String? = nil) async throws -> StarChannelResponse {
+        struct Empty: Encodable {}
+        return try await request(
+            method: "POST",
+            path: "/v1/me/stars/\(channelId)",
+            body: Empty(),
+            workspaceOverride: workspaceId
+        )
+    }
+
+    public func unstarChannel(channelId: String, workspaceId: String? = nil) async throws -> StarChannelResponse {
+        try await request(
+            method: "DELETE",
+            path: "/v1/me/stars/\(channelId)",
+            workspaceOverride: workspaceId
+        )
+    }
+
+    // MARK: - Messages, Scrollback, Threads, Unfurls
+
+    public func listMessages(
+        channelId: String,
+        threadRootId: String? = nil,
+        beforeSeq: Int64? = nil,
+        aroundSeq: Int64? = nil,
+        limit: Int = 100
+    ) async throws -> MessageListResponse {
+        let query = Self.messagesQueryItems(
+            threadRootId: threadRootId,
+            beforeSeq: beforeSeq,
+            aroundSeq: aroundSeq,
+            limit: limit
+        )
+        return try await request(method: "GET", path: "/v1/channels/\(channelId)/messages", query: query)
     }
 
     public func postMessage(
         channelId: String,
         body: String,
         threadRootId: String = "",
+        alsoSendToChannel: Bool = false,
         attachmentIds: [String] = []
     ) async throws -> Message {
         struct Body: Encodable {
             let body: String
             let threadRootId: String
+            let alsoSendToChannel: Bool
             let clientNonce: String
             let attachmentIds: [String]
             enum CodingKeys: String, CodingKey {
                 case body
                 case threadRootId = "thread_root_id"
+                case alsoSendToChannel = "also_send_to_channel"
                 case clientNonce = "client_nonce"
                 case attachmentIds = "attachment_ids"
             }
@@ -159,7 +368,13 @@ public final class AwenClient: @unchecked Sendable {
         return try await request(
             method: "POST",
             path: "/v1/channels/\(channelId)/messages",
-            body: Body(body: body, threadRootId: threadRootId, clientNonce: nonce, attachmentIds: attachmentIds)
+            body: Body(
+                body: body,
+                threadRootId: threadRootId,
+                alsoSendToChannel: alsoSendToChannel,
+                clientNonce: nonce,
+                attachmentIds: attachmentIds
+            )
         )
     }
 
@@ -171,6 +386,11 @@ public final class AwenClient: @unchecked Sendable {
     public func deleteMessage(messageId: String) async throws {
         struct Ignored: Decodable {}
         let _: Ignored = try await request(method: "DELETE", path: "/v1/messages/\(messageId)")
+    }
+
+    public func dismissUnfurls(messageId: String) async throws {
+        struct Ignored: Decodable {}
+        let _: Ignored = try await request(method: "DELETE", path: "/v1/messages/\(messageId)/unfurls")
     }
 
     public func addReaction(messageId: String, emoji: String) async throws -> Reaction {
@@ -207,15 +427,181 @@ public final class AwenClient: @unchecked Sendable {
         let _: Ignored = try await request(method: "POST", path: "/v1/channels/\(channelId)/typing", body: Empty())
     }
 
-    public func search(workspaceId: String, query: String) async throws -> [SearchHit] {
-        struct Resp: Decodable { let hits: [SearchHit] }
+    // MARK: - Global Threads, Activity & Later Bookmarks
+
+    public func listThreads(workspaceId: String, limit: Int = 30) async throws -> [ThreadSummary] {
+        struct Resp: Decodable { let threads: [ThreadSummary]? }
+        let res: Resp = try await request(
+            method: "GET",
+            path: "/v1/workspaces/\(workspaceId)/threads",
+            query: [URLQueryItem(name: "limit", value: String(limit))],
+            workspaceOverride: workspaceId
+        )
+        return res.threads ?? []
+    }
+
+    public func listActivity(workspaceId: String, limit: Int = 50) async throws -> [ActivityItem] {
+        struct Resp: Decodable { let items: [ActivityItem]? }
+        let res: Resp = try await request(
+            method: "GET",
+            path: "/v1/workspaces/\(workspaceId)/activity",
+            query: [URLQueryItem(name: "limit", value: String(limit))],
+            workspaceOverride: workspaceId
+        )
+        return res.items ?? []
+    }
+
+    public func listBookmarks(workspaceId: String? = nil) async throws -> [BookmarkItem] {
+        struct Resp: Decodable { let bookmarks: [BookmarkItem]? }
+        let res: Resp = try await request(method: "GET", path: "/v1/me/bookmarks", workspaceOverride: workspaceId)
+        return res.bookmarks ?? []
+    }
+
+    public func addBookmark(messageId: String, workspaceId: String? = nil) async throws -> BookmarkItem {
+        struct Empty: Encodable {}
+        return try await request(
+            method: "POST",
+            path: "/v1/me/bookmarks/\(messageId)",
+            body: Empty(),
+            workspaceOverride: workspaceId
+        )
+    }
+
+    public func removeBookmark(messageId: String, workspaceId: String? = nil) async throws {
+        struct Ignored: Decodable {}
+        let _: Ignored = try await request(
+            method: "DELETE",
+            path: "/v1/me/bookmarks/\(messageId)",
+            workspaceOverride: workspaceId
+        )
+    }
+
+    // MARK: - Notification Preferences
+
+    public func getNotificationPrefs(workspaceId: String? = nil) async throws -> NotificationPrefsResponse {
+        try await request(method: "GET", path: "/v1/me/notifications", workspaceOverride: workspaceId)
+    }
+
+    public func setChannelNotificationLevel(channelId: String, level: ChannelNotifLevel) async throws -> ChannelNotifPref {
+        struct Body: Encodable { let level: ChannelNotifLevel }
+        return try await request(
+            method: "PUT",
+            path: "/v1/channels/\(channelId)/notifications",
+            body: Body(level: level)
+        )
+    }
+
+    // MARK: - Reminders & Scheduled Messages
+
+    public func listReminders(workspaceId: String? = nil) async throws -> [Reminder] {
+        struct Resp: Decodable { let reminders: [Reminder]? }
+        let res: Resp = try await request(method: "GET", path: "/v1/me/reminders", workspaceOverride: workspaceId)
+        return res.reminders ?? []
+    }
+
+    public func createReminder(
+        channelId: String,
+        text: String,
+        remindAt: Int64,
+        workspaceId: String? = nil
+    ) async throws -> Reminder {
+        struct Body: Encodable {
+            let channelId: String
+            let text: String
+            let remindAt: Int64
+            enum CodingKeys: String, CodingKey {
+                case text
+                case channelId = "channel_id"
+                case remindAt = "remind_at"
+            }
+        }
+        return try await request(
+            method: "POST",
+            path: "/v1/me/reminders",
+            body: Body(channelId: channelId, text: text, remindAt: remindAt),
+            workspaceOverride: workspaceId
+        )
+    }
+
+    public func deleteReminder(reminderId: String, workspaceId: String? = nil) async throws {
+        struct Ignored: Decodable {}
+        let _: Ignored = try await request(
+            method: "DELETE",
+            path: "/v1/me/reminders/\(reminderId)",
+            workspaceOverride: workspaceId
+        )
+    }
+
+    public func listScheduledMessages(workspaceId: String? = nil) async throws -> [ScheduledMessage] {
+        struct Resp: Decodable {
+            let scheduledMessages: [ScheduledMessage]?
+            enum CodingKeys: String, CodingKey {
+                case scheduledMessages = "scheduled_messages"
+            }
+        }
+        let res: Resp = try await request(method: "GET", path: "/v1/me/scheduled", workspaceOverride: workspaceId)
+        return res.scheduledMessages ?? []
+    }
+
+    public func scheduleMessage(
+        channelId: String,
+        body: String,
+        sendAt: Int64,
+        threadRootId: String = ""
+    ) async throws -> ScheduledMessage {
+        struct Body: Encodable {
+            let body: String
+            let sendAt: Int64
+            let threadRootId: String
+            enum CodingKeys: String, CodingKey {
+                case body
+                case sendAt = "send_at"
+                case threadRootId = "thread_root_id"
+            }
+        }
+        return try await request(
+            method: "POST",
+            path: "/v1/channels/\(channelId)/scheduled",
+            body: Body(body: body, sendAt: sendAt, threadRootId: threadRootId)
+        )
+    }
+
+    public func cancelScheduledMessage(scheduledId: String, workspaceId: String? = nil) async throws {
+        struct Ignored: Decodable {}
+        let _: Ignored = try await request(
+            method: "DELETE",
+            path: "/v1/me/scheduled/\(scheduledId)",
+            workspaceOverride: workspaceId
+        )
+    }
+
+    // MARK: - Custom Emoji
+
+    public func listEmoji(workspaceId: String) async throws -> [CustomEmoji] {
+        struct Resp: Decodable { let emoji: [CustomEmoji]? }
+        let res: Resp = try await request(
+            method: "GET",
+            path: "/v1/workspaces/\(workspaceId)/emoji",
+            workspaceOverride: workspaceId
+        )
+        return res.emoji ?? []
+    }
+
+    // MARK: - Search & Uploads
+
+    public func search(workspaceId: String, query: String, channelId: String? = nil) async throws -> [SearchHit] {
+        struct Resp: Decodable { let hits: [SearchHit]? }
+        var items = [URLQueryItem(name: "q", value: query)]
+        if let channelId, !channelId.isEmpty {
+            items.append(URLQueryItem(name: "channel_id", value: channelId))
+        }
         let res: Resp = try await request(
             method: "GET",
             path: "/v1/workspaces/\(workspaceId)/search",
-            query: [URLQueryItem(name: "q", value: query)],
+            query: items,
             workspaceOverride: workspaceId
         )
-        return res.hits
+        return res.hits ?? []
     }
 
     public func uploadFile(
@@ -252,6 +638,8 @@ public final class AwenClient: @unchecked Sendable {
         return presigned
     }
 
+    // MARK: - Jams & Push Devices
+
     public func getActiveJam(channelId: String) async throws -> ActiveJamResponse {
         try await request(method: "GET", path: "/v1/channels/\(channelId)/jams")
     }
@@ -267,9 +655,9 @@ public final class AwenClient: @unchecked Sendable {
     }
 
     public func listJamTranscripts(jamId: String) async throws -> [JamTranscript] {
-        struct Resp: Decodable { let transcripts: [JamTranscript] }
+        struct Resp: Decodable { let transcripts: [JamTranscript]? }
         let res: Resp = try await request(method: "GET", path: "/v1/jams/\(jamId)/transcripts")
-        return res.transcripts
+        return res.transcripts ?? []
     }
 
     public func registerPushDevice(platform: String = "apns", deviceToken: String, blindWake: Bool = true) async throws -> PushDevice {
@@ -296,6 +684,15 @@ public final class AwenClient: @unchecked Sendable {
     }
 
     // MARK: - Core Request Helper
+
+    private func buildURL(path: String, query: [URLQueryItem]) -> URL? {
+        let trimmed = path.hasPrefix("/") ? String(path.dropFirst()) : path
+        var comps = URLComponents(url: baseURL.appendingPathComponent(trimmed), resolvingAgainstBaseURL: false)
+        if !query.isEmpty {
+            comps?.queryItems = query
+        }
+        return comps?.url
+    }
 
     private func request<T: Decodable>(
         method: String,
@@ -329,12 +726,7 @@ public final class AwenClient: @unchecked Sendable {
         workspaceOverride: String?,
         authenticated: Bool
     ) throws -> URLRequest {
-        let trimmed = path.hasPrefix("/") ? String(path.dropFirst()) : path
-        var comps = URLComponents(url: baseURL.appendingPathComponent(trimmed), resolvingAgainstBaseURL: false)
-        if !query.isEmpty {
-            comps?.queryItems = query
-        }
-        guard let url = comps?.url else { throw AwenAPIError.invalidURL }
+        guard let url = buildURL(path: path, query: query) else { throw AwenAPIError.invalidURL }
         var req = URLRequest(url: url)
         req.httpMethod = method
         req.setValue("application/json", forHTTPHeaderField: "Accept")
