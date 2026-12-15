@@ -25,7 +25,16 @@ class AwenSocket(
     private val scope: CoroutineScope,
     private val http: OkHttpClient = OkHttpClient(),
 ) {
-    private val json = Json { ignoreUnknownKeys = true }
+    companion object {
+        private val wsJson = Json {
+            ignoreUnknownKeys = true
+            coerceInputValues = true
+        }
+
+        fun parseFrame(text: String): WsServerFrame? =
+            runCatching { wsJson.decodeFromString<WsServerFrame>(text) }.getOrNull()
+    }
+
     private var ws: WebSocket? = null
     private var reconnectJob: Job? = null
     @Volatile private var shouldRun = false
@@ -34,7 +43,7 @@ class AwenSocket(
     private val _status = MutableStateFlow(SocketStatus.DISCONNECTED)
     val status: StateFlow<SocketStatus> = _status
 
-    private val _frames = MutableSharedFlow<WsServerFrame>(extraBufferCapacity = 64)
+    private val _frames = MutableSharedFlow<WsServerFrame>(extraBufferCapacity = 128)
     val frames: SharedFlow<WsServerFrame> = _frames
 
     fun connect(initialChannels: Collection<String> = emptyList()) {
@@ -83,8 +92,7 @@ class AwenSocket(
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
-                runCatching { json.decodeFromString<WsServerFrame>(text) }
-                    .onSuccess { _frames.tryEmit(it) }
+                parseFrame(text)?.let { _frames.tryEmit(it) }
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {

@@ -36,6 +36,9 @@ data class Actor(
     @SerialName("avatar_url") val avatarUrl: String? = null,
     @SerialName("owner_actor_id") val ownerActorId: String? = null,
     val status: String = "active",
+    @SerialName("status_text") val statusText: String? = null,
+    @SerialName("status_emoji") val statusEmoji: String? = null,
+    @SerialName("dnd_until") val dndUntil: Long? = null,
     @SerialName("created_at") val createdAt: Long = 0,
 ) {
     val isAgent: Boolean get() = kind == "agent"
@@ -71,6 +74,8 @@ data class Attachment(
     val filename: String,
     @SerialName("mime_type") val mimeType: String,
     @SerialName("byte_size") val byteSize: Long,
+    val width: Int? = null,
+    val height: Int? = null,
     @SerialName("download_url") val downloadUrl: String? = null,
     @SerialName("created_at") val createdAt: Long = 0,
 ) {
@@ -86,21 +91,195 @@ data class Reaction(
 )
 
 @Serializable
+data class LinkUnfurl(
+    val url: String,
+    val title: String? = null,
+    val description: String? = null,
+    @SerialName("site_name") val siteName: String? = null,
+    @SerialName("image_url") val imageUrl: String? = null,
+)
+
+@Serializable
 data class Message(
     val id: String,
     val seq: Long = 0,
     @SerialName("workspace_id") val workspaceId: String,
     @SerialName("channel_id") val channelId: String,
     @SerialName("thread_root_id") val threadRootId: String? = null,
+    @SerialName("also_send_to_channel") val alsoSendToChannel: Boolean = false,
     @SerialName("author_id") val authorId: String,
     val body: String = "",
     @SerialName("client_nonce") val clientNonce: String? = null,
     @SerialName("reply_count") val replyCount: Int = 0,
+    @SerialName("last_reply_at") val lastReplyAt: Long? = null,
+    @SerialName("thread_participant_ids") val threadParticipantIds: List<String> = emptyList(),
     @SerialName("edited_at") val editedAt: Long? = null,
     @SerialName("deleted_at") val deletedAt: Long? = null,
     val attachments: List<Attachment> = emptyList(),
     val reactions: List<Reaction> = emptyList(),
+    val unfurls: List<LinkUnfurl> = emptyList(),
     @SerialName("created_at") val createdAt: Long = 0,
+)
+
+@Serializable
+data class ChannelPin(
+    @SerialName("workspace_id") val workspaceId: String,
+    @SerialName("channel_id") val channelId: String,
+    @SerialName("message_id") val messageId: String,
+    @SerialName("pinned_by") val pinnedBy: String,
+    @SerialName("pinned_at") val pinnedAt: Long = 0,
+    val message: Message,
+)
+
+@Serializable
+data class ChannelMemberInfo(
+    val actor: Actor,
+    val role: String = "member",
+    @SerialName("joined_at") val joinedAt: Long = 0,
+)
+
+@Serializable
+data class ThreadSummary(
+    val root: Message,
+    @SerialName("channel_id") val channelId: String,
+    @SerialName("channel_name") val channelName: String,
+    @SerialName("channel_kind") val channelKind: String,
+    @SerialName("recent_replies") val recentReplies: List<Message> = emptyList(),
+    val unread: Boolean = false,
+)
+
+@Serializable
+data class ActivityItem(
+    val id: String,
+    val kind: String,
+    @SerialName("channel_id") val channelId: String,
+    @SerialName("channel_name") val channelName: String,
+    @SerialName("channel_kind") val channelKind: String,
+    @SerialName("actor_id") val actorId: String,
+    val emoji: String? = null,
+    val message: Message,
+    @SerialName("created_at") val createdAt: Long = 0,
+)
+
+@Serializable
+data class BookmarkItem(
+    @SerialName("message_id") val messageId: String,
+    @SerialName("channel_id") val channelId: String,
+    @SerialName("channel_name") val channelName: String,
+    @SerialName("channel_kind") val channelKind: String,
+    @SerialName("created_at") val createdAt: Long = 0,
+    val message: Message,
+)
+
+@Serializable
+data class ChannelNotifPref(
+    @SerialName("channel_id") val channelId: String,
+    val level: String,
+    @SerialName("updated_at") val updatedAt: Long = 0,
+)
+
+@Serializable
+data class NotificationPrefsResponse(
+    @SerialName("dnd_until") val dndUntil: Long = 0,
+    val channels: List<ChannelNotifPref> = emptyList(),
+)
+
+@Serializable
+data class Reminder(
+    val id: String,
+    @SerialName("workspace_id") val workspaceId: String,
+    @SerialName("channel_id") val channelId: String,
+    @SerialName("actor_id") val actorId: String,
+    val text: String,
+    @SerialName("remind_at") val remindAt: Long = 0,
+    @SerialName("delivered_at") val deliveredAt: Long? = null,
+    @SerialName("created_at") val createdAt: Long = 0,
+)
+
+@Serializable
+data class ScheduledMessage(
+    val id: String,
+    @SerialName("workspace_id") val workspaceId: String,
+    @SerialName("channel_id") val channelId: String,
+    @SerialName("thread_root_id") val threadRootId: String? = null,
+    @SerialName("author_id") val authorId: String,
+    val body: String,
+    @SerialName("send_at") val sendAt: Long = 0,
+    @SerialName("sent_at") val sentAt: Long? = null,
+    @SerialName("canceled_at") val canceledAt: Long? = null,
+    @SerialName("created_at") val createdAt: Long = 0,
+)
+
+@Serializable
+data class CustomEmoji(
+    val id: String,
+    @SerialName("workspace_id") val workspaceId: String,
+    val shortcode: String,
+    @SerialName("object_key") val objectKey: String? = null,
+    @SerialName("image_url") val imageUrl: String = "",
+    @SerialName("created_by") val createdBy: String = "",
+    @SerialName("created_at") val createdAt: Long = 0,
+)
+
+@Serializable
+data class PresenceResponse(
+    @SerialName("online_actor_ids") val onlineActorIds: List<String> = emptyList(),
+)
+
+@Serializable
+data class StarsResponse(
+    @SerialName("channel_ids") val channelIds: List<String> = emptyList(),
+)
+
+@Serializable
+data class MessageListResponse(
+    val messages: List<Message> = emptyList(),
+    @SerialName("has_more") val hasMore: Boolean = false,
+)
+
+@Serializable
+data class PinsResponse(
+    val pins: List<ChannelPin> = emptyList(),
+)
+
+@Serializable
+data class ChannelMembersResponse(
+    val members: List<ChannelMemberInfo> = emptyList(),
+)
+
+@Serializable
+data class ChannelFilesResponse(
+    val files: List<Attachment> = emptyList(),
+)
+
+@Serializable
+data class ThreadsResponse(
+    val threads: List<ThreadSummary> = emptyList(),
+)
+
+@Serializable
+data class ActivityResponse(
+    val items: List<ActivityItem> = emptyList(),
+)
+
+@Serializable
+data class BookmarksResponse(
+    val bookmarks: List<BookmarkItem> = emptyList(),
+)
+
+@Serializable
+data class RemindersResponse(
+    val reminders: List<Reminder> = emptyList(),
+)
+
+@Serializable
+data class ScheduledMessagesResponse(
+    @SerialName("scheduled_messages") val scheduledMessages: List<ScheduledMessage> = emptyList(),
+)
+
+@Serializable
+data class CustomEmojiResponse(
+    val emoji: List<CustomEmoji> = emptyList(),
 )
 
 @Serializable
@@ -146,8 +325,10 @@ data class SearchHit(
     val source: String,
     val id: String,
     @SerialName("channel_id") val channelId: String,
+    @SerialName("actor_id") val actorId: String? = null,
     val snippet: String,
     val label: String? = null,
+    val seq: Long = 0,
     @SerialName("created_at") val createdAt: Long = 0,
 )
 
@@ -187,12 +368,26 @@ data class JamJoinResponse(
 )
 
 @Serializable
+data class PresencePayload(
+    @SerialName("actor_id") val actorId: String? = null,
+    val online: Boolean? = null,
+)
+
+@Serializable
 data class WsServerFrame(
     val op: String,
     val seq: Long? = null,
     val event: AwenEvent? = null,
     val type: String? = null,
+    @SerialName("workspace_id") val workspaceId: String? = null,
     @SerialName("channel_id") val channelId: String? = null,
     @SerialName("actor_id") val actorId: String? = null,
+    @SerialName("latest_seq") val latestSeq: Long? = null,
+    val online: Boolean? = null,
+    val payload: PresencePayload? = null,
+    val ts: Long? = null,
     val error: String? = null,
-)
+) {
+    val resolvedPresenceActorId: String? get() = payload?.actorId ?: actorId
+    val resolvedPresenceOnline: Boolean? get() = payload?.online ?: online
+}

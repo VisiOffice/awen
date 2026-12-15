@@ -77,7 +77,7 @@ object BlindWakeHandler {
         val saved = SecureSessionStore(context).load() ?: return null
         val api = AwenApi(saved.serverUrl, saved.deviceToken, wake.workspaceId)
         return runCatching {
-            api.listMessages(wake.channelId, limit = 1).lastOrNull()
+            api.listMessages(wake.channelId, limit = 1).messages.lastOrNull()
         }.getOrNull()
     }
 

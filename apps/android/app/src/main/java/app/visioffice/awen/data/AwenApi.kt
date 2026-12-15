@@ -27,7 +27,11 @@ class AwenApi(
         .build(),
 ) {
     val baseUrl: String = baseUrl.trimEnd('/')
-    val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+    val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+        coerceInputValues = true
+    }
     private val jsonType = "application/json; charset=utf-8".toMediaType()
 
     companion object {
@@ -41,7 +45,6 @@ class AwenApi(
     @Serializable private data class ErrorBody(val error: String? = null)
     @Serializable private data class ActorsResp(val actors: List<Actor> = emptyList())
     @Serializable private data class ChannelsResp(val channels: List<Channel> = emptyList())
-    @Serializable private data class MessagesResp(val messages: List<Message> = emptyList())
     @Serializable private data class SearchResp(val hits: List<SearchHit> = emptyList())
     @Serializable private data class TranscriptsResp(val transcripts: List<JamTranscript> = emptyList())
 
@@ -53,6 +56,44 @@ class AwenApi(
 
     suspend fun getMe(wsId: String? = null): MeResponse {
         val raw = request("GET", "/v1/me", workspaceOverride = wsId)
+        return json.decodeFromString(raw)
+    }
+
+    // Presence, Status & DND
+    suspend fun getPresence(workspaceId: String): PresenceResponse {
+        val raw = request("GET", "/v1/workspaces/$workspaceId/presence", workspaceOverride = workspaceId)
+        return json.decodeFromString(raw)
+    }
+
+    suspend fun updateMyStatus(
+        statusText: String,
+        statusEmoji: String = "",
+        workspaceId: String? = null,
+    ): Actor {
+        @Serializable data class Body(val status_text: String, val status_emoji: String)
+        val raw = request(
+            "PATCH",
+            "/v1/me/status",
+            json.encodeToString(Body(statusText, statusEmoji)),
+            workspaceOverride = workspaceId,
+        )
+        return json.decodeFromString(raw)
+    }
+
+    suspend fun setDnd(
+        dndUntil: Long? = null,
+        minutes: Int? = null,
+        workspaceId: String? = null,
+    ): Actor {
+        val fields = mutableListOf<String>()
+        if (dndUntil != null) fields.add("\"dnd_until\":$dndUntil")
+        if (minutes != null) fields.add("\"minutes\":$minutes")
+        val raw = request(
+            "PATCH",
+            "/v1/me/dnd",
+            "{${fields.joinToString(",")}}",
+            workspaceOverride = workspaceId,
+        )
         return json.decodeFromString(raw)
     }
 
@@ -81,31 +122,115 @@ class AwenApi(
         return json.decodeFromString(raw)
     }
 
-    suspend fun createOrGetDm(wsId: String, participantActorIds: List<String>): Channel {
+    suspend fun createOrGetDm(workspaceId: String, participantActorIds: List<String>): Channel {
         @Serializable data class Body(val participant_actor_ids: List<String>)
-        val raw = request("POST", "/v1/workspaces/$wsId/dms", json.encodeToString(Body(participantActorIds)), workspaceOverride = wsId)
+        val raw = request("POST", "/v1/workspaces/$workspaceId/dms", json.encodeToString(Body(participantActorIds)), workspaceOverride = workspaceId)
         return json.decodeFromString(raw)
     }
 
-    suspend fun listMessages(channelId: String, threadRootId: String? = null, limit: Int = 100): List<Message> {
+    // Channel Details: Pins, Members, Files
+    suspend fun listChannelPins(channelId: String): List<ChannelPin> {
+        val raw = request("GET", "/v1/channels/$channelId/pins")
+        return json.decodeFromString<PinsResponse>(raw).pins
+    }
+
+    suspend fun pinMessage(channelId: String, messageId: String): ChannelPin {
+        val raw = request("POST", "/v1/channels/$channelId/pins/$messageId", "{}")
+        return json.decodeFromString(raw)
+    }
+
+    suspend fun unpinMessage(channelId: String, messageId: String) {
+        request("DELETE", "/v1/channels/$channelId/pins/$messageId")
+    }
+
+    suspend fun listChannelMembers(channelId: String): List<ChannelMemberInfo> {
+        val raw = request("GET", "/v1/channels/$channelId/members")
+        return json.decodeFromString<ChannelMembersResponse>(raw).members
+    }
+
+    suspend fun addChannelMember(channelId: String, actorId: String, role: String = "member") {
+        @Serializable data class Body(val actor_id: String, val role: String)
+        request("POST", "/v1/channels/$channelId/members", json.encodeToString(Body(actorId, role)))
+    }
+
+    suspend fun removeChannelMember(channelId: String, actorId: String) {
+        request("DELETE", "/v1/channels/$channelId/members/$actorId")
+    }
+
+    suspend fun listChannelFiles(channelId: String): List<Attachment> {
+        val raw = request("GET", "/v1/channels/$channelId/files")
+        return json.decodeFromString<ChannelFilesResponse>(raw).files
+    }
+
+    // Global Threads, Activity, Bookmarks (Later)
+    suspend fun listThreads(workspaceId: String, limit: Int = 30): List<ThreadSummary> {
+        val raw = request("GET", "/v1/workspaces/$workspaceId/threads?limit=$limit", workspaceOverride = workspaceId)
+        return json.decodeFromString<ThreadsResponse>(raw).threads
+    }
+
+    suspend fun listActivity(workspaceId: String, limit: Int = 50): List<ActivityItem> {
+        val raw = request("GET", "/v1/workspaces/$workspaceId/activity?limit=$limit", workspaceOverride = workspaceId)
+        return json.decodeFromString<ActivityResponse>(raw).items
+    }
+
+    suspend fun listBookmarks(workspaceId: String? = null): List<BookmarkItem> {
+        val raw = request("GET", "/v1/me/bookmarks", workspaceOverride = workspaceId)
+        return json.decodeFromString<BookmarksResponse>(raw).bookmarks
+    }
+
+    suspend fun addBookmark(messageId: String, workspaceId: String? = null): BookmarkItem {
+        val raw = request("POST", "/v1/me/bookmarks/$messageId", "{}", workspaceOverride = workspaceId)
+        return json.decodeFromString(raw)
+    }
+
+    suspend fun removeBookmark(messageId: String, workspaceId: String? = null) {
+        request("DELETE", "/v1/me/bookmarks/$messageId", workspaceOverride = workspaceId)
+    }
+
+    // Starred Channels
+    suspend fun listStars(workspaceId: String? = null): StarsResponse {
+        val raw = request("GET", "/v1/me/stars", workspaceOverride = workspaceId)
+        return json.decodeFromString(raw)
+    }
+
+    suspend fun starChannel(channelId: String, workspaceId: String? = null) {
+        request("POST", "/v1/me/stars/$channelId", "{}", workspaceOverride = workspaceId)
+    }
+
+    suspend fun unstarChannel(channelId: String, workspaceId: String? = null) {
+        request("DELETE", "/v1/me/stars/$channelId", workspaceOverride = workspaceId)
+    }
+
+    // Messages, Scrollback & Jump-to-Message
+    suspend fun listMessages(
+        channelId: String,
+        threadRootId: String? = null,
+        beforeSeq: Long? = null,
+        aroundSeq: Long? = null,
+        limit: Int = 100,
+    ): MessageListResponse {
         val q = buildString {
             append("?limit=$limit")
             if (!threadRootId.isNullOrEmpty()) append("&thread_root_id=${URLEncoder.encode(threadRootId, "UTF-8")}")
+            if (beforeSeq != null && beforeSeq > 0L) append("&before_seq=$beforeSeq")
+            if (aroundSeq != null && aroundSeq > 0L) append("&around_seq=$aroundSeq")
         }
         val raw = request("GET", "/v1/channels/$channelId/messages$q")
-        return json.decodeFromString<MessagesResp>(raw).messages
+        return json.decodeFromString(raw)
     }
 
     suspend fun postMessage(
         channelId: String,
         body: String,
         threadRootId: String = "",
+        alsoSendToChannel: Boolean = false,
         attachmentIds: List<String> = emptyList(),
     ): Message {
         @Serializable
         data class Body(
             val body: String,
             val thread_root_id: String,
+            val also_send_to_channel: Boolean,
             val client_nonce: String,
             val attachment_ids: List<String>,
         )
@@ -113,9 +238,23 @@ class AwenApi(
         val raw = request(
             "POST",
             "/v1/channels/$channelId/messages",
-            json.encodeToString(Body(body, threadRootId, nonce, attachmentIds)),
+            json.encodeToString(Body(body, threadRootId, alsoSendToChannel, nonce, attachmentIds)),
         )
         return json.decodeFromString(raw)
+    }
+
+    suspend fun editMessage(messageId: String, body: String): Message {
+        @Serializable data class Body(val body: String)
+        val raw = request("PATCH", "/v1/messages/$messageId", json.encodeToString(Body(body)))
+        return json.decodeFromString(raw)
+    }
+
+    suspend fun deleteMessage(messageId: String) {
+        request("DELETE", "/v1/messages/$messageId")
+    }
+
+    suspend fun dismissUnfurls(messageId: String) {
+        request("DELETE", "/v1/messages/$messageId/unfurls")
     }
 
     suspend fun addReaction(messageId: String, emoji: String): Reaction {
@@ -132,6 +271,74 @@ class AwenApi(
     suspend fun markRead(channelId: String, lastReadSeq: Long) {
         @Serializable data class Body(val last_read_seq: Long, val manual_unread: Boolean = false)
         request("POST", "/v1/channels/$channelId/read", json.encodeToString(Body(lastReadSeq)))
+    }
+
+    // Notification Preferences
+    suspend fun getNotificationPrefs(workspaceId: String? = null): NotificationPrefsResponse {
+        val raw = request("GET", "/v1/me/notifications", workspaceOverride = workspaceId)
+        return json.decodeFromString(raw)
+    }
+
+    suspend fun setChannelNotificationLevel(channelId: String, level: String): ChannelNotifPref {
+        @Serializable data class Body(val level: String)
+        val raw = request("PUT", "/v1/channels/$channelId/notifications", json.encodeToString(Body(level)))
+        return json.decodeFromString(raw)
+    }
+
+    // Reminders & Scheduled Messages
+    suspend fun listReminders(workspaceId: String? = null): List<Reminder> {
+        val raw = request("GET", "/v1/me/reminders", workspaceOverride = workspaceId)
+        return json.decodeFromString<RemindersResponse>(raw).reminders
+    }
+
+    suspend fun createReminder(
+        channelId: String,
+        text: String,
+        remindAt: Long,
+        workspaceId: String? = null,
+    ): Reminder {
+        @Serializable data class Body(val channel_id: String, val text: String, val remind_at: Long)
+        val raw = request(
+            "POST",
+            "/v1/me/reminders",
+            json.encodeToString(Body(channelId, text, remindAt)),
+            workspaceOverride = workspaceId,
+        )
+        return json.decodeFromString(raw)
+    }
+
+    suspend fun deleteReminder(reminderId: String, workspaceId: String? = null) {
+        request("DELETE", "/v1/me/reminders/$reminderId", workspaceOverride = workspaceId)
+    }
+
+    suspend fun listScheduledMessages(workspaceId: String? = null): List<ScheduledMessage> {
+        val raw = request("GET", "/v1/me/scheduled", workspaceOverride = workspaceId)
+        return json.decodeFromString<ScheduledMessagesResponse>(raw).scheduledMessages
+    }
+
+    suspend fun scheduleMessage(
+        channelId: String,
+        body: String,
+        sendAt: Long,
+        threadRootId: String = "",
+    ): ScheduledMessage {
+        @Serializable data class Body(val body: String, val send_at: Long, val thread_root_id: String)
+        val raw = request(
+            "POST",
+            "/v1/channels/$channelId/scheduled",
+            json.encodeToString(Body(body, sendAt, threadRootId)),
+        )
+        return json.decodeFromString(raw)
+    }
+
+    suspend fun cancelScheduledMessage(scheduledId: String, workspaceId: String? = null) {
+        request("DELETE", "/v1/me/scheduled/$scheduledId", workspaceOverride = workspaceId)
+    }
+
+    // Custom Emoji
+    suspend fun listEmoji(workspaceId: String): List<CustomEmoji> {
+        val raw = request("GET", "/v1/workspaces/$workspaceId/emoji", workspaceOverride = workspaceId)
+        return json.decodeFromString<CustomEmojiResponse>(raw).emoji
     }
 
     suspend fun search(wsId: String, query: String): List<SearchHit> {
@@ -209,6 +416,7 @@ class AwenApi(
         when (method) {
             "GET" -> builder.get()
             "POST" -> builder.post(reqBody ?: "{}".toRequestBody(jsonType))
+            "PUT" -> builder.put(reqBody ?: "{}".toRequestBody(jsonType))
             "PATCH" -> builder.patch(reqBody ?: "{}".toRequestBody(jsonType))
             "DELETE" -> if (reqBody != null) builder.delete(reqBody) else builder.delete()
         }
