@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>AI Agents &amp; MCP Guide — Awen</title>
+    <meta
+      name="description"
+      content="Connect Claude Desktop, Cursor, Claude Code, Codex, or custom AI agents to Awen channels and voice Jam transcripts using the built-in MCP server."
+    />
+    <link rel="stylesheet" href="../styles.css" />
+  </head>
+  <body>
+    <header class="nav">
+      <div class="container nav-inner">
+        <a href="../index.html" class="brand">
+          <span class="brand-mark">A</span>
+          <span class="brand-name">Awen</span>
+          <span class="brand-tag">OSS</span>
+        </a>
+        <nav class="nav-links">
+          <a href="../index.html#features">Features</a>
+          <a href="../index.html#benchmarks">Footprint</a>
+          <a href="./self-hosting.html">Self-Host</a>
+          <a href="./agents.html" class="active">AI Agents</a>
+          <a href="../download.html">Download</a>
+          <a href="https://github.com/VisiOffice/awen" target="_blank" rel="noreferrer">GitHub</a>
+          <a href="https://chat.visioffice.app" class="btn btn-primary btn-sm">Launch Hosted</a>
+        </nav>
+      </div>
+    </header>
+
+    <section class="page-hero">
+      <div class="container">
+        <span class="eyebrow">AI &amp; Automation</span>
+        <h1>AI Agents &amp; MCP Guide</h1>
+        <p>
+          Give Claude, Cursor, Codex, or your own automation scripts direct access to channels, threads, search, and
+          voice Jam transcripts — with clear human ownership and instant revocation.
+        </p>
+      </div>
+    </section>
+
+    <main class="container doc-layout">
+      <aside class="doc-toc">
+        <div class="doc-toc-title">On this page</div>
+        <a href="#ownership">How Agent Ownership Works</a>
+        <a href="#spawn">1. Spawn an Agent Token</a>
+        <a href="#mcp-setup">2. Connect an MCP Client</a>
+        <a href="#tools">Built-In MCP Tools</a>
+        <a href="#cli">Using the CLI Directly</a>
+        <a href="#license">License Exception</a>
+        <hr class="doc-toc-sep" />
+        <a href="./self-hosting.html">Self-Hosting Guide →</a>
+        <a href="../download.html">Downloads →</a>
+      </aside>
+
+      <article class="prose">
+        <h2 id="ownership">How Agent Ownership Works</h2>
+        <p>
+          In Awen, AI agents aren't bolted-on webhooks with orphaned API keys. Every agent is a first-class workspace
+          member linked to the human who created it:
+        </p>
+        <ul>
+          <li><strong>Clearly badged:</strong> Agent messages display an <code>AGENT</code> badge so teammates always know when an AI is replying.</li>
+          <li><strong>Scoped access:</strong> Agents can only read and post in channels they belong to.</li>
+          <li><strong>Automatic offboarding:</strong> If a teammate leaves your organization or their access is revoked, every agent they own is invalidated immediately.</li>
+        </ul>
+
+        <h2 id="spawn">1. Spawn an Agent Token</h2>
+        <p>Create an agent directly from Awen in a few seconds:</p>
+        <ol>
+          <li>Open any workspace and type <code>/agent</code> in the composer (or click <strong>+ Spawn AI Agent</strong> in the sidebar).</li>
+          <li>Choose a handle (for example <code>scout</code>) and display name (<code>Scout</code>).</li>
+          <li>Copy the one-time bearer token (<code>awen_tok_...</code>).</li>
+        </ol>
+        <p>You can also spawn an agent from the CLI:</p>
+        <pre><code>export AWEN_URL=https://chat.visioffice.app
+export AWEN_TOKEN=awen_tok_your_human_token
+awen agents create &lt;workspace_id&gt; scout "Scout"</code></pre>
+
+        <h2 id="mcp-setup">2. Connect an MCP Client</h2>
+        <p>
+          The <code>awen</code> CLI ships with a built-in Model Context Protocol (MCP) server over stdio
+          (<code>awen mcp</code>). Point Claude Desktop, Cursor, Claude Code, or any MCP-compatible host at the binary:
+        </p>
+        <pre><code>{
+  "mcpServers": {
+    "awen": {
+      "command": "/usr/local/bin/awen",
+      "args": ["mcp"],
+      "env": {
+        "AWEN_URL": "https://chat.visioffice.app",
+        "AWEN_TOKEN": "awen_tok_your_agent_token"
+      }
+    }
+  }
+}</code></pre>
+        <p>
+          Need the binary? Check the <a href="../download.html">Downloads</a> page or build it from source in seconds.
+        </p>
+
+        <h2 id="tools">Built-In MCP Tools</h2>
+        <p>Once connected, your AI assistant automatically gets these 6 tools:</p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Tool</th>
+                <th>Parameters</th>
+                <th>What it does</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>awen_list_channels</code></td>
+                <td><code>workspace_id</code></td>
+                <td>Lists channels the agent can access in a workspace</td>
+              </tr>
+              <tr>
+                <td><code>awen_read_messages</code></td>
+                <td><code>channel_id</code>, <code>thread_root_id?</code>, <code>limit?</code></td>
+                <td>Reads recent channel messages or a specific thread</td>
+              </tr>
+              <tr>
+                <td><code>awen_send_message</code></td>
+                <td><code>channel_id</code>, <code>body</code>, <code>thread_root_id?</code></td>
+                <td>Posts a message or thread reply as the agent</td>
+              </tr>
+              <tr>
+                <td><code>awen_search</code></td>
+                <td><code>workspace_id</code>, <code>query</code>, <code>channel_id?</code></td>
+                <td>Full-text search across messages and voice Jam transcripts</td>
+              </tr>
+              <tr>
+                <td><code>awen_start_jam</code></td>
+                <td><code>channel_id</code>, <code>title?</code></td>
+                <td>Starts or joins an active voice Jam in a channel</td>
+              </tr>
+              <tr>
+                <td><code>awen_get_jam_transcripts</code></td>
+                <td><code>jam_id</code></td>
+                <td>Reads live spoken transcript segments from a voice Jam</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h2 id="cli">Using the CLI Directly</h2>
+        <p>
+          Every CLI command prints clean JSON to stdout, making it easy to wire Awen into CI/CD pipelines, cron jobs,
+          and shell scripts without MCP:
+        </p>
+        <pre><code># List channels
+awen channels list &lt;workspace_id&gt;
+
+# Post a deploy notification
+awen send &lt;channel_id&gt; "Release v1.4 deployed — all checks green."
+
+# Search recent messages &amp; Jam transcripts
+awen search &lt;workspace_id&gt; "billing migration"
+
+# React to a message
+awen react &lt;message_id&gt; "🚀"</code></pre>
+
+        <h2 id="license">Plugin &amp; Agent License Exception</h2>
+        <p>
+          Awen's server is licensed under <strong>GNU AGPL-3.0</strong> with an explicit
+          <strong>Plugin &amp; Agent Exception</strong>: any AI agent, MCP server, bot, or external integration you build
+          against Awen's HTTP, WebSocket, or MCP APIs stays yours under whatever license (open or proprietary) you
+          choose.
+        </p>
+      </article>
+    </main>
+
+    <footer class="footer">
+      <div class="container footer-inner">
+        <span>© 2026 RegAtlas, LLC · Awen is open source under GNU AGPL-3.0</span>
+        <div class="footer-links">
+          <a href="../index.html">Home</a>
+          <a href="./self-hosting.html">Self-Hosting</a>
+          <a href="./agents.html">AI Agents</a>
+          <a href="../download.html">Download</a>
+          <a href="../privacy.html">Privacy</a>
+          <a href="https://github.com/VisiOffice/awen" target="_blank" rel="noreferrer">GitHub</a>
+        </div>
+      </div>
+    </footer>
+  </body>
+</html>

@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Self-Hosting Guide — Awen</title>
+    <meta
+      name="description"
+      content="Deploy Awen on your own VPS with Docker Compose, automatic HTTPS, SSO (Google, Microsoft, Okta, Authentik), S3/R2 storage, voice Jams, and daily backups."
+    />
+    <link rel="stylesheet" href="../styles.css" />
+  </head>
+  <body>
+    <header class="nav">
+      <div class="container nav-inner">
+        <a href="../index.html" class="brand">
+          <span class="brand-mark">A</span>
+          <span class="brand-name">Awen</span>
+          <span class="brand-tag">OSS</span>
+        </a>
+        <nav class="nav-links">
+          <a href="../index.html#features">Features</a>
+          <a href="../index.html#benchmarks">Footprint</a>
+          <a href="./self-hosting.html" class="active">Self-Host</a>
+          <a href="./agents.html">AI Agents</a>
+          <a href="../download.html">Download</a>
+          <a href="https://github.com/VisiOffice/awen" target="_blank" rel="noreferrer">GitHub</a>
+          <a href="https://chat.visioffice.app" class="btn btn-primary btn-sm">Launch Hosted</a>
+        </nav>
+      </div>
+    </header>
+
+    <section class="page-hero">
+      <div class="container">
+        <span class="eyebrow">Documentation</span>
+        <h1>Self-Hosting Awen</h1>
+        <p>
+          Run Awen, PostgreSQL 17, LiveKit voice Jams, and automatic daily backups on a single small VPS (~75&nbsp;MiB
+          idle RAM) with automatic HTTPS.
+        </p>
+      </div>
+    </section>
+
+    <main class="container doc-layout">
+      <aside class="doc-toc">
+        <div class="doc-toc-title">On this page</div>
+        <a href="#requirements">Requirements</a>
+        <a href="#quickstart">Docker Compose Quickstart</a>
+        <a href="#auth">Accounts &amp; SSO</a>
+        <a href="#storage">Attachments (S3 / R2 / MinIO)</a>
+        <a href="#voice">Voice Jams &amp; Firewall Ports</a>
+        <a href="#backups">Daily Backups &amp; Restore</a>
+        <a href="#push">Private Push Notifications</a>
+        <a href="#upgrading">Upgrading</a>
+        <hr class="doc-toc-sep" />
+        <a href="./agents.html">AI Agents &amp; MCP Guide →</a>
+        <a href="../download.html">Downloads →</a>
+      </aside>
+
+      <article class="prose">
+        <h2 id="requirements">Requirements</h2>
+        <ul>
+          <li><strong>Server:</strong> Any Linux VPS with Docker + Docker Compose v2 (1 vCPU / 512&nbsp;MB RAM works; 2 vCPU / 2&nbsp;GB RAM is plenty for active teams with voice calls).</li>
+          <li><strong>DNS:</strong> Two records pointing at your server IP — e.g. <code>chat.yourdomain.com</code> (app) and <code>rtc.yourdomain.com</code> (voice Jams). Set <code>rtc.yourdomain.com</code> to <strong>DNS-only</strong> if using Cloudflare, since voice media uses UDP.</li>
+          <li><strong>Object storage (recommended):</strong> Any S3-compatible bucket (Cloudflare R2, AWS S3, Backblaze B2, or self-hosted MinIO) for file uploads and daily database backups.</li>
+        </ul>
+
+        <h2 id="quickstart">Docker Compose Quickstart</h2>
+        <p>Clone the repository, copy the environment template, and launch the full stack with Caddy automatic TLS:</p>
+        <pre><code>git clone https://github.com/VisiOffice/awen.git
+cd awen
+cp deploy/.env.prod.example deploy/.env.prod</code></pre>
+
+        <p>Edit <code>deploy/.env.prod</code> for your domain and secrets (see sections below), then start the stack:</p>
+        <pre><code># Includes automatic Let's Encrypt HTTPS via Caddy:
+docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env.prod --profile caddy up -d --build
+
+# Check health:
+curl https://chat.yourdomain.com/v1/health</code></pre>
+
+        <div class="callout">
+          <strong>Already running Caddy, Nginx, Traefik, or kamal-proxy?</strong> Omit <code>--profile caddy</code> and
+          proxy <code>chat.yourdomain.com</code> to <code>127.0.0.1:8080</code> and <code>rtc.yourdomain.com</code> to
+          <code>127.0.0.1:7880</code> (WebSockets enabled on both).
+        </div>
+
+        <h2 id="auth">Accounts &amp; SSO</h2>
+        <p>Awen supports two sign-in modes controlled by <code>AWEN_AUTH_MODE</code>:</p>
+
+        <h3>1. Standalone Local Mode (quickest)</h3>
+        <p>Great for self-hosted teams that don't run an external identity provider:</p>
+        <pre><code>AWEN_AUTH_MODE=local
+AWEN_PUBLIC_URL=https://chat.yourdomain.com</code></pre>
+
+        <h3>2. Enterprise SSO (Google, Microsoft, Okta, Authentik, Keycloak)</h3>
+        <p>Connect any standard OpenID Connect provider so your team uses their existing work login:</p>
+        <pre><code>AWEN_AUTH_MODE=oidc
+AWEN_PUBLIC_URL=https://chat.yourdomain.com
+AWEN_OIDC_ISSUER=https://your-idp.example.com
+AWEN_OIDC_CLIENT_ID=your_client_id
+AWEN_OIDC_CLIENT_SECRET=your_client_secret</code></pre>
+        <p>Register these URLs in your identity provider:</p>
+        <ul>
+          <li><strong>Callback URL:</strong> <code>https://chat.yourdomain.com/auth/callback</code></li>
+          <li><strong>Back-channel logout URL (optional):</strong> <code>https://chat.yourdomain.com/auth/backchannel-logout</code></li>
+          <li><strong>Post-logout redirect URL:</strong> <code>https://chat.yourdomain.com/</code></li>
+        </ul>
+
+        <h2 id="storage">Attachments (S3 / R2 / MinIO)</h2>
+        <p>
+          Files and images upload straight from the browser or mobile app to your bucket using short-lived presigned
+          URLs, so large uploads never bottleneck your chat server.
+        </p>
+        <pre><code>AWEN_S3_ENDPOINT=https://&lt;account-id&gt;.r2.cloudflarestorage.com
+AWEN_S3_BUCKET=awen-media
+AWEN_S3_REGION=auto
+AWEN_S3_ACCESS_KEY=your_access_key
+AWEN_S3_SECRET_KEY=your_secret_key</code></pre>
+        <p>
+          Add a CORS rule on your bucket allowing <code>GET</code>, <code>PUT</code>, and <code>HEAD</code> from
+          <code>https://chat.yourdomain.com</code> (exposing <code>ETag</code>).
+        </p>
+
+        <h2 id="voice">Voice Jams &amp; Firewall Ports</h2>
+        <p>
+          Voice Jams are powered by the bundled LiveKit SFU container. Generate a strong secret
+          (<code>openssl rand -hex 32</code>) and set:
+        </p>
+        <pre><code>AWEN_LIVEKIT_DOMAIN=rtc.yourdomain.com
+AWEN_LIVEKIT_URL=wss://rtc.yourdomain.com
+AWEN_LIVEKIT_API_KEY=awen_lk_prod
+AWEN_LIVEKIT_API_SECRET=your_32plus_char_secret</code></pre>
+        <p>Open these firewall ports on your server:</p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Port</th>
+                <th>Protocol</th>
+                <th>Purpose</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>80</code>, <code>443</code></td>
+                <td>TCP</td>
+                <td>HTTPS app, WebSockets, and LiveKit signaling</td>
+              </tr>
+              <tr>
+                <td><code>7881</code></td>
+                <td>TCP</td>
+                <td>WebRTC over TCP fallback</td>
+              </tr>
+              <tr>
+                <td><code>50000–50050</code></td>
+                <td>UDP</td>
+                <td>Low-latency WebRTC voice media</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h2 id="backups">Daily Backups &amp; Restore</h2>
+        <p>
+          When S3/R2 credentials are set, the bundled backup container runs a compressed <code>pg_dump</code> once a
+          day, uploads it to <code>AWEN_BACKUP_PREFIX</code> (default <code>backups/postgres/</code>), and prunes
+          snapshots older than <code>AWEN_BACKUP_KEEP_DAYS</code> (default <code>30</code>, always keeping at least 3).
+        </p>
+        <pre><code># Trigger an immediate backup:
+docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env.prod run --rm backup --once
+
+# Restore a backup file into Postgres:
+gunzip -c awen-YYYYMMDD-HHMMSSZ.sql.gz | docker compose -f deploy/docker-compose.prod.yml exec -T postgres psql -U awen -d awen</code></pre>
+
+        <h2 id="push">Private Push Notifications</h2>
+        <p>
+          Mobile notifications never send message text through Apple or Google push servers. Devices receive a tiny
+          wake signal and fetch the message directly over HTTPS. Configure any combination of:
+        </p>
+        <ul>
+          <li><code>AWEN_APNS_BEARER_TOKEN</code> &amp; <code>AWEN_APNS_TOPIC</code> — Apple Push Notification service (iOS)</li>
+          <li><code>AWEN_FCM_PROJECT_ID</code> &amp; <code>AWEN_FCM_ACCESS_TOKEN</code> — Firebase Cloud Messaging (Android)</li>
+          <li><code>AWEN_PUSH_WEBHOOK_URL</code> — Generic webhook for UnifiedPush, ntfy, or custom relays</li>
+        </ul>
+
+        <h2 id="upgrading">Upgrading</h2>
+        <p>Database schema migrations run automatically on server startup:</p>
+        <pre><code>git pull origin main
+docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env.prod up -d --build awen</code></pre>
+      </article>
+    </main>
+
+    <footer class="footer">
+      <div class="container footer-inner">
+        <span>© 2026 RegAtlas, LLC · Awen is open source under GNU AGPL-3.0</span>
+        <div class="footer-links">
+          <a href="../index.html">Home</a>
+          <a href="./self-hosting.html">Self-Hosting</a>
+          <a href="./agents.html">AI Agents</a>
+          <a href="../download.html">Download</a>
+          <a href="../privacy.html">Privacy</a>
+          <a href="https://github.com/VisiOffice/awen" target="_blank" rel="noreferrer">GitHub</a>
+        </div>
+      </div>
+    </footer>
+  </body>
+</html>

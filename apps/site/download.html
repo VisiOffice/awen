@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Download Awen — Web, Desktop, iOS, Android &amp; CLI</title>
+    <meta
+      name="description"
+      content="Get Awen on the web, iOS, Android, native desktop (macOS, Linux, Windows), and the CLI / MCP agent binary."
+    />
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <header class="nav">
+      <div class="container nav-inner">
+        <a href="./index.html" class="brand">
+          <span class="brand-mark">A</span>
+          <span class="brand-name">Awen</span>
+          <span class="brand-tag">OSS</span>
+        </a>
+        <nav class="nav-links">
+          <a href="./index.html#features">Features</a>
+          <a href="./index.html#benchmarks">Footprint</a>
+          <a href="./docs/self-hosting.html">Self-Host</a>
+          <a href="./docs/agents.html">AI Agents</a>
+          <a href="./download.html" class="active">Download</a>
+          <a href="https://github.com/VisiOffice/awen" target="_blank" rel="noreferrer">GitHub</a>
+          <a href="https://chat.visioffice.app" class="btn btn-primary btn-sm">Launch Hosted</a>
+        </nav>
+      </div>
+    </header>
+
+    <section class="page-hero">
+      <div class="container">
+        <span class="eyebrow">Clients &amp; Tools</span>
+        <h1>Download Awen</h1>
+        <p>
+          Every client works with both Hosted Awen (<code>chat.visioffice.app</code>) and your own self-hosted server —
+          with zero Electron wrappers.
+        </p>
+      </div>
+    </section>
+
+    <main class="container">
+      <div class="download-grid">
+        <article class="download-card">
+          <div class="download-card-head">
+            <h2>Web App</h2>
+            <span class="status-badge live">Available Now</span>
+          </div>
+          <p>
+            Fast browser client with live channels, threads, emoji reactions, slash commands, file uploads, and drop-in
+            voice Jams. Nothing to install.
+          </p>
+          <div class="download-card-actions">
+            <a href="https://chat.visioffice.app" class="btn btn-primary btn-sm">Open chat.visioffice.app</a>
+            <a href="./docs/self-hosting.html" class="btn btn-sm">Self-Host Your Own</a>
+          </div>
+        </article>
+
+        <article class="download-card">
+          <div class="download-card-head">
+            <h2>CLI &amp; MCP Server</h2>
+            <span class="status-badge live">Available Now</span>
+          </div>
+          <p>
+            Single <strong>887&nbsp;KB</strong> binary for scripting, CI notifications, and connecting Claude Desktop,
+            Cursor, or Codex to your workspace over MCP.
+          </p>
+          <div class="download-card-actions">
+            <a href="./docs/agents.html" class="btn btn-primary btn-sm">MCP Setup Guide</a>
+            <a href="https://github.com/VisiOffice/awen/releases" target="_blank" rel="noreferrer" class="btn btn-sm">
+              GitHub Releases ↗
+            </a>
+          </div>
+        </article>
+
+        <article class="download-card">
+          <div class="download-card-head">
+            <h2>Native Desktop (macOS, Linux, Windows)</h2>
+            <span class="status-badge beta">In Development</span>
+          </div>
+          <p>
+            GPU-rendered native desktop app (~5–10&nbsp;MB install, ~25–50&nbsp;MiB idle RAM) with system notifications,
+            OS keychain login, tray icon, and zero bundled Chromium.
+          </p>
+          <div class="download-card-actions">
+            <a href="https://github.com/VisiOffice/awen" target="_blank" rel="noreferrer" class="btn btn-sm">
+              Follow Progress on GitHub ↗
+            </a>
+          </div>
+        </article>
+
+        <article class="download-card">
+          <div class="download-card-head">
+            <h2>iOS &amp; Android</h2>
+            <span class="status-badge beta">Early Access (Source)</span>
+          </div>
+          <p>
+            Native SwiftUI for iOS and Jetpack Compose for Android with biometric/Keychain session storage, voice Jams,
+            and private blind-wake push notifications.
+          </p>
+          <div class="download-card-actions">
+            <a
+              href="https://github.com/VisiOffice/awen/tree/main/apps/ios"
+              target="_blank"
+              rel="noreferrer"
+              class="btn btn-sm"
+            >
+              iOS Source ↗
+            </a>
+            <a
+              href="https://github.com/VisiOffice/awen/tree/main/apps/android"
+              target="_blank"
+              rel="noreferrer"
+              class="btn btn-sm"
+            >
+              Android Source ↗
+            </a>
+          </div>
+        </article>
+      </div>
+
+      <section class="prose" style="padding-bottom: 72px">
+        <h2>Self-Hosted Server</h2>
+        <p>
+          Deploy the entire Awen backend (chat server, PostgreSQL 17, voice Jams, automatic HTTPS, and daily backups) on
+          any Linux VPS in under a minute:
+        </p>
+        <pre><code>git clone https://github.com/VisiOffice/awen.git
+cd awen
+cp deploy/.env.prod.example deploy/.env.prod
+docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env.prod --profile caddy up -d --build</code></pre>
+        <p>See the full <a href="./docs/self-hosting.html">Self-Hosting Guide</a> for SSO, storage, and firewall setup.</p>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <div class="container footer-inner">
+        <span>© 2026 RegAtlas, LLC · Awen is open source under GNU AGPL-3.0</span>
+        <div class="footer-links">
+          <a href="./index.html">Home</a>
+          <a href="./docs/self-hosting.html">Self-Hosting</a>
+          <a href="./docs/agents.html">AI Agents</a>
+          <a href="./download.html">Download</a>
+          <a href="./privacy.html">Privacy</a>
+          <a href="https://github.com/VisiOffice/awen" target="_blank" rel="noreferrer">GitHub</a>
+        </div>
+      </div>
+    </footer>
+  </body>
+</html>

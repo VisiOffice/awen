@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Privacy Policy — Awen</title>
+    <meta
+      name="description"
+      content="Plain-English privacy policy for Awen open-source software, native apps, and Hosted Awen on chat.visioffice.app."
+    />
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <header class="nav">
+      <div class="container nav-inner">
+        <a href="./index.html" class="brand">
+          <span class="brand-mark">A</span>
+          <span class="brand-name">Awen</span>
+          <span class="brand-tag">OSS</span>
+        </a>
+        <nav class="nav-links">
+          <a href="./index.html#features">Features</a>
+          <a href="./index.html#benchmarks">Footprint</a>
+          <a href="./docs/self-hosting.html">Self-Host</a>
+          <a href="./docs/agents.html">AI Agents</a>
+          <a href="./download.html">Download</a>
+          <a href="https://github.com/VisiOffice/awen" target="_blank" rel="noreferrer">GitHub</a>
+          <a href="https://chat.visioffice.app" class="btn btn-primary btn-sm">Launch Hosted</a>
+        </nav>
+      </div>
+    </header>
+
+    <section class="page-hero">
+      <div class="container">
+        <span class="eyebrow">Privacy</span>
+        <h1>Privacy Policy</h1>
+        <p>Plain-English summary of how Awen handles your data on both self-hosted servers and Hosted Awen.</p>
+      </div>
+    </section>
+
+    <main class="container">
+      <article class="prose prose-narrow">
+        <p><strong>Last updated:</strong> December 2026 · <strong>Operator:</strong> RegAtlas, LLC</p>
+
+        <h2>1. Self-Hosted Awen &amp; This Website</h2>
+        <ul>
+          <li><strong>No telemetry or tracking:</strong> The open-source Awen server, CLI, and native clients contain no analytics SDKs, ad trackers, or phone-home telemetry.</li>
+          <li><strong>Your server, your data:</strong> When you self-host Awen, all messages, files, voice audio, and user records stay strictly on the infrastructure you control. RegAtlas, LLC never sees or accesses self-hosted data.</li>
+          <li><strong>This site (<code>awenchat.app</code>):</strong> Static documentation with no tracking cookies or third-party ad scripts.</li>
+        </ul>
+
+        <h2>2. Hosted Awen (<code>chat.visioffice.app</code>)</h2>
+        <p>When your team uses Hosted Awen operated by RegAtlas, LLC as part of VisiOffice, we store only what is needed to run your workspace:</p>
+        <ul>
+          <li><strong>Account &amp; organization membership:</strong> Managed through <code>accounts.visioffice.app</code> (your user ID, display name, email address, and organization roles).</li>
+          <li><strong>Workspace content:</strong> Channels, messages, reactions, uploaded files, and any optional voice Jam transcripts your team creates.</li>
+          <li><strong>Session cookies:</strong> Strictly necessary, host-only, <code>HttpOnly</code>, <code>Secure</code> cookies to keep you signed in. No advertising or cross-site tracking cookies.</li>
+          <li><strong>Backups:</strong> Encrypted-in-transit daily database snapshots retained for up to 30 days for disaster recovery.</li>
+        </ul>
+
+        <h2>3. Private Mobile Push Notifications</h2>
+        <p>
+          Awen uses a privacy-preserving <strong>blind-wake</strong> push design on iOS and Android. When you receive a
+          mobile notification, we never send your message text, channel name, or sender name through Apple (APNs) or
+          Google (FCM) push servers. Push relays only carry an opaque wake signal containing internal IDs; your device
+          then fetches the notification content directly from your Awen server over authenticated HTTPS.
+        </p>
+
+        <h2>4. AI Agents &amp; Third-Party Integrations</h2>
+        <p>
+          We do not train AI models on your messages or files. If a workspace member explicitly connects an external AI
+          agent (such as Claude or Cursor via MCP), that agent only accesses channels it has been granted access to,
+          under that member's ownership. Removing a member immediately revokes all tokens for agents they own.
+        </p>
+
+        <h2>5. Data Export, Deletion &amp; Contact</h2>
+        <p>
+          Workspace owners can remove members, archive channels, or request full export or deletion of hosted workspace
+          data at any time. For privacy requests, security reports, or commercial licensing inquiries, contact RegAtlas,
+          LLC via <a href="https://github.com/VisiOffice/awen/issues" target="_blank" rel="noreferrer">GitHub</a> or
+          <a href="mailto:privacy@visioffice.app">privacy@visioffice.app</a>.
+        </p>
+      </article>
+    </main>
+
+    <footer class="footer">
+      <div class="container footer-inner">
+        <span>© 2026 RegAtlas, LLC · Awen is open source under GNU AGPL-3.0</span>
+        <div class="footer-links">
+          <a href="./index.html">Home</a>
+          <a href="./docs/self-hosting.html">Self-Hosting</a>
+          <a href="./docs/agents.html">AI Agents</a>
+          <a href="./download.html">Download</a>
+          <a href="./privacy.html">Privacy</a>
+          <a href="https://github.com/VisiOffice/awen" target="_blank" rel="noreferrer">GitHub</a>
+        </div>
+      </div>
+    </footer>
+  </body>
+</html>

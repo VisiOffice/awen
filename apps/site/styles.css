@@ -518,7 +518,7 @@ h2 {
   margin: 0 0 12px;
   font-size: 14px;
   font-weight: 700;
-  color: var(--text-primary);
+  color: var(--text);
   letter-spacing: -0.01em;
 }
 
@@ -696,6 +696,237 @@ tbody tr:last-child td {
   color: var(--text);
 }
 
+/* Subpages (Docs, Download, Privacy) */
+.page-hero {
+  padding: 56px 0 36px;
+  border-bottom: 1px solid var(--border);
+  background: radial-gradient(ellipse at top, rgba(99, 102, 241, 0.12), transparent 62%);
+}
+
+.page-hero h1 {
+  margin: 8px 0 12px;
+  font-size: clamp(28px, 3.6vw, 42px);
+  line-height: 1.12;
+  letter-spacing: -0.03em;
+  max-width: 720px;
+}
+
+.page-hero p {
+  margin: 0;
+  max-width: 660px;
+  font-size: 16px;
+  color: var(--text-secondary);
+}
+
+.doc-layout {
+  display: grid;
+  grid-template-columns: 220px minmax(0, 1fr);
+  gap: 44px;
+  padding: 44px 0 72px;
+  align-items: start;
+}
+
+.doc-toc {
+  position: sticky;
+  top: 82px;
+  padding: 16px;
+  border-radius: var(--radius-md);
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+}
+
+.doc-toc-title {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.07em;
+  color: var(--text-muted);
+  margin-bottom: 10px;
+}
+
+.doc-toc a {
+  display: block;
+  padding: 5px 0;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.doc-toc a:hover {
+  color: var(--text);
+}
+
+.doc-toc-sep {
+  margin: 12px 0;
+  border: none;
+  border-top: 1px solid var(--border);
+}
+
+.prose {
+  min-width: 0;
+}
+
+.prose-narrow {
+  max-width: 760px;
+  padding: 44px 0 72px;
+}
+
+.prose h2 {
+  margin: 40px 0 12px;
+  font-size: 22px;
+  scroll-margin-top: 84px;
+}
+
+.prose h2:first-child {
+  margin-top: 0;
+}
+
+.prose h3 {
+  margin: 24px 0 8px;
+  font-size: 16px;
+}
+
+.prose p,
+.prose li {
+  color: var(--text-secondary);
+  font-size: 15px;
+  line-height: 1.65;
+}
+
+.prose strong {
+  color: var(--text);
+}
+
+.prose a {
+  color: #a5b4fc;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.prose a:hover {
+  color: #c7d2fe;
+}
+
+.prose ul,
+.prose ol {
+  padding-left: 20px;
+  margin: 12px 0 18px;
+}
+
+.prose li {
+  margin-bottom: 6px;
+}
+
+.prose code {
+  font-size: 12.5px;
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: var(--bg-elevated);
+  color: #c7d2fe;
+}
+
+.prose pre {
+  margin: 14px 0 22px;
+  padding: 16px 18px;
+  border-radius: var(--radius-md);
+  background: #08090d;
+  border: 1px solid var(--border-strong);
+  overflow-x: auto;
+  font-size: 13px;
+  line-height: 1.6;
+  color: #d8e1f5;
+}
+
+.prose pre code {
+  padding: 0;
+  background: none;
+  color: inherit;
+  font-size: inherit;
+}
+
+.callout {
+  margin: 18px 0 24px;
+  padding: 14px 16px;
+  border-radius: var(--radius-md);
+  background: rgba(99, 102, 241, 0.1);
+  border: 1px solid rgba(99, 102, 241, 0.28);
+  font-size: 14px;
+  color: #dbe4ff;
+}
+
+.callout strong {
+  color: #fff;
+}
+
+.download-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 18px;
+  padding: 44px 0 64px;
+}
+
+.download-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 22px;
+  border-radius: var(--radius-md);
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+}
+
+.download-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.download-card h2 {
+  margin: 0;
+  font-size: 19px;
+}
+
+.download-card p {
+  margin: 0;
+  font-size: 14px;
+  color: var(--text-secondary);
+}
+
+.download-card-actions {
+  margin-top: auto;
+  padding-top: 8px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.status-badge {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 3px 9px;
+  border-radius: 99px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.status-badge.live {
+  background: rgba(34, 197, 94, 0.14);
+  border-color: rgba(34, 197, 94, 0.35);
+  color: #86efac;
+}
+
+.status-badge.beta {
+  background: rgba(56, 189, 248, 0.14);
+  border-color: rgba(56, 189, 248, 0.35);
+  color: #7dd3fc;
+}
+
+.nav-links a.active {
+  color: var(--text);
+}
+
 @media (max-width: 900px) {
   .hero-grid {
     grid-template-columns: 1fr;
@@ -705,6 +936,16 @@ tbody tr:last-child td {
   }
   .metrics-strip {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .doc-layout {
+    grid-template-columns: 1fr;
+    gap: 24px;
+  }
+  .doc-toc {
+    position: static;
+  }
+  .download-grid {
+    grid-template-columns: 1fr;
   }
 }
 

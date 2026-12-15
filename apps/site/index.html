@@ -28,8 +28,9 @@
         <nav class="nav-links">
           <a href="#features">Features</a>
           <a href="#benchmarks">Footprint</a>
-          <a href="#quickstart">Self-Host</a>
-          <a href="#mcp">MCP Agents</a>
+          <a href="./docs/self-hosting.html">Self-Host</a>
+          <a href="./docs/agents.html">AI Agents</a>
+          <a href="./download.html">Download</a>
           <a href="https://github.com/VisiOffice/awen" target="_blank" rel="noreferrer">GitHub</a>
           <a href="https://chat.visioffice.app" class="btn btn-primary btn-sm">Launch Hosted</a>
         </nav>
@@ -373,7 +374,7 @@ docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env.prod --p
       "command": "/usr/local/bin/awen",
       "args": ["mcp"],
       "env": {
-        "AWEN_SERVER": "https://chat.visioffice.app",
+        "AWEN_URL": "https://chat.visioffice.app",
         "AWEN_TOKEN": "awen_tok_your_agent_token"
       }
     }
@@ -445,9 +446,11 @@ bash scripts/setup-odin.sh
       <div class="container footer-inner">
         <span>© 2026 RegAtlas, LLC · Awen is open source under GNU AGPL-3.0</span>
         <div class="footer-links">
+          <a href="./docs/self-hosting.html">Self-Hosting</a>
+          <a href="./docs/agents.html">AI Agents</a>
+          <a href="./download.html">Download</a>
+          <a href="./privacy.html">Privacy</a>
           <a href="https://github.com/VisiOffice/awen" target="_blank" rel="noreferrer">GitHub</a>
-          <a href="https://github.com/VisiOffice/awen/blob/main/docs/architecture.md" target="_blank" rel="noreferrer">Architecture</a>
-          <a href="https://github.com/VisiOffice/awen/blob/main/docs/protocol.md" target="_blank" rel="noreferrer">Protocol</a>
           <a href="https://chat.visioffice.app">Hosted App</a>
         </div>
       </div>
