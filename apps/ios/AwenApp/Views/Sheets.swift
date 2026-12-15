@@ -130,6 +130,7 @@ struct JamSheetView: View {
                         .buttonStyle(.borderedProminent)
                         .tint(audio.isMicEnabled ? .indigo : .gray)
                         .disabled(!audio.isConnected)
+                        .keyboardShortcut(.space, modifiers: [.command, .shift])
 
                         Button("Leave") {
                             Task {
@@ -232,6 +233,172 @@ struct NewChannelSheetView: View {
                     }
                     .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
+            }
+        }
+    }
+}
+
+struct QuickSwitcherSheetView: View {
+    @Environment(AppStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    let dmsOnly: Bool
+    @State private var query = ""
+
+    private var filteredChannels: [Channel] {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            .trimmingCharacters(in: CharacterSet(charactersIn: "#@"))
+        return store.orderedChannels.filter { ch in
+            if dmsOnly && !ch.isDM { return false }
+            if q.isEmpty { return true }
+            return ch.name.lowercased().contains(q) || (ch.topic?.lowercased().contains(q) ?? false)
+        }
+    }
+
+    private var filteredActors: [Actor] {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            .trimmingCharacters(in: CharacterSet(charactersIn: "@"))
+        return store.actors.filter { actor in
+            guard !actor.isRevoked, actor.id != store.me?.id else { return false }
+            if q.isEmpty { return true }
+            return actor.displayName.lowercased().contains(q) || actor.handle.lowercased().contains(q)
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if !filteredChannels.isEmpty {
+                    Section(dmsOnly ? "Direct Messages" : "Channels & DMs") {
+                        ForEach(filteredChannels) { ch in
+                            Button {
+                                Task {
+                                    await store.selectChannel(ch.id)
+                                    dismiss()
+                                }
+                            } label: {
+                                HStack {
+                                    Image(systemName: ch.isDM ? "bubble.left" : (ch.isPrivate ? "lock" : "number"))
+                                        .foregroundStyle(.secondary)
+                                    Text(ch.name).foregroundStyle(.primary)
+                                    Spacer()
+                                    if let unread = store.unreadByChannel[ch.id], unread > 0 {
+                                        Text("\(unread)")
+                                            .font(.caption2.bold())
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background(Color.indigo, in: Capsule())
+                                            .foregroundStyle(.white)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if !filteredActors.isEmpty {
+                    Section("People & AI Agents") {
+                        ForEach(filteredActors) { actor in
+                            Button {
+                                Task {
+                                    await store.openDM(with: actor)
+                                    dismiss()
+                                }
+                            } label: {
+                                HStack {
+                                    Label(actor.displayName, systemImage: actor.isAgent ? "cpu" : "person.circle")
+                                        .foregroundStyle(.primary)
+                                    Spacer()
+                                    Text("@\(actor.handle)").font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty {
+                    Section {
+                        Button {
+                            dismiss()
+                            store.showSearch = true
+                        } label: {
+                            Label("Search messages for \"\(trimmed)\"", systemImage: "magnifyingglass")
+                        }
+                    }
+                }
+            }
+            .searchable(
+                text: $query,
+                placement: .navigationBarDrawer(displayMode: .always),
+                prompt: dmsOnly ? "Jump to DM or teammate..." : "Jump to channel, DM, or person..."
+            )
+            .onSubmit(of: .search) {
+                if let first = filteredChannels.first {
+                    Task {
+                        await store.selectChannel(first.id)
+                        dismiss()
+                    }
+                } else if let firstActor = filteredActors.first {
+                    Task {
+                        await store.openDM(with: firstActor)
+                        dismiss()
+                    }
+                }
+            }
+            .navigationTitle(dmsOnly ? "Direct Messages" : "Quick Switcher")
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) { Button("Done") { dismiss() } }
+            }
+        }
+    }
+}
+
+struct ShortcutsSheetView: View {
+    @Environment(\.dismiss) private var dismiss
+
+    private let groups: [(String, [(String, String)])] = [
+        ("Navigation", [
+            ("Quick Switcher", "⌘ K"),
+            ("Direct Messages", "⌘ ⇧ K"),
+            ("Search Messages", "⌘ G"),
+            ("New Channel", "⌘ N"),
+            ("Previous / Next Channel", "⌥ ↑ / ↓"),
+            ("Previous / Next Unread", "⌥ ⇧ ↑ / ↓"),
+            ("Switch Workspace 1–9", "⌘ 1–9"),
+            ("Toggle Sidebar", "⌘ ⇧ D"),
+        ]),
+        ("Unreads & Voice Jams", [
+            ("Mark Channel Read", "Esc"),
+            ("Mark All Read", "⇧ Esc"),
+            ("Start / Leave Voice Jam", "⌘ ⇧ H"),
+            ("Toggle Mic Mute in Jam", "⌘ ⇧ Space"),
+            ("Keyboard Shortcuts", "⌘ /"),
+        ]),
+    ]
+
+    var body: some View {
+        NavigationStack {
+            List {
+                ForEach(groups, id: \.0) { title, rows in
+                    Section(title) {
+                        ForEach(rows, id: \.0) { label, keys in
+                            HStack {
+                                Text(label)
+                                Spacer()
+                                Text(keys)
+                                    .font(.caption.monospaced())
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3)
+                                    .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Keyboard Shortcuts")
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) { Button("Done") { dismiss() } }
             }
         }
     }

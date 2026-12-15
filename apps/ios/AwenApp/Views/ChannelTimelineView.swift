@@ -8,11 +8,11 @@ struct ChannelTimelineView: View {
     @State private var selectedPhoto: PhotosPickerItem?
     @State private var pendingAttachments: [Attachment] = []
     @State private var openThreadRoot: Message?
-    @State private var showJamSheet = false
 
     private let quickEmojis = ["👍", "🚀", "🔥", "👀", "✅"]
 
     var body: some View {
+        @Bindable var bindableStore = store
         VStack(spacing: 0) {
             if let ch = store.activeChannel, let liveJam = store.activeJamByChannel[ch.id] {
                 HStack {
@@ -23,7 +23,7 @@ struct ChannelTimelineView: View {
                     Button("Join Jam") {
                         Task {
                             await store.startOrJoinJam()
-                            showJamSheet = true
+                            store.showJamSheet = true
                         }
                     }
                     .buttonStyle(.borderedProminent)
@@ -126,7 +126,7 @@ struct ChannelTimelineView: View {
                     Button {
                         Task {
                             await store.startOrJoinJam()
-                            showJamSheet = true
+                            store.showJamSheet = true
                         }
                     } label: {
                         Image(systemName: "waveform")
@@ -137,7 +137,7 @@ struct ChannelTimelineView: View {
         .sheet(item: $openThreadRoot) { root in
             ThreadSheetView(root: root)
         }
-        .sheet(isPresented: $showJamSheet) {
+        .sheet(isPresented: $bindableStore.showJamSheet) {
             JamSheetView()
         }
     }

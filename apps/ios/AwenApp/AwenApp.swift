@@ -56,5 +56,114 @@ struct AwenApp: App {
                 Task { await store.handleCallbackURL(url) }
             }
         }
+        .commands {
+            AwenCommands(store: store)
+        }
+    }
+}
+
+struct AwenCommands: Commands {
+    let store: AppStore
+
+    var body: some Commands {
+        CommandMenu("Navigate") {
+            Button("Quick Switcher...") {
+                Task { @MainActor in
+                    store.quickSwitcherDMsOnly = false
+                    store.showQuickSwitcher.toggle()
+                }
+            }
+            .keyboardShortcut("k", modifiers: .command)
+            .disabled(!store.isSignedIn)
+
+            Button("Direct Messages...") {
+                Task { @MainActor in
+                    store.quickSwitcherDMsOnly = true
+                    store.showQuickSwitcher = true
+                }
+            }
+            .keyboardShortcut("k", modifiers: [.command, .shift])
+            .disabled(!store.isSignedIn)
+
+            Button("Search Messages...") {
+                Task { @MainActor in store.showSearch.toggle() }
+            }
+            .keyboardShortcut("g", modifiers: .command)
+            .disabled(!store.isSignedIn)
+
+            Button("New Channel...") {
+                Task { @MainActor in store.showNewChannel = true }
+            }
+            .keyboardShortcut("n", modifiers: .command)
+            .disabled(!store.isSignedIn)
+
+            Divider()
+
+            Button("Previous Channel") {
+                Task { @MainActor in await store.selectAdjacentChannel(delta: -1) }
+            }
+            .keyboardShortcut(.upArrow, modifiers: .option)
+            .disabled(!store.isSignedIn)
+
+            Button("Next Channel") {
+                Task { @MainActor in await store.selectAdjacentChannel(delta: 1) }
+            }
+            .keyboardShortcut(.downArrow, modifiers: .option)
+            .disabled(!store.isSignedIn)
+
+            Button("Previous Unread Channel") {
+                Task { @MainActor in await store.selectAdjacentChannel(delta: -1, unreadOnly: true) }
+            }
+            .keyboardShortcut(.upArrow, modifiers: [.option, .shift])
+            .disabled(!store.isSignedIn)
+
+            Button("Next Unread Channel") {
+                Task { @MainActor in await store.selectAdjacentChannel(delta: 1, unreadOnly: true) }
+            }
+            .keyboardShortcut(.downArrow, modifiers: [.option, .shift])
+            .disabled(!store.isSignedIn)
+
+            Divider()
+
+            Button("Mark Channel Read") {
+                Task { @MainActor in await store.markActiveChannelRead() }
+            }
+            .keyboardShortcut(.escape, modifiers: [])
+            .disabled(!store.isSignedIn)
+
+            Button("Mark All Channels Read") {
+                Task { @MainActor in await store.markAllChannelsRead() }
+            }
+            .keyboardShortcut(.escape, modifiers: .shift)
+            .disabled(!store.isSignedIn)
+
+            Divider()
+
+            Button("Toggle Sidebar") {
+                Task { @MainActor in store.toggleSidebar() }
+            }
+            .keyboardShortcut("d", modifiers: [.command, .shift])
+            .disabled(!store.isSignedIn)
+
+            Button(store.joinedJam != nil ? "Leave Voice Jam" : "Start / Join Voice Jam") {
+                Task { @MainActor in await store.toggleJamInActiveChannel() }
+            }
+            .keyboardShortcut("h", modifiers: [.command, .shift])
+            .disabled(!store.isSignedIn || store.activeChannel == nil)
+        }
+
+        CommandMenu("Workspaces") {
+            ForEach(Array(store.workspaces.prefix(9).enumerated()), id: \.element.id) { idx, ws in
+                Button(ws.name) {
+                    Task { @MainActor in await store.switchWorkspace(index: idx) }
+                }
+                .keyboardShortcut(KeyEquivalent(Character("\(idx + 1)")), modifiers: .command)
+            }
+            Divider()
+            Button("Keyboard Shortcuts") {
+                Task { @MainActor in store.showShortcuts.toggle() }
+            }
+            .keyboardShortcut("/", modifiers: .command)
+        }
     }
 }

@@ -2,6 +2,7 @@ import AuthenticationServices
 import AwenKit
 import Foundation
 import Observation
+import SwiftUI
 import UIKit
 import UserNotifications
 
@@ -31,6 +32,15 @@ final class AppStore {
     var wsStatus: AwenSocketStatus = .disconnected
     var typingByChannel: [String: Set<String>] = [:]
 
+    // Navigation & Slack-compatible hotkey sheet state
+    var showQuickSwitcher = false
+    var quickSwitcherDMsOnly = false
+    var showSearch = false
+    var showNewChannel = false
+    var showShortcuts = false
+    var showJamSheet = false
+    var sidebarVisibility: NavigationSplitViewVisibility = .automatic
+
     private var client: AwenClient?
     private var socket: AwenSocket?
     private var storedSession: StoredSession?
@@ -49,6 +59,71 @@ final class AppStore {
     var activeMessages: [Message] {
         guard let id = activeChannelId else { return [] }
         return messagesByChannel[id] ?? []
+    }
+
+    var orderedChannels: [Channel] {
+        channels.filter { !$0.isDM } + channels.filter(\.isDM)
+    }
+
+    func selectAdjacentChannel(delta: Int, unreadOnly: Bool = false) async {
+        let list = orderedChannels
+        guard !list.isEmpty else { return }
+        let curIdx = list.firstIndex(where: { $0.id == activeChannelId }) ?? 0
+        if unreadOnly {
+            for step in 1 ... list.count {
+                let idx = (curIdx + delta * step + list.count * 2) % list.count
+                let candidate = list[idx]
+                if (unreadByChannel[candidate.id] ?? 0) > 0 {
+                    await selectChannel(candidate.id)
+                    return
+                }
+            }
+            return
+        }
+        let nextIdx = (curIdx + delta + list.count) % list.count
+        await selectChannel(list[nextIdx].id)
+    }
+
+    func switchWorkspace(index: Int) async {
+        guard index >= 0, index < workspaces.count else { return }
+        let target = workspaces[index]
+        guard target.id != activeWorkspace?.id else { return }
+        await switchWorkspace(target)
+    }
+
+    func markActiveChannelRead() async {
+        guard let cid = activeChannelId else { return }
+        unreadByChannel.removeValue(forKey: cid)
+        if let client, let lastSeq = messagesByChannel[cid]?.last?.seq, lastSeq > 0 {
+            try? await client.markRead(channelId: cid, lastReadSeq: lastSeq)
+        }
+    }
+
+    func markAllChannelsRead() async {
+        let unreadIds = unreadByChannel.filter { $0.value > 0 }.map(\.key)
+        unreadByChannel.removeAll()
+        guard let client else { return }
+        for cid in unreadIds {
+            if let lastSeq = messagesByChannel[cid]?.last?.seq, lastSeq > 0 {
+                try? await client.markRead(channelId: cid, lastReadSeq: lastSeq)
+            }
+        }
+    }
+
+    func toggleJamInActiveChannel() async {
+        if joinedJam != nil || showJamSheet {
+            joinedJam = nil
+            showJamSheet = false
+            return
+        }
+        await startOrJoinJam()
+        if joinedJam != nil {
+            showJamSheet = true
+        }
+    }
+
+    func toggleSidebar() {
+        sidebarVisibility = (sidebarVisibility == .detailOnly) ? .all : .detailOnly
     }
 
     func bootIfNeeded() async {

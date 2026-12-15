@@ -3,11 +3,10 @@ import SwiftUI
 
 struct WorkspaceSplitView: View {
     @Environment(AppStore.self) private var store
-    @State private var showSearch = false
-    @State private var showNewChannel = false
 
     var body: some View {
-        NavigationSplitView {
+        @Bindable var bindableStore = store
+        NavigationSplitView(columnVisibility: $bindableStore.sidebarVisibility) {
             List {
                 // Workspace Switcher
                 if let ws = store.activeWorkspace {
@@ -98,15 +97,25 @@ struct WorkspaceSplitView: View {
             .navigationTitle("Awen")
             .toolbar {
                 ToolbarItemGroup(placement: .topBarTrailing) {
-                    Button { showSearch = true } label: { Image(systemName: "magnifyingglass") }
-                    Button { showNewChannel = true } label: { Image(systemName: "plus") }
+                    Button {
+                        store.quickSwitcherDMsOnly = false
+                        store.showQuickSwitcher = true
+                    } label: {
+                        Image(systemName: "magnifyingglass")
+                    }
+                    Button { store.showNewChannel = true } label: { Image(systemName: "plus") }
+                    Button { store.showShortcuts = true } label: { Image(systemName: "keyboard") }
                 }
             }
         } detail: {
             ChannelTimelineView()
         }
-        .sheet(isPresented: $showSearch) { SearchSheetView() }
-        .sheet(isPresented: $showNewChannel) { NewChannelSheetView() }
+        .sheet(isPresented: $bindableStore.showQuickSwitcher) {
+            QuickSwitcherSheetView(dmsOnly: store.quickSwitcherDMsOnly)
+        }
+        .sheet(isPresented: $bindableStore.showSearch) { SearchSheetView() }
+        .sheet(isPresented: $bindableStore.showNewChannel) { NewChannelSheetView() }
+        .sheet(isPresented: $bindableStore.showShortcuts) { ShortcutsSheetView() }
     }
 
     @ViewBuilder

@@ -118,6 +118,18 @@ export function JamPanel({ api, me, jamSession, transcripts, onLeave, onEnded }:
     }
   }
 
+  // Slack-style Cmd/Ctrl + Shift + Space to toggle mic mute during an active Jam
+  useEffect(() => {
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.code === "Space") {
+        e.preventDefault();
+        void toggleMic();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
+
   async function toggleCam() {
     const room = roomRef.current;
     if (!room) return;

@@ -17,10 +17,12 @@ import {
   ExternalLink,
   FileText,
   Hash,
+  Keyboard,
   Lock,
   LogOut,
   MessageCircle,
   MessageSquare,
+  PanelLeft,
   Paperclip,
   Pencil,
   Plus,
@@ -38,6 +40,8 @@ import { EmojiPicker } from "./components/EmojiPicker";
 import { JamPanel } from "./components/JamPanel";
 import { MarkdownBody } from "./components/MarkdownBody";
 import { AddMemberModal, CreateChannelModal, SearchModal, SpawnAgentModal } from "./components/Modals";
+import { QuickSwitcherModal, type QuickSwitcherMode } from "./components/QuickSwitcherModal";
+import { ShortcutsModal } from "./components/ShortcutsModal";
 import { ThreadPanel } from "./components/ThreadPanel";
 import { AwenApi } from "./lib/api";
 import type {
@@ -151,6 +155,9 @@ export function App() {
   const [showAddMember, setShowAddMember] = useState(false);
   const [showSearch, setShowSearch] = useState(false);
   const [searchInitialQuery, setSearchInitialQuery] = useState("");
+  const [quickSwitcherMode, setQuickSwitcherMode] = useState<QuickSwitcherMode | null>(null);
+  const [showShortcuts, setShowShortcuts] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [showWsMenu, setShowWsMenu] = useState(false);
   const wsMenuRef = useRef<HTMLDivElement | null>(null);
   const composerInputRef = useRef<HTMLTextAreaElement | null>(null);
@@ -374,17 +381,13 @@ export function App() {
     setOpenThreadId(null);
   }, [session, api]);
 
-  // Global Cmd/Ctrl+K search shortcut
+  // Global Slack-compatible keyboard shortcuts
+  const hotkeyHandlerRef = useRef<(e: globalThis.KeyboardEvent) => void>(() => {});
   useEffect(() => {
-    const onKey = (e: globalThis.KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
-        e.preventDefault();
-        if (workspace) setShowSearch((prev) => !prev);
-      }
-    };
+    const onKey = (e: globalThis.KeyboardEvent) => hotkeyHandlerRef.current(e);
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [workspace]);
+  }, []);
 
   // Prune expired typing indicators every 2s
   useEffect(() => {
@@ -1294,7 +1297,50 @@ export function App() {
     setOpenThreadId(null);
   }
 
+  function wrapComposerSelection(prefix: string, suffix = prefix) {
+    const el = composerInputRef.current;
+    if (!el) return;
+    const start = el.selectionStart ?? draft.length;
+    const end = el.selectionEnd ?? draft.length;
+    const selected = draft.slice(start, end);
+    const nextDraft = `${draft.slice(0, start)}${prefix}${selected}${suffix}${draft.slice(end)}`;
+    setDraft(nextDraft);
+    const nextStart = start + prefix.length;
+    const nextEnd = nextStart + selected.length;
+    setComposerCaret(nextEnd);
+    window.requestAnimationFrame(() => {
+      el.focus();
+      el.setSelectionRange(nextStart, nextEnd);
+    });
+  }
+
   function onComposerKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
+    // Slack-style formatting shortcuts inside composer
+    const mod = e.metaKey || e.ctrlKey;
+    if (mod && !e.altKey) {
+      const k = e.key.toLowerCase();
+      if (!e.shiftKey && k === "b") {
+        e.preventDefault();
+        wrapComposerSelection("**");
+        return;
+      }
+      if (!e.shiftKey && k === "i") {
+        e.preventDefault();
+        wrapComposerSelection("_");
+        return;
+      }
+      if (e.shiftKey && k === "x") {
+        e.preventDefault();
+        wrapComposerSelection("~~");
+        return;
+      }
+      if (e.shiftKey && k === "c") {
+        e.preventDefault();
+        wrapComposerSelection("`");
+        return;
+      }
+    }
+
     if (slashSuggestions.length > 0) {
       if (e.key === "ArrowDown") {
         e.preventDefault();
@@ -1351,6 +1397,16 @@ export function App() {
       e.preventDefault();
       setSlashNotice(null);
       return;
+    } else if (e.key === "ArrowUp" && !draft && !e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey) {
+      // Slack-style Up arrow in empty composer edits your last sent message
+      const ownMessages = activeMessages.filter((m) => m.author_id === me?.id && !m.deleted_at);
+      const lastOwn = ownMessages[ownMessages.length - 1];
+      if (lastOwn) {
+        e.preventDefault();
+        setEditingMsgId(lastOwn.id);
+        setEditingDraft(lastOwn.body);
+        return;
+      }
     }
 
     if (e.key === "Enter" && !e.shiftKey) {
@@ -1372,6 +1428,184 @@ export function App() {
     setJoinedJam(res);
     setActiveJamByChannel((prev) => ({ ...prev, [activeChannel.id]: res.jam }));
   }
+
+  async function markAllChannelsRead() {
+    if (!api) return;
+    const unreadIds = Object.keys(unreadByChannel).filter((cid) => (unreadByChannel[cid] ?? 0) > 0);
+    setUnreadByChannel({});
+    setUnreadDividerByChannel({});
+    for (const cid of unreadIds) {
+      const list = messagesByChannel[cid] ?? [];
+      const lastSeq = list.length > 0 ? list[list.length - 1].seq : 0;
+      if (lastSeq > 0) {
+        void api.markRead(cid, lastSeq).catch(() => {});
+      }
+    }
+  }
+
+  // Keep global Slack hotkey handler synced with latest state
+  hotkeyHandlerRef.current = (e: globalThis.KeyboardEvent) => {
+    if (!workspace) return;
+    const mod = e.metaKey || e.ctrlKey;
+    const key = e.key.toLowerCase();
+
+    // ⌘K / Ctrl+K -> Quick Switcher; ⌘⇧K / Ctrl+Shift+K -> DM Switcher
+    if (mod && !e.altKey && key === "k") {
+      e.preventDefault();
+      const targetMode: QuickSwitcherMode = e.shiftKey ? "dm" : "all";
+      setQuickSwitcherMode((cur) => (cur === targetMode ? null : targetMode));
+      return;
+    }
+
+    // ⌘G / Ctrl+G or ⌘⇧F -> Full Message Search
+    if (mod && !e.altKey && ((!e.shiftKey && key === "g") || (e.shiftKey && key === "f"))) {
+      e.preventDefault();
+      setQuickSwitcherMode(null);
+      setShowSearch((prev) => !prev);
+      return;
+    }
+
+    // ⌘/ / Ctrl+/ -> Keyboard Shortcuts cheat sheet
+    if (mod && !e.altKey && (e.key === "/" || e.key === "?")) {
+      e.preventDefault();
+      setShowShortcuts((prev) => !prev);
+      return;
+    }
+
+    // ⌘⇧D / Ctrl+Shift+D -> Toggle Sidebar
+    if (mod && e.shiftKey && !e.altKey && key === "d") {
+      e.preventDefault();
+      setSidebarCollapsed((prev) => !prev);
+      return;
+    }
+
+    // ⌘⇧H / Ctrl+Shift+H -> Start / Join or Leave Voice Jam (Slack Huddle)
+    if (mod && e.shiftKey && !e.altKey && key === "h") {
+      e.preventDefault();
+      if (joinedJam) {
+        setJoinedJam(null);
+      } else {
+        void handleStartOrJoinJam();
+      }
+      return;
+    }
+
+    // ⌘U / Ctrl+U -> Attach / upload file
+    if (mod && !e.shiftKey && !e.altKey && key === "u") {
+      if (activeChannel && !uploading) {
+        e.preventDefault();
+        fileInputRef.current?.click();
+      }
+      return;
+    }
+
+    // ⌥↑ / ⌥↓ -> Prev / Next channel; ⌥⇧↑ / ⌥⇧↓ -> Prev / Next unread channel
+    if (e.altKey && !mod && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+      const ordered = [
+        ...channels.filter((c) => c.kind === "public" || c.kind === "private"),
+        ...channels.filter((c) => c.kind === "dm" || c.kind === "group_dm"),
+      ];
+      if (ordered.length === 0) return;
+      e.preventDefault();
+      const dir = e.key === "ArrowDown" ? 1 : -1;
+      const curIdx = Math.max(0, ordered.findIndex((c) => c.id === activeChannelId));
+      if (e.shiftKey) {
+        for (let step = 1; step <= ordered.length; step++) {
+          const cand = ordered[(curIdx + dir * step + ordered.length) % ordered.length];
+          if ((unreadByChannel[cand.id] ?? 0) > 0) {
+            setActiveChannelId(cand.id);
+            setOpenThreadId(null);
+            return;
+          }
+        }
+        return;
+      }
+      const next = ordered[(curIdx + dir + ordered.length) % ordered.length];
+      setActiveChannelId(next.id);
+      setOpenThreadId(null);
+      return;
+    }
+
+    // ⌥1–⌥9 -> Switch workspace 1–9
+    if (e.altKey && !mod && !e.shiftKey && /^[1-9]$/.test(e.key)) {
+      const idx = Number(e.key) - 1;
+      const targetWs = workspaces[idx];
+      if (targetWs && targetWs.id !== workspace.id) {
+        e.preventDefault();
+        setActiveWorkspaceId(targetWs.id);
+        setActiveChannelId("");
+        setOpenThreadId(null);
+        setJoinedJam(null);
+      }
+      return;
+    }
+
+    // ⇧Esc -> Mark ALL channels read
+    if (e.key === "Escape" && e.shiftKey && !mod && !e.altKey) {
+      e.preventDefault();
+      void markAllChannelsRead();
+      return;
+    }
+
+    // Esc -> Layered close (popovers -> modals -> thread -> mark active channel read)
+    if (e.key === "Escape" && !mod && !e.altKey && !e.shiftKey) {
+      if (quickSwitcherMode) {
+        setQuickSwitcherMode(null);
+        return;
+      }
+      if (showShortcuts) {
+        setShowShortcuts(false);
+        return;
+      }
+      if (showSearch) {
+        setShowSearch(false);
+        return;
+      }
+      if (showNewChannel) {
+        setShowNewChannel(false);
+        return;
+      }
+      if (showSpawnAgent) {
+        setShowSpawnAgent(false);
+        return;
+      }
+      if (showAddMember) {
+        setShowAddMember(false);
+        return;
+      }
+      if (showWsMenu) {
+        setShowWsMenu(false);
+        return;
+      }
+      if (emojiTarget) {
+        setEmojiTarget(null);
+        return;
+      }
+      if (editingMsgId) {
+        setEditingMsgId(null);
+        setEditingDraft("");
+        return;
+      }
+      if (openThreadId) {
+        setOpenThreadId(null);
+        return;
+      }
+      if (activeChannelId) {
+        setUnreadByChannel((prev) => {
+          if (!prev[activeChannelId]) return prev;
+          const copy = { ...prev };
+          delete copy[activeChannelId];
+          return copy;
+        });
+        setUnreadDividerByChannel((prev) => {
+          if (!prev[activeChannelId]) return prev;
+          const copy = { ...prev };
+          delete copy[activeChannelId];
+          return copy;
+        });
+      }
+    }
+  };
 
   if (probing) {
     return (
@@ -1425,8 +1659,9 @@ export function App() {
   const hasDrawer = Boolean(joinedJam || openThreadRoot);
 
   return (
-    <div className={`app-shell ${hasDrawer ? "with-drawer" : ""}`}>
+    <div className={`app-shell ${hasDrawer ? "with-drawer" : ""} ${sidebarCollapsed ? "sidebar-collapsed" : ""}`}>
       {/* Left Sidebar */}
+      {!sidebarCollapsed && (
       <aside className="sidebar">
         <div className="sidebar-header" ref={wsMenuRef}>
           <button
@@ -1495,9 +1730,14 @@ export function App() {
           )}
         </div>
 
-        <button type="button" className="sidebar-search-btn" onClick={() => setShowSearch(true)}>
+        <button
+          type="button"
+          className="sidebar-search-btn"
+          onClick={() => setQuickSwitcherMode("all")}
+          title="Quick Switcher (⌘K) · Search messages (⌘G)"
+        >
           <span style={{ display: "flex", alignItems: "center", gap: 7 }}>
-            <Search size={13} /> Search Awen...
+            <Search size={13} /> Jump to...
           </span>
           <span className="kbd">⌘K</span>
         </button>
@@ -1642,16 +1882,37 @@ export function App() {
               </div>
             </div>
           </div>
-          <button type="button" className="icon-btn" title="Sign Out" onClick={() => void handleSignOut()}>
-            <LogOut size={15} />
-          </button>
+          <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+            <button
+              type="button"
+              className="icon-btn"
+              title="Keyboard Shortcuts (⌘/)"
+              onClick={() => setShowShortcuts(true)}
+            >
+              <Keyboard size={15} />
+            </button>
+            <button type="button" className="icon-btn" title="Sign Out" onClick={() => void handleSignOut()}>
+              <LogOut size={15} />
+            </button>
+          </div>
         </div>
       </aside>
+      )}
 
       {/* Main Channel Stage */}
       <main className="main-stage" onDragOver={(e) => e.preventDefault()} onDrop={handleDrop}>
         <header className="channel-header">
           <div className="channel-title-wrap">
+            {sidebarCollapsed && (
+              <button
+                type="button"
+                className="icon-btn"
+                title="Show Sidebar (⌘⇧D)"
+                onClick={() => setSidebarCollapsed(false)}
+              >
+                <PanelLeft size={16} />
+              </button>
+            )}
             {activeChannel?.kind === "dm" || activeChannel?.kind === "group_dm" ? (
               <MessageCircle size={16} />
             ) : activeChannel?.kind === "private" ? (
@@ -2243,6 +2504,29 @@ export function App() {
           onClose={() => setShowAddMember(false)}
         />
       )}
+
+      {quickSwitcherMode && workspace && (
+        <QuickSwitcherModal
+          mode={quickSwitcherMode}
+          channels={channels}
+          actors={actors}
+          meId={me?.id}
+          activeChannelId={activeChannelId}
+          unreadByChannel={unreadByChannel}
+          onSelectChannel={(cid) => {
+            setActiveChannelId(cid);
+            setOpenThreadId(null);
+          }}
+          onStartDm={(actor) => void openDirectMessage(actor)}
+          onSearchMessages={(q) => {
+            setSearchInitialQuery(q);
+            setShowSearch(true);
+          }}
+          onClose={() => setQuickSwitcherMode(null)}
+        />
+      )}
+
+      {showShortcuts && <ShortcutsModal onClose={() => setShowShortcuts(false)} />}
 
       {showSearch && api && workspace && (
         <SearchModal
