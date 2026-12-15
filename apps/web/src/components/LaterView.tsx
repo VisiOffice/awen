@@ -1,5 +1,5 @@
 import { Bookmark, Bot, ExternalLink, FileText, Hash, Lock, MessageCircle, PanelLeft, RefreshCw, Trash2 } from "lucide-react";
-import type { Actor, BookmarkItem } from "../lib/types";
+import type { Actor, BookmarkItem, CustomEmoji } from "../lib/types";
 import { MarkdownBody } from "./MarkdownBody";
 
 interface LaterViewProps {
@@ -9,6 +9,7 @@ interface LaterViewProps {
   currentHandle?: string;
   knownHandles?: Set<string>;
   knownChannels?: Set<string>;
+  customEmojiMap?: Record<string, CustomEmoji>;
   sidebarCollapsed: boolean;
   onShowSidebar: () => void;
   onRefresh: () => void;
@@ -39,6 +40,7 @@ export function LaterView({
   currentHandle,
   knownHandles,
   knownChannels,
+  customEmojiMap,
   sidebarCollapsed,
   onShowSidebar,
   onRefresh,
@@ -146,6 +148,7 @@ export function LaterView({
                           currentHandle={currentHandle}
                           knownHandles={knownHandles}
                           knownChannels={knownChannels}
+                          customEmojiMap={customEmojiMap}
                           onMentionClick={onMentionClick}
                           onChannelClick={onChannelClick}
                         />

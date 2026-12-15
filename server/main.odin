@@ -73,14 +73,19 @@ main :: proc() {
 			secret_key = env_or("AWEN_S3_SECRET_KEY", "awen_dev_password"),
 		},
 		push = Push_Config{
-			webhook_url       = env_or("AWEN_PUSH_WEBHOOK_URL", ""),
-			webhook_secret    = env_or("AWEN_PUSH_WEBHOOK_SECRET", ""),
-			apns_topic        = env_or("AWEN_APNS_TOPIC", "app.visioffice.awen"),
-			apns_bearer_token = env_or("AWEN_APNS_BEARER_TOKEN", ""),
-			apns_sandbox      = env_bool("AWEN_APNS_SANDBOX", false),
-			fcm_project_id    = env_or("AWEN_FCM_PROJECT_ID", ""),
-			fcm_bearer_token  = env_or("AWEN_FCM_BEARER_TOKEN", ""),
+			webhook_url           = env_or("AWEN_PUSH_WEBHOOK_URL", ""),
+			webhook_secret        = env_or("AWEN_PUSH_WEBHOOK_SECRET", ""),
+			apns_topic            = env_or("AWEN_APNS_TOPIC", "app.visioffice.awen"),
+			apns_bearer_token     = env_or("AWEN_APNS_BEARER_TOKEN", ""),
+			apns_key_id           = env_or("AWEN_APNS_KEY_ID", ""),
+			apns_team_id          = env_or("AWEN_APNS_TEAM_ID", ""),
+			apns_private_key      = env_or("AWEN_APNS_PRIVATE_KEY", ""),
+			apns_private_key_path = env_or("AWEN_APNS_PRIVATE_KEY_PATH", ""),
+			apns_sandbox          = env_bool("AWEN_APNS_SANDBOX", false),
+			fcm_project_id        = env_or("AWEN_FCM_PROJECT_ID", ""),
+			fcm_bearer_token      = env_or("AWEN_FCM_BEARER_TOKEN", ""),
 		},
+		disable_unfurl_fetch = env_bool("AWEN_DISABLE_UNFURL_FETCH", false),
 	}
 
 	srv: Server

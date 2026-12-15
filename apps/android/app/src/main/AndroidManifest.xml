@@ -6,7 +6,9 @@
 
     <application
         android:allowBackup="false"
+        android:icon="@mipmap/ic_launcher"
         android:label="Awen"
+        android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
         android:theme="@android:style/Theme.Material.NoActionBar">
 
@@ -28,5 +30,18 @@
                 <data android:scheme="awen" android:host="auth" android:pathPrefix="/callback" />
             </intent-filter>
         </activity>
+
+        <!-- Zero-Google UnifiedPush & generic blind-wake broadcast receiver -->
+        <receiver
+            android:name=".data.AwenPushReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="org.unifiedpush.android.connector.NEW_ENDPOINT" />
+                <action android:name="org.unifiedpush.android.connector.MESSAGE" />
+                <action android:name="org.unifiedpush.android.connector.UNREGISTERED" />
+                <action android:name="org.unifiedpush.android.connector.REGISTRATION_FAILED" />
+                <action android:name="app.visioffice.awen.ACTION_BLIND_WAKE" />
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>

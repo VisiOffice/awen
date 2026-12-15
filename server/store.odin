@@ -83,6 +83,12 @@ Store :: struct {
 	jam_transcripts:       [dynamic]protocol.Jam_Transcript,
 	push_devices:          map[string]protocol.Push_Device,
 	bookmarks:             map[string]Bookmark_Record, // key: "<actor_id>:<message_id>"
+	notif_prefs:           map[string]Notif_Pref_Record, // key: "<actor_id>:<channel_id>"
+	unfurls:               map[string][dynamic]protocol.Link_Unfurl, // key: message_id
+	unfurls_dismissed:     map[string]bool, // key: message_id
+	custom_emoji:          map[string]protocol.Custom_Emoji, // key: "<workspace_id>:<shortcode>"
+	reminders:             map[string]protocol.Reminder,
+	scheduled_messages:    map[string]protocol.Scheduled_Message,
 	events:                [dynamic]protocol.Event,
 }
 
@@ -110,6 +116,12 @@ store_init :: proc(s: ^Store, database_url := "") -> (err_msg: string) {
 	s.jam_transcripts = make([dynamic]protocol.Jam_Transcript)
 	s.push_devices = make(map[string]protocol.Push_Device)
 	s.bookmarks = make(map[string]Bookmark_Record)
+	s.notif_prefs = make(map[string]Notif_Pref_Record)
+	s.unfurls = make(map[string][dynamic]protocol.Link_Unfurl)
+	s.unfurls_dismissed = make(map[string]bool)
+	s.custom_emoji = make(map[string]protocol.Custom_Emoji)
+	s.reminders = make(map[string]protocol.Reminder)
+	s.scheduled_messages = make(map[string]protocol.Scheduled_Message)
 	s.events = make([dynamic]protocol.Event)
 
 	if database_url != "" {
@@ -159,6 +171,15 @@ store_destroy :: proc(s: ^Store) {
 	delete(s.jam_transcripts)
 	delete(s.push_devices)
 	delete(s.bookmarks)
+	delete(s.notif_prefs)
+	for _, ulist in s.unfurls {
+		delete(ulist)
+	}
+	delete(s.unfurls)
+	delete(s.unfurls_dismissed)
+	delete(s.custom_emoji)
+	delete(s.reminders)
+	delete(s.scheduled_messages)
 	delete(s.events)
 }
 
@@ -1081,6 +1102,7 @@ hydrate_message_locked :: proc(
 	res := m
 	res.attachments = resolve_message_attachments_locked(s, res.id, s3_cfg, allocator)
 	res.reactions = resolve_message_reactions_locked(s, res.id, allocator)
+	res.unfurls = resolve_message_unfurls_locked(s, res.id, allocator)
 	if res.reply_count > 0 {
 		res.thread_participant_ids = resolve_thread_participants_locked(s, res.id, 4, allocator)
 	}
@@ -1244,6 +1266,7 @@ store_list_threads :: proc(
 
 		root.attachments = resolve_message_attachments_locked(s, root.id, s3_cfg, allocator)
 		root.reactions = resolve_message_reactions_locked(s, root.id, allocator)
+		root.unfurls = resolve_message_unfurls_locked(s, root.id, allocator)
 		root.thread_participant_ids = resolve_thread_participants_locked(s, root.id, 4, allocator)
 		if root.last_reply_at == 0 {
 			root.last_reply_at = rlist[len(rlist) - 1].created_at
@@ -1256,6 +1279,7 @@ store_list_threads :: proc(
 			rm := rlist[idx]
 			rm.attachments = resolve_message_attachments_locked(s, rm.id, s3_cfg, allocator)
 			rm.reactions = resolve_message_reactions_locked(s, rm.id, allocator)
+			rm.unfurls = resolve_message_unfurls_locked(s, rm.id, allocator)
 			append(&recent, rm)
 		}
 
@@ -1631,6 +1655,9 @@ store_list_events :: proc(
 
 	for evt in s.events {
 		if evt.workspace_id != workspace_id || evt.seq <= after_seq {
+			continue
+		}
+		if evt.type == "reminder.triggered" && evt.actor_id != actor.id {
 			continue
 		}
 		if evt.channel_id != "" {

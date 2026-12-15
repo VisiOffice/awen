@@ -25,6 +25,7 @@ import {
   LogOut,
   MessageCircle,
   MessageSquare,
+  Moon,
   PanelLeft,
   Paperclip,
   Pencil,
@@ -37,15 +38,18 @@ import {
   SmilePlus,
   Trash2,
   UserPlus,
+  Users,
   X,
 } from "lucide-react";
 import { ActivityView } from "./components/ActivityView";
 import { AuthScreen } from "./components/AuthScreen";
 import { ChannelDetailsDrawer, type ChannelDetailsTab } from "./components/ChannelDetailsDrawer";
+import { CustomEmojiModal } from "./components/CustomEmojiModal";
 import { EmojiPicker } from "./components/EmojiPicker";
+import { ImageLightbox, type LightboxImage } from "./components/ImageLightbox";
 import { JamPanel } from "./components/JamPanel";
 import { LaterView } from "./components/LaterView";
-import { MarkdownBody } from "./components/MarkdownBody";
+import { MarkdownBody, renderEmojiGlyph } from "./components/MarkdownBody";
 import {
   AddMemberModal,
   CreateChannelModal,
@@ -53,10 +57,14 @@ import {
   SpawnAgentModal,
   type SearchHitSelection,
 } from "./components/Modals";
+import { NewDmModal } from "./components/NewDmModal";
+import { NotificationMenu, formatDndUntil } from "./components/NotificationMenu";
 import { QuickSwitcherModal, type QuickSwitcherMode } from "./components/QuickSwitcherModal";
+import { ScheduledPopover } from "./components/ScheduledPopover";
 import { ShortcutsModal } from "./components/ShortcutsModal";
 import { ThreadPanel } from "./components/ThreadPanel";
 import { ThreadsView } from "./components/ThreadsView";
+import { UnfurlCards } from "./components/UnfurlCards";
 import { AwenApi } from "./lib/api";
 import {
   channelDraftKey,
@@ -77,12 +85,17 @@ import type {
   AwenEvent,
   BookmarkItem,
   Channel,
+  ChannelNotifLevel,
   ChannelPin,
+  CustomEmoji,
   Jam,
   JamJoinResponse,
   JamTranscript,
+  LinkUnfurl,
   Message,
   Reaction,
+  Reminder,
+  ScheduledMessage,
   SessionConfig,
   ThreadSummary,
   Workspace,
@@ -91,14 +104,16 @@ import type {
 import { AwenSocket, type WsStatus } from "./lib/ws";
 import {
   SLASH_COMMANDS,
+  STANDARD_EMOJI_SHORTCODES,
   findComposerToken,
+  formatScheduleTime,
   matchSlashAutocomplete,
+  parseRemindArgs,
   parseSlashCommand,
   type SlashCommandDef,
 } from "./lib/slash";
 
 const SESSION_KEY = "awen_web_session_v1";
-const MUTED_KEY = "awen_muted_channels_v1";
 const NOTIFS_KEY = "awen_desktop_notifs_v1";
 const QUICK_REACTIONS = ["👍", "🚀", "🔥", "👀", "✅"];
 
@@ -129,15 +144,36 @@ function getDmPeerIds(ch: Channel, meId?: string): string[] {
   return peers.length > 0 ? peers : all;
 }
 
-function loadStringArray(key: string): string[] {
-  try {
-    const raw = localStorage.getItem(key);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === "string") : [];
-  } catch {
-    return [];
+function getDmParticipantCount(ch: Channel): number {
+  if (ch.dm_key && ch.dm_key.startsWith("dm:")) {
+    const count = ch.dm_key.slice(3).split(",").filter(Boolean).length;
+    if (count > 0) return count;
   }
+  if (ch.kind === "group_dm") {
+    const nameCount = ch.name
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean).length;
+    return nameCount > 0 ? nameCount + 1 : 3;
+  }
+  return 2;
+}
+
+function parseDndDurationMinutes(raw: string): number | "off" | null {
+  const token = raw.trim().toLowerCase();
+  if (!token) return null;
+  if (token === "off" || token === "clear" || token === "0" || token === "resume") {
+    return "off";
+  }
+  const match = /^(\d+)\s*(m|min|mins|minute|minutes|h|hr|hrs|hour|hours)?$/.exec(token);
+  if (!match) return null;
+  const amount = Number.parseInt(match[1], 10);
+  if (!Number.isFinite(amount) || amount <= 0) return "off";
+  const unit = match[2] ?? "m";
+  if (unit.startsWith("h")) {
+    return Math.min(amount * 60, 7 * 24 * 60);
+  }
+  return Math.min(amount, 7 * 24 * 60);
 }
 
 function loadLocalSession(): SessionConfig | null {
@@ -191,6 +227,7 @@ export function App() {
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
   const [activeWorkspaceId, setActiveWorkspaceId] = useState<string>("");
   const [actors, setActors] = useState<Actor[]>([]);
+  const [customEmoji, setCustomEmoji] = useState<CustomEmoji[]>([]);
   const [onlineActorIds, setOnlineActorIds] = useState<Set<string>>(() => new Set());
   const [channels, setChannels] = useState<Channel[]>([]);
   const [activeChannelId, setActiveChannelId] = useState<string>("");
@@ -231,8 +268,10 @@ export function App() {
   const [sending, setSending] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [showNewChannel, setShowNewChannel] = useState(false);
+  const [showNewDm, setShowNewDm] = useState(false);
   const [showSpawnAgent, setShowSpawnAgent] = useState(false);
   const [showAddMember, setShowAddMember] = useState(false);
+  const [showCustomEmoji, setShowCustomEmoji] = useState(false);
   const [showSearch, setShowSearch] = useState(false);
   const [searchInitialQuery, setSearchInitialQuery] = useState("");
   const [quickSwitcherMode, setQuickSwitcherMode] = useState<QuickSwitcherMode | null>(null);
@@ -246,19 +285,28 @@ export function App() {
   const [composerCaret, setComposerCaret] = useState(0);
   const [tokenIndex, setTokenIndex] = useState(0);
   const [tokenDismissed, setTokenDismissed] = useState(false);
-  const [slashNotice, setSlashNotice] = useState<{ kind: "info" | "error" | "help" | "who"; text: string } | null>(
-    null,
-  );
+  const [slashNotice, setSlashNotice] = useState<{
+    kind: "info" | "error" | "help" | "who" | "reminders";
+    text: string;
+  } | null>(null);
+  const [reminders, setReminders] = useState<Reminder[]>([]);
+  const [scheduledMessages, setScheduledMessages] = useState<ScheduledMessage[]>([]);
+  const [showScheduledPopover, setShowScheduledPopover] = useState(false);
+  const [reminderToasts, setReminderToasts] = useState<Reminder[]>([]);
   const [emojiTarget, setEmojiTarget] = useState<
     { kind: "composer" } | { kind: "message"; messageId: string } | null
   >(null);
-  const [mutedChannelIds, setMutedChannelIds] = useState<string[]>(() => loadStringArray(MUTED_KEY));
+  const [notifPrefsByChannel, setNotifPrefsByChannel] = useState<Record<string, ChannelNotifLevel>>({});
+  const [dndUntil, setDndUntil] = useState<number>(0);
+  const [nowSec, setNowSec] = useState<number>(() => Math.floor(Date.now() / 1000));
+  const [showNotifMenu, setShowNotifMenu] = useState(false);
   const [notifsEnabled, setNotifsEnabled] = useState<boolean>(() => {
     if (typeof Notification === "undefined") return false;
     return Notification.permission === "granted" && localStorage.getItem(NOTIFS_KEY) !== "off";
   });
   const [unreadDividerByChannel, setUnreadDividerByChannel] = useState<Record<string, string>>({});
   const [bootError, setBootError] = useState("");
+  const [lightboxState, setLightboxState] = useState<{ images: LightboxImage[]; index: number } | null>(null);
 
   const socketRef = useRef<AwenSocket | null>(null);
   const lastTypingSentRef = useRef<number>(0);
@@ -340,15 +388,29 @@ export function App() {
     () => new Set(channels.filter((c) => c.kind === "public" || c.kind === "private").map((c) => c.name.toLowerCase())),
     [channels],
   );
-  const mutedSet = useMemo(() => new Set(mutedChannelIds), [mutedChannelIds]);
+  const customEmojiMap = useMemo(() => {
+    const m: Record<string, CustomEmoji> = {};
+    for (const ce of customEmoji) m[ce.shortcode.toLowerCase()] = ce;
+    return m;
+  }, [customEmoji]);
+  const mutedSet = useMemo(() => {
+    const set = new Set<string>();
+    for (const [cid, lvl] of Object.entries(notifPrefsByChannel)) {
+      if (lvl === "muted") set.add(cid);
+    }
+    return set;
+  }, [notifPrefsByChannel]);
+  const isDndActive = dndUntil > nowSec;
   const bookmarkedIds = useMemo(() => new Set(bookmarks.map((b) => b.message_id)), [bookmarks]);
 
   const actorsByIdRef = useRef<Record<string, Actor>>({});
   actorsByIdRef.current = actorsById;
   const channelsByIdRef = useRef<Record<string, Channel>>({});
   channelsByIdRef.current = channelsById;
-  const mutedSetRef = useRef<Set<string>>(new Set());
-  mutedSetRef.current = mutedSet;
+  const notifPrefsByChannelRef = useRef<Record<string, ChannelNotifLevel>>({});
+  notifPrefsByChannelRef.current = notifPrefsByChannel;
+  const dndUntilRef = useRef<number>(0);
+  dndUntilRef.current = dndUntil;
   const notifsEnabledRef = useRef(false);
   notifsEnabledRef.current = notifsEnabled;
   const unreadRef = useRef<Record<string, number>>({});
@@ -363,6 +425,89 @@ export function App() {
   const activePins = activeChannelId ? pinsByChannel[activeChannelId] ?? [] : [];
   const pinnedMessageIds = useMemo(() => new Set(activePins.map((p) => p.message_id)), [activePins]);
   const activeJamInChannel = activeChannelId ? activeJamByChannel[activeChannelId] ?? null : null;
+
+  const channelLightboxImages = useMemo<LightboxImage[]>(() => {
+    const seen = new Set<string>();
+    const out: LightboxImage[] = [];
+    const collectFromMessage = (m: Message) => {
+      for (const att of m.attachments ?? []) {
+        if (!att.mime_type.startsWith("image/") || !att.download_url || seen.has(att.id)) continue;
+        seen.add(att.id);
+        out.push({
+          id: att.id,
+          url: att.download_url,
+          filename: att.filename,
+          byte_size: att.byte_size,
+          width: att.width,
+          height: att.height,
+          uploaderName: actorsById[att.uploader_id]?.display_name,
+        });
+      }
+    };
+    for (const m of activeMessages) collectFromMessage(m);
+    for (const r of threadReplies) collectFromMessage(r);
+    for (const p of activePins) collectFromMessage(p.message);
+    return out;
+  }, [activeMessages, threadReplies, activePins, actorsById]);
+
+  const openImageLightbox = useCallback(
+    (clicked: Attachment, extraList?: Attachment[]) => {
+      if (!clicked.download_url) return;
+      const toLightbox = (att: Attachment): LightboxImage => ({
+        id: att.id,
+        url: att.download_url ?? "",
+        filename: att.filename,
+        byte_size: att.byte_size,
+        width: att.width,
+        height: att.height,
+        uploaderName: actorsById[att.uploader_id]?.display_name,
+      });
+      const seen = new Set<string>();
+      const merged: LightboxImage[] = [];
+      const source =
+        extraList && extraList.length > 0
+          ? extraList.filter((a) => a.mime_type.startsWith("image/") && Boolean(a.download_url)).map(toLightbox)
+          : channelLightboxImages;
+      for (const img of source) {
+        if (!img.url || seen.has(img.id)) continue;
+        seen.add(img.id);
+        merged.push(img);
+      }
+      if (!seen.has(clicked.id)) {
+        merged.push(toLightbox(clicked));
+      }
+      const idx = Math.max(0, merged.findIndex((i) => i.id === clicked.id));
+      setLightboxState({ images: merged, index: idx });
+    },
+    [channelLightboxImages, actorsById],
+  );
+
+  const dismissUnfurls = useCallback(
+    async (msgId: string, channelId: string) => {
+      if (!api) return;
+      setMessagesByChannel((prev) => ({
+        ...prev,
+        [channelId]: (prev[channelId] ?? []).map((m) => (m.id === msgId ? { ...m, unfurls: [] } : m)),
+      }));
+      setThreadReplies((prev) => prev.map((r) => (r.id === msgId ? { ...r, unfurls: [] } : r)));
+      setPinsByChannel((prev) => {
+        const list = prev[channelId];
+        if (!list || !list.some((p) => p.message_id === msgId)) return prev;
+        return {
+          ...prev,
+          [channelId]: list.map((p) =>
+            p.message_id === msgId ? { ...p, message: { ...p.message, unfurls: [] } } : p,
+          ),
+        };
+      });
+      try {
+        await api.dismissUnfurls(msgId);
+      } catch {
+        // ignore
+      }
+    },
+    [api],
+  );
 
   const draftsRef = useRef(drafts);
   draftsRef.current = drafts;
@@ -435,11 +580,20 @@ export function App() {
     setSlashDismissed(false);
     setTokenDismissed(false);
     setUploadError("");
+    setShowNotifMenu(false);
     setEmojiTarget((cur) => (cur?.kind === "composer" ? null : cur));
     setDrafts((prev) => pruneBlankDrafts(prev));
     const restored = activeChannelId ? getDraftText(draftsRef.current, channelDraftKey(activeChannelId)) : "";
     setComposerCaret(restored.length);
   }, [activeChannelId]);
+
+  // Keep current unix seconds fresh so DND badges automatically clear on expiry
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      setNowSec(Math.floor(Date.now() / 1000));
+    }, 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   useEffect(() => {
     setDrafts((prev) => pruneBlankDrafts(prev));
@@ -482,20 +636,43 @@ export function App() {
     document.title = totalUnread > 0 ? `(${totalUnread}) ${base}` : base;
   }, [unreadByChannel, mutedSet, activeChannel, workspace]);
 
-  function toggleChannelMute(channelId: string, forceMute?: boolean): boolean {
-    let nextMuted = false;
-    setMutedChannelIds((prev) => {
-      const exists = prev.includes(channelId);
-      nextMuted = forceMute !== undefined ? forceMute : !exists;
-      const next = nextMuted ? (exists ? prev : [...prev, channelId]) : prev.filter((id) => id !== channelId);
-      try {
-        localStorage.setItem(MUTED_KEY, JSON.stringify(next));
-      } catch {
-        // ignore
-      }
-      return next;
-    });
-    return nextMuted;
+  async function updateChannelNotifLevel(channelId: string, level: ChannelNotifLevel): Promise<boolean> {
+    if (!api) return false;
+    const prevLevel = notifPrefsByChannel[channelId] ?? "all";
+    setNotifPrefsByChannel((prev) => ({ ...prev, [channelId]: level }));
+    try {
+      const saved = await api.setChannelNotificationLevel(channelId, level);
+      setNotifPrefsByChannel((prev) => ({ ...prev, [channelId]: saved.level }));
+      return true;
+    } catch (err) {
+      setNotifPrefsByChannel((prev) => ({ ...prev, [channelId]: prevLevel }));
+      setSlashNotice({
+        kind: "error",
+        text: err instanceof Error ? err.message : "Failed to update channel notification preference.",
+      });
+      return false;
+    }
+  }
+
+  async function updateMyDnd(payload: { dnd_until?: number; minutes?: number }): Promise<number | null> {
+    if (!api) return null;
+    try {
+      const updated = await api.setDnd(payload, workspace?.id);
+      const nextUntil = updated.dnd_until ?? 0;
+      setNowSec(Math.floor(Date.now() / 1000));
+      setDndUntil(nextUntil);
+      setMe((prev) => (prev ? { ...prev, dnd_until: nextUntil } : updated));
+      setActors((prev) =>
+        prev.map((a) => (a.id === updated.id ? { ...a, dnd_until: nextUntil } : a)),
+      );
+      return nextUntil;
+    } catch (err) {
+      setSlashNotice({
+        kind: "error",
+        text: err instanceof Error ? err.message : "Failed to update Do Not Disturb.",
+      });
+      return null;
+    }
   }
 
   async function toggleDesktopNotifications() {
@@ -560,6 +737,7 @@ export function App() {
     setWorkspaces([]);
     setActiveWorkspaceId("");
     setActors([]);
+    setCustomEmoji([]);
     setChannels([]);
     setActiveChannelId("");
     setMessagesByChannel({});
@@ -579,6 +757,9 @@ export function App() {
     setMainView("channel");
     setActivityItems([]);
     setBookmarks([]);
+    setNotifPrefsByChannel({});
+    setDndUntil(0);
+    setShowNotifMenu(false);
   }, [session, api]);
 
   // Global Slack-compatible keyboard shortcuts
@@ -631,18 +812,35 @@ export function App() {
         }
 
         const wsId = identity.workspace.id;
-        const [actorRes, channelRes, bookmarkRes, presenceRes] = await Promise.all([
-          api!.listActors(wsId),
-          api!.listChannels(wsId),
-          api!.listBookmarks(wsId).catch(() => ({ bookmarks: [] })),
-          api!.getPresence(wsId).catch(() => ({ online_actor_ids: [] as string[] })),
-        ]);
+        const [actorRes, channelRes, bookmarkRes, presenceRes, notifRes, emojiRes, reminderRes, scheduledRes] =
+          await Promise.all([
+            api!.listActors(wsId),
+            api!.listChannels(wsId),
+            api!.listBookmarks(wsId).catch(() => ({ bookmarks: [] })),
+            api!.getPresence(wsId).catch(() => ({ online_actor_ids: [] as string[] })),
+            api!
+              .getNotificationPrefs(wsId)
+              .catch(() => ({ dnd_until: identity.actor.dnd_until ?? 0, channels: [] })),
+            api!.listEmoji(wsId).catch(() => ({ emoji: [] as CustomEmoji[] })),
+            api!.listReminders(wsId).catch(() => ({ reminders: [] as Reminder[] })),
+            api!.listScheduledMessages(wsId).catch(() => ({ scheduled_messages: [] as ScheduledMessage[] })),
+          ]);
         if (cancelled) return;
         setActors(actorRes.actors ?? []);
+        setCustomEmoji(emojiRes.emoji ?? []);
         setOnlineActorIds(new Set(presenceRes.online_actor_ids ?? []));
         const chs = channelRes.channels ?? [];
         setChannels(chs);
         setBookmarks(bookmarkRes.bookmarks ?? []);
+        setReminders(reminderRes.reminders ?? []);
+        setScheduledMessages(scheduledRes.scheduled_messages ?? []);
+        setNowSec(Math.floor(Date.now() / 1000));
+        setDndUntil(notifRes.dnd_until ?? identity.actor.dnd_until ?? 0);
+        const prefsMap: Record<string, ChannelNotifLevel> = {};
+        for (const p of notifRes.channels ?? []) {
+          prefsMap[p.channel_id] = p.level;
+        }
+        setNotifPrefsByChannel(prefsMap);
 
         // Hydrate server-computed unread counts!
         const unreads: Record<string, number> = {};
@@ -942,6 +1140,10 @@ export function App() {
 
         case "message.created": {
           const msg = payload as Message;
+          if (msg.client_nonce && msg.client_nonce.startsWith("sched:")) {
+            const schedId = msg.client_nonce.slice("sched:".length);
+            setScheduledMessages((prev) => prev.filter((sm) => sm.id !== schedId));
+          }
           if (msg.attachments && msg.attachments.length > 0 && msg.channel_id === activeChannelRef.current) {
             setFilesRefreshTick((n) => n + 1);
           }
@@ -994,13 +1196,16 @@ export function App() {
               }));
             }
 
-            // Desktop notification for incoming unmuted messages when hidden, DM, or @mentioned
+            // Desktop notification respecting DND and per-channel notification level
+            const nowUnix = Math.floor(Date.now() / 1000);
+            const chNotifLevel: ChannelNotifLevel = notifPrefsByChannelRef.current[msg.channel_id] ?? "all";
             if (
               msg.author_id !== meRef.current?.id &&
               notifsEnabledRef.current &&
               typeof Notification !== "undefined" &&
               Notification.permission === "granted" &&
-              !mutedSetRef.current.has(msg.channel_id)
+              dndUntilRef.current <= nowUnix &&
+              chNotifLevel !== "muted"
             ) {
               const ch = channelsByIdRef.current[msg.channel_id];
               const author = actorsByIdRef.current[msg.author_id];
@@ -1010,8 +1215,12 @@ export function App() {
                 (myHandle && bodyLower.includes(`@${myHandle}`)) ||
                 bodyLower.includes("@here") ||
                 bodyLower.includes("@channel");
-              const isDm = ch?.kind === "dm" || ch?.kind === "group_dm";
-              const shouldNotify = document.hidden || msg.channel_id !== activeChannelRef.current || isMention;
+              const isOneOnOneDm = ch?.kind === "dm";
+              const isDm = isOneOnOneDm || ch?.kind === "group_dm";
+              const levelAllows = chNotifLevel === "all" || isMention || isOneOnOneDm;
+              const shouldNotify =
+                levelAllows &&
+                (document.hidden || msg.channel_id !== activeChannelRef.current || isMention);
               if (shouldNotify && (document.hidden || isDm || isMention)) {
                 const title = isDm
                   ? `${author?.display_name ?? "Direct message"}`
@@ -1039,6 +1248,32 @@ export function App() {
             [msg.channel_id]: (prev[msg.channel_id] ?? []).map((m) => (m.id === msg.id ? msg : m)),
           }));
           setThreadReplies((prev) => prev.map((r) => (r.id === msg.id ? msg : r)));
+          break;
+        }
+
+        case "message.unfurls_updated": {
+          const upd = payload as { message_id: string; channel_id: string; unfurls?: LinkUnfurl[] };
+          if (!upd?.message_id || !upd?.channel_id) break;
+          const nextUnfurls = upd.unfurls ?? [];
+          setMessagesByChannel((prev) => ({
+            ...prev,
+            [upd.channel_id]: (prev[upd.channel_id] ?? []).map((m) =>
+              m.id === upd.message_id ? { ...m, unfurls: nextUnfurls } : m,
+            ),
+          }));
+          setThreadReplies((prev) =>
+            prev.map((r) => (r.id === upd.message_id ? { ...r, unfurls: nextUnfurls } : r)),
+          );
+          setPinsByChannel((prev) => {
+            const list = prev[upd.channel_id];
+            if (!list || !list.some((p) => p.message_id === upd.message_id)) return prev;
+            return {
+              ...prev,
+              [upd.channel_id]: list.map((p) =>
+                p.message_id === upd.message_id ? { ...p, message: { ...p.message, unfurls: nextUnfurls } } : p,
+              ),
+            };
+          });
           break;
         }
 
@@ -1177,6 +1412,74 @@ export function App() {
               ? { ...prev, status_text: nextText, status_emoji: nextEmoji }
               : prev,
           );
+          break;
+        }
+
+        case "actor.dnd_updated": {
+          const p = payload as { actor_id?: string; dnd_until?: number };
+          if (!p?.actor_id) break;
+          const nextUntil = p.dnd_until ?? 0;
+          setNowSec(Math.floor(Date.now() / 1000));
+          setActors((prev) =>
+            prev.map((a) => (a.id === p.actor_id ? { ...a, dnd_until: nextUntil } : a)),
+          );
+          if (p.actor_id === meRef.current?.id) {
+            setDndUntil(nextUntil);
+            setMe((prev) =>
+              prev && prev.id === p.actor_id ? { ...prev, dnd_until: nextUntil } : prev,
+            );
+          }
+          break;
+        }
+
+        case "workspace.emoji_added": {
+          const ce = payload as CustomEmoji;
+          if (!ce?.shortcode) break;
+          setCustomEmoji((prev) => {
+            const next = prev.filter((x) => x.shortcode !== ce.shortcode);
+            next.push(ce);
+            next.sort((a, b) => a.shortcode.localeCompare(b.shortcode));
+            return next;
+          });
+          break;
+        }
+
+        case "workspace.emoji_removed": {
+          const rem = payload as { id?: string; shortcode?: string };
+          if (!rem?.shortcode && !rem?.id) break;
+          setCustomEmoji((prev) =>
+            prev.filter((x) => (rem.shortcode ? x.shortcode !== rem.shortcode : x.id !== rem.id)),
+          );
+          break;
+        }
+
+        case "reminder.triggered": {
+          const rem = payload as Reminder;
+          if (!rem?.id) break;
+          if (meRef.current && rem.actor_id && rem.actor_id !== meRef.current.id) break;
+          setReminders((prev) => prev.filter((r) => r.id !== rem.id));
+          setReminderToasts((prev) => (prev.some((t) => t.id === rem.id) ? prev : [rem, ...prev]));
+          if (
+            notifsEnabledRef.current &&
+            typeof Notification !== "undefined" &&
+            Notification.permission === "granted"
+          ) {
+            const ch = rem.channel_id ? channelsByIdRef.current[rem.channel_id] : undefined;
+            const title = ch ? `⏰ Reminder · #${ch.name}` : "⏰ Reminder";
+            const n = new Notification(title, {
+              body: rem.text.slice(0, 180),
+              tag: `awen-reminder-${rem.id}`,
+            });
+            n.onclick = () => {
+              window.focus();
+              if (rem.channel_id) {
+                setMainView("channel");
+                setActiveChannelId(rem.channel_id);
+                setOpenThreadId(null);
+              }
+              n.close();
+            };
+          }
           break;
         }
       }
@@ -1575,7 +1878,8 @@ export function App() {
 
   type TokenSuggestion =
     | { kind: "actor"; id: string; insert: string; label: string; sub: string; isAgent: boolean }
-    | { kind: "channel"; id: string; insert: string; label: string; sub: string; isPrivate: boolean };
+    | { kind: "channel"; id: string; insert: string; label: string; sub: string; isPrivate: boolean }
+    | { kind: "emoji"; id: string; insert: string; label: string; sub: string; unicode?: string; imageUrl?: string };
 
   const tokenSuggestions = useMemo<TokenSuggestion[]>(() => {
     if (!tokenMatch) return [];
@@ -1618,6 +1922,46 @@ export function App() {
       }
       return items;
     }
+    if (tokenMatch.trigger === ":") {
+      const customMatches = customEmoji
+        .filter((ce) => ce.shortcode.toLowerCase().includes(q))
+        .sort((a, b) => {
+          const ap = a.shortcode.toLowerCase().startsWith(q) ? 0 : 1;
+          const bp = b.shortcode.toLowerCase().startsWith(q) ? 0 : 1;
+          if (ap !== bp) return ap - bp;
+          return a.shortcode.localeCompare(b.shortcode);
+        })
+        .map<TokenSuggestion>((ce) => ({
+          kind: "emoji",
+          id: `custom:${ce.id}`,
+          insert: `:${ce.shortcode}:`,
+          label: `:${ce.shortcode}:`,
+          sub: "Custom workspace emoji",
+          imageUrl: ce.image_url,
+        }));
+
+      const stdMatches = STANDARD_EMOJI_SHORTCODES.filter(
+        (item) =>
+          item.shortcode.includes(q) ||
+          (item.keywords ? item.keywords.toLowerCase().includes(q) : false),
+      )
+        .sort((a, b) => {
+          const ap = a.shortcode.startsWith(q) ? 0 : 1;
+          const bp = b.shortcode.startsWith(q) ? 0 : 1;
+          if (ap !== bp) return ap - bp;
+          return a.shortcode.localeCompare(b.shortcode);
+        })
+        .map<TokenSuggestion>((item) => ({
+          kind: "emoji",
+          id: `std:${item.shortcode}`,
+          insert: item.emoji,
+          label: `:${item.shortcode}:`,
+          sub: item.keywords ?? "Emoji",
+          unicode: item.emoji,
+        }));
+
+      return [...customMatches, ...stdMatches].slice(0, 10);
+    }
     return channels
       .filter(
         (c) =>
@@ -1633,7 +1977,7 @@ export function App() {
         sub: c.topic || (c.kind === "private" ? "Private channel" : "Public channel"),
         isPrivate: c.kind === "private",
       }));
-  }, [tokenMatch, actors, channels]);
+  }, [tokenMatch, actors, channels, customEmoji]);
 
   useEffect(() => {
     setSlashIndex(0);
@@ -1780,16 +2124,55 @@ export function App() {
       }
 
       case "mute": {
-        toggleChannelMute(activeChannel.id, true);
-        clearDraftForKey(sourceDraftKey);
-        setSlashNotice({ kind: "info", text: `Muted #${activeChannel.name}.` });
+        const ok = await updateChannelNotifLevel(activeChannel.id, "muted");
+        if (ok) {
+          clearDraftForKey(sourceDraftKey);
+          setSlashNotice({ kind: "info", text: `Muted #${activeChannel.name}.` });
+        }
         return true;
       }
 
       case "unmute": {
-        toggleChannelMute(activeChannel.id, false);
-        clearDraftForKey(sourceDraftKey);
-        setSlashNotice({ kind: "info", text: `Unmuted #${activeChannel.name}.` });
+        const ok = await updateChannelNotifLevel(activeChannel.id, "all");
+        if (ok) {
+          clearDraftForKey(sourceDraftKey);
+          setSlashNotice({ kind: "info", text: `Unmuted #${activeChannel.name}.` });
+        }
+        return true;
+      }
+
+      case "dnd": {
+        const trimmed = args.trim();
+        if (!trimmed) {
+          clearDraftForKey(sourceDraftKey);
+          const nowUnix = Math.floor(Date.now() / 1000);
+          setSlashNotice({
+            kind: "info",
+            text:
+              dndUntil > nowUnix
+                ? `Do Not Disturb is active until ${formatDndUntil(dndUntil)}. Run /dnd off to resume notifications.`
+                : "Do Not Disturb is off. Usage: /dnd [30m|1h|2h|off]",
+          });
+          return true;
+        }
+        const parsed = parseDndDurationMinutes(trimmed);
+        if (parsed === null) {
+          setSlashNotice({ kind: "error", text: "Usage: /dnd [30m|1h|2h|off]" });
+          return true;
+        }
+        const nextUntil = await updateMyDnd(
+          parsed === "off" ? { dnd_until: 0 } : { minutes: parsed },
+        );
+        if (nextUntil !== null) {
+          clearDraftForKey(sourceDraftKey);
+          setSlashNotice({
+            kind: "info",
+            text:
+              nextUntil > 0
+                ? `Do Not Disturb enabled until ${formatDndUntil(nextUntil)}.`
+                : "Do Not Disturb turned off.",
+          });
+        }
         return true;
       }
 
@@ -1813,6 +2196,39 @@ export function App() {
         setSlashNotice({
           kind: "info",
           text: formatted ? `Status set to: ${formatted}` : "Status cleared.",
+        });
+        return true;
+      }
+
+      case "remind":
+      case "reminder": {
+        const parsedRemind = parseRemindArgs(args);
+        if (parsedRemind.kind === "error") {
+          setSlashNotice({ kind: "error", text: parsedRemind.message });
+          return true;
+        }
+        if (parsedRemind.kind === "list") {
+          const res = await api.listReminders(workspace.id);
+          setReminders(res.reminders ?? []);
+          clearDraftForKey(sourceDraftKey);
+          setSlashNotice({ kind: "reminders", text: "Pending reminders" });
+          return true;
+        }
+        const created = await api.createReminder(
+          {
+            channel_id: activeChannel.id,
+            text: parsedRemind.text,
+            remind_at: parsedRemind.remindAt,
+          },
+          workspace.id,
+        );
+        setReminders((prev) =>
+          [...prev.filter((r) => r.id !== created.id), created].sort((a, b) => a.remind_at - b.remind_at),
+        );
+        clearDraftForKey(sourceDraftKey);
+        setSlashNotice({
+          kind: "info",
+          text: `⏰ Reminder set for ${formatScheduleTime(created.remind_at)}: "${created.text}"`,
         });
         return true;
       }
@@ -1880,28 +2296,60 @@ export function App() {
 
       case "dm":
       case "msg": {
-        const dmMatch = /^@?(\S+)(?:\s+([\s\S]*))?$/.exec(args);
-        if (!dmMatch) {
-          setSlashNotice({ kind: "error", text: "Usage: /dm @handle [message]" });
+        if (!args.trim()) {
+          clearDraftForKey(sourceDraftKey);
+          setSlashNotice(null);
+          setShowNewDm(true);
           return true;
         }
-        const targetHandle = dmMatch[1].toLowerCase();
-        const dmBody = (dmMatch[2] ?? "").trim();
-        const targetActor =
-          actors.find((a) => a.handle.toLowerCase() === targetHandle) ??
-          actors.find((a) => a.display_name.toLowerCase() === targetHandle) ??
-          actors.find((a) => a.handle.toLowerCase().startsWith(targetHandle));
-        if (!targetActor) {
-          setSlashNotice({ kind: "error", text: `No user or agent found matching @${targetHandle}.` });
-          return true;
+        const activeActors = actors.filter((a) => a.status === "active");
+        const targetIds: string[] = [];
+        const seenIds = new Set<string>();
+        let rest = args.trim();
+        let expectAnother = true;
+
+        while (rest && expectAnother) {
+          const tokMatch = /^([^,\s]+)(?:,\s*|\s+)?([\s\S]*)$/.exec(rest);
+          if (!tokMatch) break;
+          const rawToken = tokMatch[1];
+          const remaining = (tokMatch[2] ?? "").trim();
+          const cleaned = rawToken.replace(/^@/, "").trim();
+
+          if (!cleaned) {
+            setSlashNotice({ kind: "error", text: "Usage: /dm @handle [@handle2 ...] [message]" });
+            return true;
+          }
+          const lower = cleaned.toLowerCase();
+          const matchedActor =
+            activeActors.find((a) => a.handle.toLowerCase() === lower) ??
+            activeActors.find((a) => a.display_name.toLowerCase() === lower) ??
+            activeActors.find((a) => a.handle.toLowerCase().startsWith(lower));
+
+          if (!matchedActor) {
+            setSlashNotice({ kind: "error", text: `No user or agent found matching @${cleaned}.` });
+            return true;
+          }
+          if (matchedActor.id !== me?.id && !seenIds.has(matchedActor.id)) {
+            seenIds.add(matchedActor.id);
+            targetIds.push(matchedActor.id);
+          } else if (matchedActor.id === me?.id) {
+            seenIds.add(matchedActor.id);
+          }
+
+          rest = remaining;
+          expectAnother = rest.startsWith("@");
         }
-        if (targetActor.id === me?.id) {
+
+        if (targetIds.length === 0) {
           setSlashNotice({ kind: "error", text: "Pick another workspace member or AI agent to DM." });
           return true;
         }
-        const dm = await api.createOrGetDm(workspace.id, [targetActor.id]);
+
+        const dmBody = rest;
+        const dm = await api.createOrGetDm(workspace.id, targetIds);
         clearDraftForKey(sourceDraftKey);
         setChannels((prev) => (prev.some((c) => c.id === dm.id) ? prev : [...prev, dm]));
+        setMainView("channel");
         setActiveChannelId(dm.id);
         setOpenThreadId(null);
         setSlashNotice(null);
@@ -2366,8 +2814,12 @@ export function App() {
       return;
     }
 
-    // Esc -> Layered close (popovers -> modals -> thread -> mark active channel read)
+    // Esc -> Layered close (lightbox -> popovers -> modals -> thread -> mark active channel read)
     if (e.key === "Escape" && !mod && !e.altKey && !e.shiftKey) {
+      if (lightboxState) {
+        setLightboxState(null);
+        return;
+      }
       if (quickSwitcherMode) {
         setQuickSwitcherMode(null);
         return;
@@ -2382,6 +2834,10 @@ export function App() {
       }
       if (showNewChannel) {
         setShowNewChannel(false);
+        return;
+      }
+      if (showNewDm) {
+        setShowNewDm(false);
         return;
       }
       if (showSpawnAgent) {
@@ -2523,6 +2979,7 @@ export function App() {
                         setMainView("channel");
                         setActivityItems([]);
                         setBookmarks([]);
+                        setCustomEmoji([]);
                       }
                     }}
                   >
@@ -2536,6 +2993,24 @@ export function App() {
                 );
               })}
 
+              <div className="ws-menu-divider" />
+              <button
+                type="button"
+                role="menuitem"
+                className="ws-menu-link ws-menu-action"
+                onClick={() => {
+                  setShowWsMenu(false);
+                  setShowCustomEmoji(true);
+                }}
+              >
+                <span style={{ display: "inline-flex", alignItems: "center", gap: 7 }}>
+                  <SmilePlus size={13} />
+                  <span>Custom Emoji</span>
+                </span>
+                {customEmoji.length > 0 && (
+                  <span className="ws-menu-count">{customEmoji.length}</span>
+                )}
+              </button>
               <div className="ws-menu-divider" />
               <div className="ws-menu-status">
                 <span className={`status-dot ${wsStatus}`} />
@@ -2648,56 +3123,73 @@ export function App() {
             );
           })}
 
-          {dmChannels.length > 0 && (
-            <>
-              <div className="section-header" style={{ marginTop: 10 }}>
-                <span>Direct Messages</span>
-              </div>
-              {dmChannels.map((ch) => {
-                const unread = unreadByChannel[ch.id] ?? 0;
-                const isMuted = mutedSet.has(ch.id);
-                const isActive = mainView === "channel" && ch.id === activeChannelId;
-                const hasDraft = !isActive && draftChannelIds.has(ch.id);
-                const peerIds = getDmPeerIds(ch, me?.id);
-                const singlePeer = peerIds.length === 1 ? actorsById[peerIds[0]] : undefined;
-                const dmDotClass = singlePeer
-                  ? onlineActorIds.has(singlePeer.id)
-                    ? "online"
-                    : singlePeer.kind === "agent"
-                      ? "agent"
-                      : "offline"
-                  : peerIds.some((id) => onlineActorIds.has(id))
-                    ? "online"
-                    : "offline";
-                const dmDotTitle =
-                  dmDotClass === "online" ? "Online" : dmDotClass === "agent" ? "AI Agent" : "Offline";
-                return (
-                  <button
-                    key={ch.id}
-                    type="button"
-                    className={`nav-item ${isActive ? "active" : ""} ${isMuted ? "muted" : ""}`}
-                    onClick={() => {
-                      setMainView("channel");
-                      setActiveChannelId(ch.id);
-                      setOpenThreadId(null);
-                    }}
-                  >
-                    <span className="dm-icon-wrap" title={dmDotTitle}>
-                      <MessageCircle size={14} />
-                      <span className={`presence-dot sm ${dmDotClass}`} />
+          <div className="section-header" style={{ marginTop: 10 }}>
+            <span>Direct Messages</span>
+            <button
+              type="button"
+              className="icon-btn"
+              title="New Direct Message or Group DM"
+              onClick={() => setShowNewDm(true)}
+            >
+              <Plus size={14} />
+            </button>
+          </div>
+          {dmChannels.length === 0 ? (
+            <div style={{ padding: "4px 8px", fontSize: 12, color: "var(--text-muted)" }}>
+              No DMs yet — click + to start a DM or Group DM.
+            </div>
+          ) : (
+            dmChannels.map((ch) => {
+              const unread = unreadByChannel[ch.id] ?? 0;
+              const isMuted = mutedSet.has(ch.id);
+              const isActive = mainView === "channel" && ch.id === activeChannelId;
+              const hasDraft = !isActive && draftChannelIds.has(ch.id);
+              const isGroupDm = ch.kind === "group_dm";
+              const participantCount = getDmParticipantCount(ch);
+              const peerIds = getDmPeerIds(ch, me?.id);
+              const singlePeer = !isGroupDm && peerIds.length === 1 ? actorsById[peerIds[0]] : undefined;
+              const dmDotClass = singlePeer
+                ? onlineActorIds.has(singlePeer.id)
+                  ? "online"
+                  : singlePeer.kind === "agent"
+                    ? "agent"
+                    : "offline"
+                : peerIds.some((id) => onlineActorIds.has(id))
+                  ? "online"
+                  : "offline";
+              const dmDotTitle =
+                dmDotClass === "online" ? "Online" : dmDotClass === "agent" ? "AI Agent" : "Offline";
+              return (
+                <button
+                  key={ch.id}
+                  type="button"
+                  className={`nav-item ${isActive ? "active" : ""} ${isMuted ? "muted" : ""}`}
+                  onClick={() => {
+                    setMainView("channel");
+                    setActiveChannelId(ch.id);
+                    setOpenThreadId(null);
+                  }}
+                >
+                  <span className="dm-icon-wrap" title={isGroupDm ? `Group DM · ${dmDotTitle}` : dmDotTitle}>
+                    {isGroupDm ? <Users size={14} /> : <MessageCircle size={14} />}
+                    <span className={`presence-dot sm ${dmDotClass}`} />
+                  </span>
+                  <span className="nav-label">{ch.name}</span>
+                  {participantCount > 2 && (
+                    <span className="dm-count-badge" title={`${participantCount} participants`}>
+                      {participantCount}
                     </span>
-                    <span className="nav-label">{ch.name}</span>
-                    {hasDraft && (
-                      <span className="draft-icon" title="Unsent draft" aria-label="Unsent draft">
-                        <Pencil size={11} />
-                      </span>
-                    )}
-                    {isMuted && <BellOff size={12} className="muted-icon" />}
-                    {unread > 0 && <span className={`unread-pill ${isMuted ? "muted" : ""}`}>{unread}</span>}
-                  </button>
-                );
-              })}
-            </>
+                  )}
+                  {hasDraft && (
+                    <span className="draft-icon" title="Unsent draft" aria-label="Unsent draft">
+                      <Pencil size={11} />
+                    </span>
+                  )}
+                  {isMuted && <BellOff size={12} className="muted-icon" />}
+                  {unread > 0 && <span className={`unread-pill ${isMuted ? "muted" : ""}`}>{unread}</span>}
+                </button>
+              );
+            })
           )}
 
           <div className="section-header" style={{ marginTop: 10 }}>
@@ -2786,6 +3278,15 @@ export function App() {
                 <span className="actor-meta">
                   <span className="actor-top">
                     <span className="nav-label">{h.display_name}</span>
+                    {(h.dnd_until ?? 0) > nowSec && (
+                      <span
+                        className="dnd-badge"
+                        title={`Do Not Disturb until ${formatDndUntil(h.dnd_until!)}`}
+                        aria-label="Do Not Disturb"
+                      >
+                        <Moon size={10} />
+                      </span>
+                    )}
                     <span style={{ fontSize: 11, color: "var(--text-muted)", flexShrink: 0 }}>@{h.handle}</span>
                   </span>
                   {statusLine && <span className="actor-status-line">{statusLine}</span>}
@@ -2819,8 +3320,28 @@ export function App() {
               />
             </span>
             <div style={{ minWidth: 0 }}>
-              <div style={{ fontSize: 12.5, fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis" }}>
-                {me?.display_name ?? "..."}
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 5,
+                  fontSize: 12.5,
+                  fontWeight: 600,
+                  overflow: "hidden",
+                }}
+              >
+                <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                  {me?.display_name ?? "..."}
+                </span>
+                {isDndActive && (
+                  <span
+                    className="dnd-badge"
+                    title={`Do Not Disturb until ${formatDndUntil(dndUntil)}`}
+                    aria-label="Do Not Disturb active"
+                  >
+                    <Moon size={10} />
+                  </span>
+                )}
               </div>
               <div
                 style={{
@@ -2859,6 +3380,7 @@ export function App() {
           threads={threadsList}
           loading={threadsLoading}
           actorsById={actorsById}
+          customEmojiMap={customEmojiMap}
           sidebarCollapsed={sidebarCollapsed}
           onShowSidebar={() => setSidebarCollapsed(false)}
           onRefresh={() => void refreshThreads()}
@@ -2906,6 +3428,7 @@ export function App() {
           currentHandle={me?.handle}
           knownHandles={knownHandles}
           knownChannels={knownChannels}
+          customEmojiMap={customEmojiMap}
           sidebarCollapsed={sidebarCollapsed}
           onShowSidebar={() => setSidebarCollapsed(false)}
           onRefresh={() => void refreshActivity()}
@@ -2943,6 +3466,7 @@ export function App() {
           currentHandle={me?.handle}
           knownHandles={knownHandles}
           knownChannels={knownChannels}
+          customEmojiMap={customEmojiMap}
           sidebarCollapsed={sidebarCollapsed}
           onShowSidebar={() => setSidebarCollapsed(false)}
           onRefresh={() => void refreshBookmarks()}
@@ -2987,7 +3511,9 @@ export function App() {
                 <PanelLeft size={16} />
               </button>
             )}
-            {activeChannel?.kind === "dm" || activeChannel?.kind === "group_dm" ? (
+            {activeChannel?.kind === "group_dm" ? (
+              <Users size={16} />
+            ) : activeChannel?.kind === "dm" ? (
               <MessageCircle size={16} />
             ) : activeChannel?.kind === "private" ? (
               <Lock size={16} />
@@ -2995,36 +3521,78 @@ export function App() {
               <Hash size={16} />
             )}
             <span className="channel-name">{activeChannel?.name ?? "Select a channel"}</span>
+            {activeChannel &&
+              (activeChannel.kind === "group_dm" || activeChannel.kind === "dm") &&
+              getDmParticipantCount(activeChannel) > 2 && (
+                <button
+                  type="button"
+                  className="dm-member-badge"
+                  title={`${getDmParticipantCount(activeChannel)} participants — view members`}
+                  onClick={() => toggleDetailsDrawer("members")}
+                >
+                  <Users size={11} />
+                  <span>{getDmParticipantCount(activeChannel)}</span>
+                </button>
+              )}
             {activeChannel?.topic && <span className="channel-topic">— {activeChannel.topic}</span>}
           </div>
 
           {activeChannel && (
             <div className="header-actions">
-              <button
-                type="button"
-                className="icon-btn"
-                title={
-                  mutedSet.has(activeChannel.id)
-                    ? "Channel muted (click to unmute)"
-                    : notifsEnabled
-                      ? "Desktop notifications on (click to pause)"
-                      : "Enable desktop notifications"
-                }
-                onClick={() => {
-                  if (mutedSet.has(activeChannel.id)) {
-                    toggleChannelMute(activeChannel.id, false);
-                    setSlashNotice({ kind: "info", text: `Unmuted #${activeChannel.name}.` });
-                  } else {
-                    void toggleDesktopNotifications();
+              <div className="notif-menu-anchor">
+                <button
+                  type="button"
+                  className={`icon-btn ${showNotifMenu ? "active" : ""}`}
+                  aria-haspopup="dialog"
+                  aria-expanded={showNotifMenu}
+                  title={
+                    isDndActive
+                      ? `Do Not Disturb until ${formatDndUntil(dndUntil)} (click for notification settings)`
+                      : (notifPrefsByChannel[activeChannel.id] ?? "all") === "muted"
+                        ? "Channel muted (click for notification settings)"
+                        : (notifPrefsByChannel[activeChannel.id] ?? "all") === "mentions"
+                          ? "Mentions only (click for notification settings)"
+                          : notifsEnabled
+                            ? "All messages · Desktop notifications on"
+                            : "Notification settings"
                   }
-                }}
-              >
-                {mutedSet.has(activeChannel.id) || !notifsEnabled ? (
-                  <BellOff size={15} />
-                ) : (
-                  <Bell size={15} color="#86efac" />
+                  onClick={() => setShowNotifMenu((open) => !open)}
+                >
+                  {isDndActive ? (
+                    <Moon size={15} className="dnd-icon" />
+                  ) : (notifPrefsByChannel[activeChannel.id] ?? "all") === "muted" ? (
+                    <BellOff size={15} />
+                  ) : (notifPrefsByChannel[activeChannel.id] ?? "all") === "mentions" ? (
+                    <Bell size={15} color="var(--accent)" />
+                  ) : !notifsEnabled ? (
+                    <BellOff size={15} />
+                  ) : (
+                    <Bell size={15} color="#86efac" />
+                  )}
+                </button>
+                {showNotifMenu && (
+                  <NotificationMenu
+                    channel={activeChannel}
+                    level={notifPrefsByChannel[activeChannel.id] ?? "all"}
+                    dndUntil={dndUntil}
+                    nowSec={nowSec}
+                    notifsEnabled={notifsEnabled}
+                    notifPermission={
+                      typeof Notification === "undefined" ? "unsupported" : Notification.permission
+                    }
+                    onSelectLevel={(nextLevel) => {
+                      void updateChannelNotifLevel(activeChannel.id, nextLevel);
+                    }}
+                    onSetDnd={(payload) => {
+                      void updateMyDnd(payload);
+                    }}
+                    onToggleBrowserNotifs={() => {
+                      void toggleDesktopNotifications();
+                    }}
+                    onClose={() => setShowNotifMenu(false)}
+                  />
                 )}
-              </button>
+              </div>
               {activePins.length > 0 && (
                 <button
                   type="button"
@@ -3199,6 +3767,7 @@ export function App() {
                             currentHandle={me?.handle}
                             knownHandles={knownHandles}
                             knownChannels={knownChannels}
+                            customEmojiMap={customEmojiMap}
                             onMentionClick={(handle) => {
                               const target = actors.find((a) => a.handle.toLowerCase() === handle);
                               if (target && target.id !== me?.id) void openDirectMessage(target);
@@ -3225,6 +3794,12 @@ export function App() {
                                 rel="noreferrer"
                                 className="attachment-image-link"
                                 title={att.filename}
+                                onClick={(e) => {
+                                  if (!e.metaKey && !e.ctrlKey && !e.shiftKey) {
+                                    e.preventDefault();
+                                    openImageLightbox(att);
+                                  }
+                                }}
                               >
                                 <img src={att.download_url} alt={att.filename} loading="lazy" />
                               </a>
@@ -3247,6 +3822,13 @@ export function App() {
                         </div>
                       )}
 
+                      {msg.unfurls && msg.unfurls.length > 0 && (
+                        <UnfurlCards
+                          unfurls={msg.unfurls}
+                          onDismiss={() => void dismissUnfurls(msg.id, msg.channel_id)}
+                        />
+                      )}
+
                       {grouped.size > 0 && (
                         <div className="message-footer">
                           {Array.from(grouped.entries()).map(([emoji, info]) => (
@@ -3254,9 +3836,12 @@ export function App() {
                               key={emoji}
                               type="button"
                               className={`reaction-pill ${info.mine ? "mine" : ""}`}
+                              title={emoji}
                               onClick={() => void toggleReaction(msg.id, emoji)}
                             >
-                              <span>{emoji}</span>
+                              <span className="reaction-emoji-glyph">
+                                {renderEmojiGlyph(emoji, customEmojiMap)}
+                              </span>
                               <span>{info.count}</span>
                             </button>
                           ))}
@@ -3382,6 +3967,8 @@ export function App() {
                       {isEmojiOpen && (
                         <EmojiPicker
                           align="right"
+                          customEmoji={customEmoji}
+                          onOpenManageCustom={() => setShowCustomEmoji(true)}
                           onSelect={(emoji) => void toggleReaction(msg.id, emoji)}
                           onClose={() => setEmojiTarget(null)}
                         />
@@ -3404,9 +3991,11 @@ export function App() {
                     ? "Slash commands"
                     : slashNotice.kind === "who"
                       ? `People & Agents (${actors.filter((a) => a.status === "active").length})`
-                      : slashNotice.kind === "error"
-                        ? "Command error"
-                        : "Awen"}
+                      : slashNotice.kind === "reminders"
+                        ? `Pending reminders (${reminders.length})`
+                        : slashNotice.kind === "error"
+                          ? "Command error"
+                          : "Awen"}
                 </span>
                 <button
                   type="button"
@@ -3474,6 +4063,46 @@ export function App() {
                       );
                     })}
                 </div>
+              ) : slashNotice.kind === "reminders" ? (
+                <div className="slash-help-grid">
+                  {reminders.length === 0 ? (
+                    <div className="slash-notice-body">
+                      No pending reminders. Try <code>/remind in 10m check deploy</code> or{" "}
+                      <code>/remind tomorrow 9am standup</code>.
+                    </div>
+                  ) : (
+                    reminders.map((rem) => {
+                      const ch = rem.channel_id ? channelsById[rem.channel_id] : undefined;
+                      const chLabel = ch ? (ch.kind === "dm" || ch.kind === "group_dm" ? ch.name : `#${ch.name}`) : "";
+                      return (
+                        <div key={rem.id} className="slash-reminder-row">
+                          <div className="slash-reminder-main">
+                            <span className="slash-reminder-text">{rem.text}</span>
+                            <span className="slash-desc">
+                              {formatScheduleTime(rem.remind_at)}
+                              {chLabel ? ` · ${chLabel}` : ""}
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            className="icon-btn"
+                            style={{ width: 22, height: 22 }}
+                            title="Cancel reminder"
+                            onClick={() => {
+                              if (!api || !workspace) return;
+                              void api
+                                .deleteReminder(rem.id, workspace.id)
+                                .then(() => setReminders((prev) => prev.filter((r) => r.id !== rem.id)))
+                                .catch(() => {});
+                            }}
+                          >
+                            <Trash2 size={12} />
+                          </button>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
               ) : (
                 <div className="slash-notice-body">{slashNotice.text}</div>
               )}
@@ -3507,9 +4136,25 @@ export function App() {
           )}
 
           {tokenMatch && tokenSuggestions.length > 0 && (
-            <div className="slash-popover" role="listbox" aria-label={tokenMatch.trigger === "@" ? "Mentions" : "Channels"}>
+            <div
+              className="slash-popover"
+              role="listbox"
+              aria-label={
+                tokenMatch.trigger === "@"
+                  ? "Mentions"
+                  : tokenMatch.trigger === ":"
+                    ? "Emoji shortcodes"
+                    : "Channels"
+              }
+            >
               <div className="slash-popover-head">
-                <span>{tokenMatch.trigger === "@" ? "Mention person or agent" : "Link channel"}</span>
+                <span>
+                  {tokenMatch.trigger === "@"
+                    ? "Mention person or agent"
+                    : tokenMatch.trigger === ":"
+                      ? "Emoji"
+                      : "Link channel"}
+                </span>
                 <span className="slash-popover-hint">↑↓ navigate · Tab/Enter insert</span>
               </div>
               {tokenSuggestions.map((item, idx) => (
@@ -3530,6 +4175,12 @@ export function App() {
                       <span className={`avatar ${item.isAgent ? "agent" : ""}`} style={{ width: 20, height: 20, fontSize: 10 }}>
                         {item.isAgent ? <Bot size={11} /> : item.label.slice(0, 1).toUpperCase()}
                       </span>
+                    ) : item.kind === "emoji" ? (
+                      item.imageUrl ? (
+                        <img src={item.imageUrl} alt={item.label} className="autocomplete-emoji-img" />
+                      ) : (
+                        <span className="autocomplete-emoji-glyph">{item.unicode}</span>
+                      )
                     ) : item.isPrivate ? (
                       <Lock size={13} color="var(--text-secondary)" />
                     ) : (
@@ -3547,6 +4198,8 @@ export function App() {
             <div className="composer-emoji-anchor">
               <EmojiPicker
                 align="left"
+                customEmoji={customEmoji}
+                onOpenManageCustom={() => setShowCustomEmoji(true)}
                 onSelect={(emoji) => insertEmojiAtCaret(emoji)}
                 onClose={() => setEmojiTarget(null)}
               />
@@ -3630,7 +4283,7 @@ export function App() {
               rows={1}
               placeholder={
                 activeChannel
-                  ? `Message ${activeChannel.kind === "dm" ? activeChannel.name : `#${activeChannel.name}`} (/ commands, @ mention, # channel)`
+                  ? `Message ${activeChannel.kind === "dm" ? activeChannel.name : `#${activeChannel.name}`} (/ commands, @ mention, # channel, : emoji)`
                   : "Select a channel"
               }
               value={draft}
@@ -3645,6 +4298,65 @@ export function App() {
               onKeyDown={onComposerKeyDown}
               onPaste={handlePaste}
               disabled={!activeChannel}
+            />
+            <ScheduledPopover
+              open={showScheduledPopover}
+              onToggle={() => {
+                setShowScheduledPopover((cur) => {
+                  const next = !cur;
+                  if (next && api && workspace) {
+                    void Promise.all([
+                      api.listReminders(workspace.id).catch(() => null),
+                      api.listScheduledMessages(workspace.id).catch(() => null),
+                    ]).then(([rRes, sRes]) => {
+                      if (rRes) setReminders(rRes.reminders ?? []);
+                      if (sRes) setScheduledMessages(sRes.scheduled_messages ?? []);
+                    });
+                  }
+                  return next;
+                });
+              }}
+              onClose={() => setShowScheduledPopover(false)}
+              disabled={!activeChannel || sending || uploading}
+              hasDraft={Boolean(draft.trim())}
+              draftPreview={draft.trim()}
+              channelName={
+                activeChannel
+                  ? activeChannel.kind === "dm" || activeChannel.kind === "group_dm"
+                    ? activeChannel.name
+                    : `#${activeChannel.name}`
+                  : ""
+              }
+              scheduledMessages={scheduledMessages}
+              reminders={reminders}
+              channelsById={channelsById}
+              onScheduleMessage={async (sendAtUnix) => {
+                if (!api || !activeChannel) return;
+                const body = draft.trim();
+                if (!body) return;
+                const created = await api.scheduleMessage(activeChannel.id, {
+                  body,
+                  send_at: sendAtUnix,
+                });
+                setScheduledMessages((prev) =>
+                  [...prev.filter((sm) => sm.id !== created.id), created].sort((a, b) => a.send_at - b.send_at),
+                );
+                clearDraftForKey(channelDraftKey(activeChannel.id));
+                setSlashNotice({
+                  kind: "info",
+                  text: `Scheduled message for ${formatScheduleTime(created.send_at)}.`,
+                });
+              }}
+              onCancelScheduled={async (id) => {
+                if (!api || !workspace) return;
+                await api.cancelScheduledMessage(id, workspace.id);
+                setScheduledMessages((prev) => prev.filter((sm) => sm.id !== id));
+              }}
+              onCancelReminder={async (id) => {
+                if (!api || !workspace) return;
+                await api.deleteReminder(id, workspace.id);
+                setReminders((prev) => prev.filter((r) => r.id !== id));
+              }}
             />
             <button
               type="button"
@@ -3686,6 +4398,9 @@ export function App() {
           onClearDraft={(rootId) => clearDraftForKey(threadDraftKey(rootId))}
           pendingAttachments={pendingAttachmentsByThread[openThreadRoot.id] ?? []}
           onPendingAttachmentsChange={updateThreadPendingAttachments}
+          customEmoji={customEmoji}
+          customEmojiMap={customEmojiMap}
+          onOpenManageCustomEmoji={() => setShowCustomEmoji(true)}
           onMentionClick={(handle) => {
             const target = actors.find((a) => a.handle.toLowerCase() === handle);
             if (target && target.id !== me?.id) void openDirectMessage(target);
@@ -3709,6 +4424,8 @@ export function App() {
           onDeleteMessage={async (msgId) => {
             await api.deleteMessage(msgId);
           }}
+          onDismissUnfurls={dismissUnfurls}
+          onOpenImage={(att) => openImageLightbox(att)}
           onSendReply={async (body, opts) => {
             const reply = await api.postMessage(openThreadRoot.channel_id, body, {
               thread_root_id: openThreadRoot.id,
@@ -3727,6 +4444,7 @@ export function App() {
           onTabChange={setDetailsTab}
           pins={activePins}
           actorsById={actorsById}
+          customEmojiMap={customEmojiMap}
           meId={me?.id}
           membersRefreshTick={membersRefreshTick}
           filesRefreshTick={filesRefreshTick}
@@ -3751,6 +4469,7 @@ export function App() {
               setOpenThreadId(null);
             }
           }}
+          onOpenImage={(att, list) => openImageLightbox(att, list)}
           onClose={() => setDetailsTab(null)}
         />
       ) : null}
@@ -3765,6 +4484,23 @@ export function App() {
             setActiveChannelId(ch.id);
           }}
           onClose={() => setShowNewChannel(false)}
+        />
+      )}
+
+      {showNewDm && api && workspace && (
+        <NewDmModal
+          api={api}
+          workspaceId={workspace.id}
+          actors={actors}
+          meId={me?.id}
+          onlineActorIds={onlineActorIds}
+          onCreated={(ch) => {
+            setChannels((prev) => (prev.some((c) => c.id === ch.id) ? prev : [...prev, ch]));
+            setMainView("channel");
+            setActiveChannelId(ch.id);
+            setOpenThreadId(null);
+          }}
+          onClose={() => setShowNewDm(false)}
         />
       )}
 
@@ -3805,6 +4541,7 @@ export function App() {
             setOpenThreadId(null);
           }}
           onStartDm={(actor) => void openDirectMessage(actor)}
+          onOpenNewDm={() => setShowNewDm(true)}
           onSearchMessages={(q) => {
             setSearchInitialQuery(q);
             setShowSearch(true);
@@ -3814,6 +4551,36 @@ export function App() {
       )}
 
       {showShortcuts && <ShortcutsModal onClose={() => setShowShortcuts(false)} />}
+
+      {lightboxState && (
+        <ImageLightbox
+          images={lightboxState.images}
+          initialIndex={lightboxState.index}
+          onClose={() => setLightboxState(null)}
+        />
+      )}
+
+      {showCustomEmoji && api && workspace && (
+        <CustomEmojiModal
+          api={api}
+          workspaceId={workspace.id}
+          workspaceName={workspace.name}
+          workspaceRole={workspace.role}
+          me={me}
+          actorsById={actorsById}
+          customEmoji={customEmoji}
+          onCreated={(ce) =>
+            setCustomEmoji((prev) => {
+              const next = prev.filter((x) => x.shortcode !== ce.shortcode);
+              next.push(ce);
+              next.sort((a, b) => a.shortcode.localeCompare(b.shortcode));
+              return next;
+            })
+          }
+          onDeleted={(sc) => setCustomEmoji((prev) => prev.filter((x) => x.shortcode !== sc))}
+          onClose={() => setShowCustomEmoji(false)}
+        />
+      )}
 
       {showSearch && api && workspace && (
         <SearchModal
@@ -3827,6 +4594,52 @@ export function App() {
             setSearchInitialQuery("");
           }}
         />
+      )}
+
+      {reminderToasts.length > 0 && (
+        <div className="reminder-toast-stack" role="status" aria-live="polite">
+          {reminderToasts.map((rem) => {
+            const ch = rem.channel_id ? channelsById[rem.channel_id] : undefined;
+            const chLabel = ch ? (ch.kind === "dm" || ch.kind === "group_dm" ? ch.name : `#${ch.name}`) : "";
+            return (
+              <div key={rem.id} className="reminder-toast">
+                <div className="reminder-toast-icon">
+                  <Bell size={16} />
+                </div>
+                <div className="reminder-toast-body">
+                  <div className="reminder-toast-head">
+                    <span className="reminder-toast-title">Reminder</span>
+                    {chLabel && <span className="reminder-toast-channel">{chLabel}</span>}
+                  </div>
+                  <div className="reminder-toast-text">{rem.text}</div>
+                  {ch && (
+                    <button
+                      type="button"
+                      className="reminder-toast-link"
+                      onClick={() => {
+                        setMainView("channel");
+                        setActiveChannelId(ch.id);
+                        setOpenThreadId(null);
+                        setReminderToasts((prev) => prev.filter((t) => t.id !== rem.id));
+                      }}
+                    >
+                      Open {chLabel}
+                    </button>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  style={{ width: 22, height: 22 }}
+                  title="Dismiss reminder"
+                  onClick={() => setReminderToasts((prev) => prev.filter((t) => t.id !== rem.id))}
+                >
+                  <X size={13} />
+                </button>
+              </div>
+            );
+          })}
+        </div>
       )}
     </div>
   );

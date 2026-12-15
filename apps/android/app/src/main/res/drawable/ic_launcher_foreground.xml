@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Luminous indigo-to-cyan crossbar joining the inner legs of the "A" -->
+    <path
+        android:pathData="M40.5,64.5L67.5,64.5"
+        android:strokeLineCap="butt"
+        android:strokeWidth="6.8">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:endX="67.5"
+                android:endY="64.5"
+                android:startX="40.5"
+                android:startY="64.5"
+                android:type="linear">
+                <item android:color="#FF6366F1" android:offset="0.0" />
+                <item android:color="#FF38BDF8" android:offset="0.6" />
+                <item android:color="#FF67E8F9" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Crisp geometric "A" legs (centered inside the 66dp adaptive safe zone) -->
+    <path
+        android:pathData="M34.5,77.5L54,30.5L73.5,77.5"
+        android:strokeColor="#FFF8FAFC"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="8.2" />
+</vector>

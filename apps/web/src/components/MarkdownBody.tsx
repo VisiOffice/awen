@@ -1,16 +1,84 @@
 import type { ReactNode } from "react";
+import type { CustomEmoji } from "../lib/types";
 
 // Lightweight, XSS-safe Markdown renderer for chat messages:
 // fenced code blocks, inline code, **bold**, *italic*, ~~strike~~, https:// links,
-// plus interactive @mentions and #channels.
+// plus interactive @mentions, #channels, and custom :shortcode: workspace emoji.
 
 export interface MarkdownBodyProps {
   text: string;
   currentHandle?: string;
   knownHandles?: Set<string>;
   knownChannels?: Set<string>;
+  customEmojiMap?: Record<string, CustomEmoji>;
   onMentionClick?: (handle: string) => void;
   onChannelClick?: (channelName: string) => void;
+}
+
+export function renderEmojiGlyph(
+  emoji: string,
+  customEmojiMap?: Record<string, CustomEmoji>,
+  className = "reaction-custom-emoji",
+): ReactNode {
+  if (emoji.startsWith(":") && emoji.endsWith(":") && emoji.length > 2) {
+    const code = emoji.slice(1, -1).toLowerCase();
+    const ce = customEmojiMap?.[code];
+    if (ce) {
+      return (
+        <img
+          src={ce.image_url}
+          alt={`:${ce.shortcode}:`}
+          title={`:${ce.shortcode}:`}
+          className={className}
+          loading="lazy"
+        />
+      );
+    }
+  }
+  return emoji;
+}
+
+function renderCustomEmojiTokens(
+  text: string,
+  keyPrefix: string,
+  customEmojiMap?: Record<string, CustomEmoji>,
+): ReactNode[] {
+  if (!customEmojiMap || !text.includes(":")) {
+    return [text];
+  }
+  const emojiRe = /:([a-zA-Z0-9_-]{2,32}):/g;
+  const out: ReactNode[] = [];
+  let last = 0;
+  let m: RegExpExecArray | null;
+  let idx = 0;
+
+  while ((m = emojiRe.exec(text)) !== null) {
+    const code = m[1].toLowerCase();
+    const ce = customEmojiMap[code];
+    if (!ce) {
+      continue;
+    }
+    if (m.index > last) {
+      out.push(text.slice(last, m.index));
+    }
+    out.push(
+      <img
+        key={`${keyPrefix}-emj-${idx++}`}
+        src={ce.image_url}
+        alt={`:${ce.shortcode}:`}
+        title={`:${ce.shortcode}:`}
+        className="inline-custom-emoji"
+        loading="lazy"
+      />,
+    );
+    last = m.index + m[0].length;
+  }
+
+  if (last === 0) return [text];
+  if (last < text.length) {
+    out.push(text.slice(last));
+  }
+  return out;
 }
 
 function renderPlainWithTokens(
@@ -31,7 +99,7 @@ function renderPlainWithTokens(
     const token = m[2];
     const tokenStart = m.index + prefix.length;
     if (tokenStart > last) {
-      out.push(text.slice(last, tokenStart));
+      out.push(...renderCustomEmojiTokens(text.slice(last, tokenStart), `${keyPrefix}-ce-${idx}`, opts.customEmojiMap));
     }
     const k = `${keyPrefix}-ref-${idx++}`;
     if (token.startsWith("@")) {
@@ -77,7 +145,7 @@ function renderPlainWithTokens(
   }
 
   if (last < text.length) {
-    out.push(text.slice(last));
+    out.push(...renderCustomEmojiTokens(text.slice(last), `${keyPrefix}-ce-tail`, opts.customEmojiMap));
   }
   return out;
 }
@@ -108,7 +176,7 @@ function renderInline(
     } else if (tok.startsWith("**") && tok.endsWith("**")) {
       out.push(<strong key={k}>{renderPlainWithTokens(tok.slice(2, -2), `${k}-b`, opts)}</strong>);
     } else if (tok.startsWith("~~") && tok.endsWith("~~")) {
-      out.push(<del key={k}>{tok.slice(2, -2)}</del>);
+      out.push(<del key={k}>{renderPlainWithTokens(tok.slice(2, -2), `${k}-d`, opts)}</del>);
     } else if (tok.startsWith("*") && tok.endsWith("*")) {
       out.push(<em key={k}>{renderPlainWithTokens(tok.slice(1, -1), `${k}-e`, opts)}</em>);
     } else if (tok.startsWith("http://") || tok.startsWith("https://")) {
@@ -133,10 +201,11 @@ export function MarkdownBody({
   currentHandle,
   knownHandles,
   knownChannels,
+  customEmojiMap,
   onMentionClick,
   onChannelClick,
 }: MarkdownBodyProps) {
-  const opts = { currentHandle, knownHandles, knownChannels, onMentionClick, onChannelClick };
+  const opts = { currentHandle, knownHandles, knownChannels, customEmojiMap, onMentionClick, onChannelClick };
   const fenceRe = /```([a-zA-Z0-9_-]*)\n?([\s\S]*?)```/g;
   const blocks: ReactNode[] = [];
   let last = 0;

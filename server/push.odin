@@ -9,26 +9,34 @@ import "awen:httpclient"
 import "awen:protocol"
 
 Push_Config :: struct {
-	webhook_url:       string, // Optional generic blind-wake push relay (OSS / tests)
-	webhook_secret:    string, // Optional Bearer secret for webhook_url
-	apns_topic:        string, // iOS bundle ID, e.g. "app.visioffice.awen"
-	apns_bearer_token: string, // Optional APNs JWT/token
-	apns_sandbox:      bool,
-	fcm_project_id:    string, // Firebase project ID for FCM HTTP v1
-	fcm_bearer_token:  string, // Optional OAuth2 Bearer token for FCM HTTP v1
+	webhook_url:           string, // Optional generic blind-wake push relay (OSS / tests)
+	webhook_secret:        string, // Optional Bearer secret for webhook_url
+	apns_topic:            string, // iOS bundle ID, e.g. "app.visioffice.awen"
+	apns_bearer_token:     string, // Optional direct APNs JWT/token override
+	apns_key_id:           string, // 10-char Apple Key ID (AWEN_APNS_KEY_ID)
+	apns_team_id:          string, // 10-char Apple Team ID (AWEN_APNS_TEAM_ID)
+	apns_private_key:      string, // PEM .p8 private key contents (AWEN_APNS_PRIVATE_KEY)
+	apns_private_key_path: string, // Optional path to .p8 file (AWEN_APNS_PRIVATE_KEY_PATH)
+	apns_sandbox:          bool,
+	fcm_project_id:        string, // Firebase project ID for FCM HTTP v1
+	fcm_bearer_token:      string, // Optional OAuth2 Bearer token for FCM HTTP v1
 }
 
 push_config_enabled :: proc(cfg: Push_Config) -> bool {
-	return cfg.webhook_url != "" || cfg.apns_bearer_token != "" || (cfg.fcm_project_id != "" && cfg.fcm_bearer_token != "")
+	return cfg.webhook_url != "" ||
+		cfg.apns_bearer_token != "" ||
+		apns_config_auto_enabled(cfg) ||
+		(cfg.fcm_project_id != "" && cfg.fcm_bearer_token != "")
 }
 
 @(private)
 Push_Dispatch_Job :: struct {
-	cfg:          Push_Config,
-	workspace_id: string,
-	channel_id:   string,
-	event_seq:    i64,
-	devices:      []protocol.Push_Device,
+	cfg:              Push_Config,
+	apns_owned_token: string, // Owned ES256 JWT minted for this job (freed by worker)
+	workspace_id:     string,
+	channel_id:       string,
+	event_seq:        i64,
+	devices:          []protocol.Push_Device,
 }
 
 // Dispatches silent blind-wake push notifications to offline channel members.
@@ -37,7 +45,7 @@ push_dispatch_message_wake :: proc(srv: ^Server, msg: protocol.Message) {
 	if !push_config_enabled(srv.cfg.push) {
 		return
 	}
-	candidates := store_collect_push_targets(&srv.store, msg.workspace_id, msg.channel_id, msg.author_id, context.temp_allocator)
+	candidates := store_collect_push_targets(&srv.store, msg.workspace_id, msg.channel_id, msg.author_id, msg.body, context.temp_allocator)
 	if len(candidates) == 0 {
 		return
 	}
@@ -66,6 +74,21 @@ push_dispatch_message_wake :: proc(srv: ^Server, msg: protocol.Message) {
 
 	job := new(Push_Dispatch_Job)
 	job.cfg = srv.cfg.push
+	if job.cfg.webhook_url == "" && job.cfg.apns_bearer_token == "" {
+		has_apns := false
+		for d in offline {
+			if d.platform == "apns" {
+				has_apns = true
+				break
+			}
+		}
+		if has_apns {
+			if tok, ok := push_resolve_apns_bearer(job.cfg, &srv.apns_signer, allocator = context.allocator); ok {
+				job.apns_owned_token = tok
+				job.cfg.apns_bearer_token = tok
+			}
+		}
+	}
 	job.workspace_id = strings.clone(msg.workspace_id)
 	job.channel_id = strings.clone(msg.channel_id)
 	job.event_seq = msg.seq
@@ -84,6 +107,9 @@ push_dispatch_worker :: proc(job: ^Push_Dispatch_Job) {
 			delete(d.device_token)
 		}
 		delete(job.devices)
+		if job.apns_owned_token != "" {
+			delete(job.apns_owned_token)
+		}
 		delete(job.workspace_id)
 		delete(job.channel_id)
 		free(job)

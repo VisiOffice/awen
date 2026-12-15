@@ -987,22 +987,25 @@ store_list_push_devices :: proc(s: ^Store, actor: protocol.Actor, allocator := c
 }
 
 // Collects all registered push devices for actors who can access `channel_id`,
-// excluding `exclude_actor_id` (the message author).
+// excluding `exclude_actor_id` (the message author), while honoring DND and
+// per-channel notification preferences ("all" | "mentions" | "muted").
 store_collect_push_targets :: proc(
 	s: ^Store,
 	workspace_id: string,
 	channel_id: string,
 	exclude_actor_id: string,
+	message_body := "",
 	allocator := context.temp_allocator,
 ) -> []protocol.Push_Device {
 	sync.mutex_lock(&s.mu)
 	defer sync.mutex_unlock(&s.mu)
 
-	out := make([dynamic]protocol.Push_Device, allocator)
+	out := make([dynamic]protocol.Push_Device, 0, 8, allocator)
 	ch, ch_ok := s.channels[channel_id]
 	if !ch_ok || ch.workspace_id != workspace_id {
 		return out[:]
 	}
+	now := protocol.now_unix()
 	for _, pd in s.push_devices {
 		if pd.actor_id == exclude_actor_id {
 			continue
@@ -1011,9 +1014,22 @@ store_collect_push_targets :: proc(
 		if !a_ok || act.status != "active" || act.workspace_id != workspace_id {
 			continue
 		}
-		if can_access_channel_locked(s, act, ch) {
-			append(&out, pd)
+		if !can_access_channel_locked(s, act, ch) {
+			continue
 		}
+		if act.dnd_until > now {
+			continue
+		}
+		level := channel_notif_level_locked(s, act.id, ch.id)
+		if level == "muted" {
+			continue
+		}
+		if level == "mentions" {
+			if ch.kind != "dm" && !message_mentions_actor_or_broadcast(message_body, act.handle) {
+				continue
+			}
+		}
+		append(&out, pd)
 	}
 	return out[:]
 }

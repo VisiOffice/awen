@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Bot, Hash, Lock, MessageCircle, Search, X } from "lucide-react";
+import { Bot, Hash, Lock, MessageCircle, Search, Users, X } from "lucide-react";
 import type { Actor, Channel } from "../lib/types";
 
 export type QuickSwitcherMode = "all" | "dm";
@@ -14,6 +14,7 @@ interface QuickSwitcherModalProps {
   draftChannelIds: Set<string>;
   onSelectChannel: (channelId: string) => void;
   onStartDm: (actor: Actor) => void;
+  onOpenNewDm?: () => void;
   onSearchMessages: (query: string) => void;
   onClose: () => void;
 }
@@ -53,6 +54,7 @@ export function QuickSwitcherModal({
   draftChannelIds,
   onSelectChannel,
   onStartDm,
+  onOpenNewDm,
   onSearchMessages,
   onClose,
 }: QuickSwitcherModalProps) {
@@ -92,7 +94,15 @@ export function QuickSwitcherModal({
         kind: "channel",
         channel: ch,
         label: ch.kind === "dm" || ch.kind === "group_dm" ? ch.name : `#${ch.name}`,
-        sub: ch.topic || (ch.kind === "dm" ? "Direct message" : ch.kind === "private" ? "Private channel" : "Channel"),
+        sub:
+          ch.topic ||
+          (ch.kind === "group_dm"
+            ? "Group DM"
+            : ch.kind === "dm"
+              ? "Direct message"
+              : ch.kind === "private"
+                ? "Private channel"
+                : "Channel"),
         unread: unreadByChannel[ch.id] ?? 0,
         hasDraft: draftChannelIds.has(ch.id),
       });
@@ -180,6 +190,20 @@ export function QuickSwitcherModal({
               }
             }}
           />
+          {onOpenNewDm && (
+            <button
+              type="button"
+              className="btn btn-sm switcher-new-dm-btn"
+              onClick={() => {
+                onClose();
+                onOpenNewDm();
+              }}
+              title="Start a 1:1 or multi-person Group DM"
+            >
+              <Users size={13} />
+              <span>New Group DM</span>
+            </button>
+          )}
           <button type="button" className="icon-btn" onClick={onClose} title="Close (Esc)">
             <X size={15} />
           </button>
@@ -204,7 +228,9 @@ export function QuickSwitcherModal({
                 >
                   <span className="switcher-row-left">
                     {item.kind === "channel" ? (
-                      item.channel.kind === "dm" || item.channel.kind === "group_dm" ? (
+                      item.channel.kind === "group_dm" ? (
+                        <Users size={14} color="var(--text-secondary)" />
+                      ) : item.channel.kind === "dm" ? (
                         <MessageCircle size={14} color="var(--text-secondary)" />
                       ) : item.channel.kind === "private" ? (
                         <Lock size={14} color="var(--text-secondary)" />

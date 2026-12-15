@@ -48,4 +48,26 @@ class ModelsTest {
         assertEquals(42L, wake?.eventSeq)
         assertNull(BlindWakeHandler.parse(mapOf("other" to "value")))
     }
+
+    @Test
+    fun parseBlindWakeJsonPayload() {
+        val wakeBool = BlindWakeHandler.parseJson(
+            """{"awen_wake":true,"blind_wake":true,"workspace_id":"ws_9","channel_id":"ch_7","event_seq":108}""",
+        )
+        assertNotNull(wakeBool)
+        assertEquals("ws_9", wakeBool?.workspaceId)
+        assertEquals("ch_7", wakeBool?.channelId)
+        assertEquals(108L, wakeBool?.eventSeq)
+
+        val wakeStr = BlindWakeHandler.parseJson(
+            """{"awen_wake":"1","workspace_id":"ws_2","channel_id":"ch_3","event_seq":"55"}""",
+        )
+        assertNotNull(wakeStr)
+        assertEquals("ws_2", wakeStr?.workspaceId)
+        assertEquals("ch_3", wakeStr?.channelId)
+        assertEquals(55L, wakeStr?.eventSeq)
+
+        assertNull(BlindWakeHandler.parseJson("""{"awen_wake":false,"workspace_id":"ws_1","channel_id":"ch_1"}"""))
+        assertNull(BlindWakeHandler.parseJson("not-json"))
+    }
 }

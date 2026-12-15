@@ -36,7 +36,21 @@ export interface Actor {
   status: "active" | "revoked";
   status_text?: string;
   status_emoji?: string;
+  dnd_until?: number;
   created_at: number;
+}
+
+export type ChannelNotifLevel = "all" | "mentions" | "muted";
+
+export interface ChannelNotifPref {
+  channel_id: string;
+  level: ChannelNotifLevel;
+  updated_at: number;
+}
+
+export interface NotificationPrefsResponse {
+  dnd_until: number;
+  channels: ChannelNotifPref[];
 }
 
 export interface Channel {
@@ -75,6 +89,14 @@ export interface UploadResponse {
   download_url: string;
 }
 
+export interface LinkUnfurl {
+  url: string;
+  title?: string;
+  description?: string;
+  site_name?: string;
+  image_url?: string;
+}
+
 export interface Message {
   id: string;
   seq: number;
@@ -90,6 +112,7 @@ export interface Message {
   thread_participant_ids?: string[];
   attachments?: Attachment[];
   reactions?: Reaction[];
+  unfurls?: LinkUnfurl[];
   edited_at?: number;
   deleted_at?: number;
   created_at: number;
@@ -125,11 +148,50 @@ export interface BookmarkItem {
   message: Message;
 }
 
+export interface Reminder {
+  id: string;
+  workspace_id: string;
+  channel_id: string;
+  actor_id: string;
+  text: string;
+  remind_at: number;
+  delivered_at?: number;
+  created_at: number;
+}
+
+export interface ScheduledMessage {
+  id: string;
+  workspace_id: string;
+  channel_id: string;
+  thread_root_id?: string;
+  author_id: string;
+  body: string;
+  send_at: number;
+  sent_at?: number;
+  canceled_at?: number;
+  created_at: number;
+}
+
 export interface Reaction {
   message_id: string;
   actor_id: string;
   emoji: string;
   created_at: number;
+}
+
+export interface CustomEmoji {
+  id: string;
+  workspace_id: string;
+  shortcode: string;
+  object_key?: string;
+  image_url: string;
+  created_by: string;
+  created_at: number;
+}
+
+export interface CreateCustomEmojiResponse {
+  emoji: CustomEmoji;
+  upload_url?: string;
 }
 
 export interface ChannelPin {

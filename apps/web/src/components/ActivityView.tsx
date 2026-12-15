@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { AtSign, Bell, Bot, Hash, Lock, MessageCircle, PanelLeft, RefreshCw, Smile } from "lucide-react";
-import type { ActivityItem, Actor } from "../lib/types";
-import { MarkdownBody } from "./MarkdownBody";
+import type { ActivityItem, Actor, CustomEmoji } from "../lib/types";
+import { MarkdownBody, renderEmojiGlyph } from "./MarkdownBody";
 
 type ActivityFilter = "all" | "mention" | "reaction";
 
@@ -12,6 +12,7 @@ interface ActivityViewProps {
   currentHandle?: string;
   knownHandles?: Set<string>;
   knownChannels?: Set<string>;
+  customEmojiMap?: Record<string, CustomEmoji>;
   sidebarCollapsed: boolean;
   onShowSidebar: () => void;
   onRefresh: () => void;
@@ -41,6 +42,7 @@ export function ActivityView({
   currentHandle,
   knownHandles,
   knownChannels,
+  customEmojiMap,
   sidebarCollapsed,
   onShowSidebar,
   onRefresh,
@@ -174,7 +176,9 @@ export function ActivityView({
                       </span>
                     ) : (
                       <span className="activity-kind-badge reaction">
-                        <span className="activity-emoji-badge">{item.emoji || "👍"}</span>
+                        <span className="activity-emoji-badge">
+                          {renderEmojiGlyph(item.emoji || "👍", customEmojiMap)}
+                        </span>
                         Reaction
                       </span>
                     )}
@@ -231,6 +235,7 @@ export function ActivityView({
                             currentHandle={currentHandle}
                             knownHandles={knownHandles}
                             knownChannels={knownChannels}
+                            customEmojiMap={customEmojiMap}
                             onMentionClick={onMentionClick}
                             onChannelClick={onChannelClick}
                           />

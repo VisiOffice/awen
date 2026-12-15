@@ -18,9 +18,10 @@ import {
   X,
 } from "lucide-react";
 import type { AwenApi } from "../lib/api";
-import type { Actor, Attachment, Channel, Message, Reaction } from "../lib/types";
+import type { Actor, Attachment, Channel, CustomEmoji, Message, Reaction } from "../lib/types";
 import { EmojiPicker } from "./EmojiPicker";
-import { MarkdownBody } from "./MarkdownBody";
+import { MarkdownBody, renderEmojiGlyph } from "./MarkdownBody";
+import { UnfurlCards } from "./UnfurlCards";
 
 interface ThreadPanelProps {
   api: AwenApi;
@@ -35,11 +36,16 @@ interface ThreadPanelProps {
   onClearDraft: (rootId: string) => void;
   pendingAttachments: Attachment[];
   onPendingAttachmentsChange: (rootId: string, updater: (prev: Attachment[]) => Attachment[]) => void;
+  customEmoji?: CustomEmoji[];
+  customEmojiMap?: Record<string, CustomEmoji>;
+  onOpenManageCustomEmoji?: () => void;
   onMentionClick?: (handle: string) => void;
   onChannelClick?: (channelName: string) => void;
   onToggleReaction: (msgId: string, emoji: string) => Promise<void>;
   onEditMessage: (msgId: string, body: string) => Promise<void>;
   onDeleteMessage: (msgId: string) => Promise<void>;
+  onDismissUnfurls?: (msgId: string, channelId: string) => Promise<void>;
+  onOpenImage?: (attachment: Attachment) => void;
   onSendReply: (
     body: string,
     opts: { also_send_to_channel: boolean; attachment_ids: string[] },
@@ -71,11 +77,16 @@ export function ThreadPanel({
   onClearDraft,
   pendingAttachments,
   onPendingAttachmentsChange,
+  customEmoji,
+  customEmojiMap,
+  onOpenManageCustomEmoji,
   onMentionClick,
   onChannelClick,
   onToggleReaction,
   onEditMessage,
   onDeleteMessage,
+  onDismissUnfurls,
+  onOpenImage,
   onSendReply,
   onClose,
 }: ThreadPanelProps) {
@@ -310,6 +321,7 @@ export function ThreadPanel({
             msg.body && (
               <MarkdownBody
                 text={msg.body}
+                customEmojiMap={customEmojiMap}
                 onMentionClick={onMentionClick}
                 onChannelClick={onChannelClick}
               />
@@ -326,6 +338,13 @@ export function ThreadPanel({
                     target="_blank"
                     rel="noreferrer"
                     className="attachment-image-link"
+                    title={att.filename}
+                    onClick={(e) => {
+                      if (onOpenImage && !e.metaKey && !e.ctrlKey && !e.shiftKey) {
+                        e.preventDefault();
+                        onOpenImage(att);
+                      }
+                    }}
                   >
                     <img src={att.download_url} alt={att.filename} loading="lazy" />
                   </a>
@@ -346,6 +365,13 @@ export function ThreadPanel({
             </div>
           )}
 
+          {msg.unfurls && msg.unfurls.length > 0 && (
+            <UnfurlCards
+              unfurls={msg.unfurls}
+              onDismiss={onDismissUnfurls ? () => onDismissUnfurls(msg.id, msg.channel_id) : undefined}
+            />
+          )}
+
           {grouped.size > 0 && (
             <div className="message-footer">
               {Array.from(grouped.entries()).map(([emoji, info]) => (
@@ -353,9 +379,10 @@ export function ThreadPanel({
                   key={emoji}
                   type="button"
                   className={`reaction-pill ${info.mine ? "mine" : ""}`}
+                  title={emoji}
                   onClick={() => void onToggleReaction(msg.id, emoji)}
                 >
-                  <span>{emoji}</span>
+                  <span className="reaction-emoji-glyph">{renderEmojiGlyph(emoji, customEmojiMap)}</span>
                   <span>{info.count}</span>
                 </button>
               ))}
@@ -402,6 +429,8 @@ export function ThreadPanel({
           {isEmojiOpen && (
             <EmojiPicker
               align="right"
+              customEmoji={customEmoji}
+              onOpenManageCustom={onOpenManageCustomEmoji}
               onSelect={(emoji) => void onToggleReaction(msg.id, emoji)}
               onClose={() => setEmojiTarget(null)}
             />
@@ -449,7 +478,13 @@ export function ThreadPanel({
       <div className="composer-wrap" style={{ padding: 12 }}>
         {emojiTarget?.kind === "composer" && (
           <div className="composer-emoji-anchor">
-            <EmojiPicker align="left" onSelect={insertEmoji} onClose={() => setEmojiTarget(null)} />
+            <EmojiPicker
+              align="left"
+              customEmoji={customEmoji}
+              onOpenManageCustom={onOpenManageCustomEmoji}
+              onSelect={insertEmoji}
+              onClose={() => setEmojiTarget(null)}
+            />
           </div>
         )}
 

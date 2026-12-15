@@ -33,6 +33,7 @@ Commands:
   awen search <workspace_id> <query...>
   awen jam start <channel_id> [title]
   awen jam transcripts <jam_id>
+  awen import slack <workspace_id> <export_dir_or_zip>
   awen mcp                                     Start MCP JSON-RPC 2.0 server over stdio`)
 }
 
@@ -191,6 +192,13 @@ main :: proc() {
 			emit_and_exit(st, body, err)
 		}
 		fmt.eprintln(`{"error":"usage: awen jam start <channel_id> [title] | awen jam transcripts <jam_id>"}`)
+		os.exit(1)
+
+	case "import":
+		if len(args) >= 4 && args[1] == "slack" {
+			os.exit(run_import_slack(client, args[2], args[3]))
+		}
+		fmt.eprintln(`{"error":"usage: awen import slack <workspace_id> <export_dir_or_zip>"}`)
 		os.exit(1)
 
 	case:

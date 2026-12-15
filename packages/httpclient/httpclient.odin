@@ -15,8 +15,10 @@ Response :: struct {
 
 @(private)
 Write_State :: struct {
-	buf: ^[dynamic]byte,
-	ctx: runtime.Context,
+	buf:       ^[dynamic]byte,
+	ctx:       runtime.Context,
+	max_bytes: int,
+	truncated: bool,
 }
 
 @(private)
@@ -27,8 +29,17 @@ write_callback :: proc "c" (ptr: rawptr, size: c.size_t, nmemb: c.size_t, userda
 	}
 	st := cast(^Write_State)userdata
 	context = st.ctx
-	// Cap response size at 4 MiB to prevent unbounded memory growth from untrusted upstream.
-	if len(st.buf) + total > 4 * 1024 * 1024 {
+	// Cap response size (default 4 MiB) to prevent unbounded memory growth from untrusted upstream.
+	limit := st.max_bytes if st.max_bytes > 0 else 4 * 1024 * 1024
+	remaining := limit - len(st.buf)
+	if remaining <= 0 {
+		st.truncated = true
+		return 0
+	}
+	if total > remaining {
+		src := ([^]byte)(ptr)[:remaining]
+		append(st.buf, ..src)
+		st.truncated = true
 		return 0
 	}
 	src := ([^]byte)(ptr)[:total]
@@ -49,6 +60,7 @@ do_request :: proc(
 	body: string = "",
 	timeout_secs: int = 10,
 	allocator := context.temp_allocator,
+	max_bytes: int = 4 * 1024 * 1024,
 ) -> Response {
 	handle := curl.easy_init()
 	if handle == nil {
@@ -57,7 +69,7 @@ do_request :: proc(
 	defer curl.easy_cleanup(handle)
 
 	buf := make([dynamic]byte, 0, 2048, allocator)
-	state := Write_State{buf = &buf, ctx = context}
+	state := Write_State{buf = &buf, ctx = context, max_bytes = max_bytes}
 
 	curl_url := strings.clone_to_cstring(url, context.temp_allocator)
 	curl.easy_setopt(handle, .URL, curl_url)
@@ -88,7 +100,7 @@ do_request :: proc(
 	}
 
 	res := curl.easy_perform(handle)
-	if res != .E_OK {
+	if res != .E_OK && !(res == .E_WRITE_ERROR && state.truncated) {
 		return Response{err = fmt.aprintf("curl perform failed: %v", res, allocator = allocator)}
 	}
 
@@ -97,8 +109,14 @@ do_request :: proc(
 	return Response{status = int(code), body = string(buf[:])}
 }
 
-get :: proc(url: string, headers: []string = nil, timeout_secs: int = 10, allocator := context.temp_allocator) -> Response {
-	return do_request("GET", url, headers, "", timeout_secs, allocator)
+get :: proc(
+	url: string,
+	headers: []string = nil,
+	timeout_secs: int = 10,
+	allocator := context.temp_allocator,
+	max_bytes: int = 4 * 1024 * 1024,
+) -> Response {
+	return do_request("GET", url, headers, "", timeout_secs, allocator, max_bytes)
 }
 
 post :: proc(

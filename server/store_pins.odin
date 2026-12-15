@@ -24,6 +24,7 @@ hydrate_pinned_item_locked :: proc(
 	hydrated := msg
 	hydrated.attachments = resolve_message_attachments_locked(s, msg.id, s3_cfg, allocator)
 	hydrated.reactions = resolve_message_reactions_locked(s, msg.id, allocator)
+	hydrated.unfurls = resolve_message_unfurls_locked(s, msg.id, allocator)
 	if hydrated.reply_count > 0 {
 		hydrated.thread_participant_ids = resolve_thread_participants_locked(s, msg.id, 4, allocator)
 	}

@@ -7,7 +7,7 @@ import "core:fmt"
 import "core:strings"
 import "core:time"
 
-VERSION :: "0.1.0"
+VERSION :: "0.2.0"
 
 Workspace :: struct {
 	id:                  string `json:"id"`,
@@ -66,7 +66,14 @@ Actor :: struct {
 	status:         string `json:"status"`, // "active" | "revoked"
 	status_text:    string `json:"status_text,omitempty"`,
 	status_emoji:   string `json:"status_emoji,omitempty"`,
+	dnd_until:      i64    `json:"dnd_until,omitempty"`,
 	created_at:     i64    `json:"created_at"`,
+}
+
+Channel_Notif_Pref :: struct {
+	channel_id: string `json:"channel_id"`,
+	level:      string `json:"level"`, // "all" | "mentions" | "muted"
+	updated_at: i64    `json:"updated_at"`,
 }
 
 Channel :: struct {
@@ -100,24 +107,33 @@ Attachment :: struct {
 	created_at:   i64    `json:"created_at"`,
 }
 
+Link_Unfurl :: struct {
+	url:         string `json:"url"`,
+	title:       string `json:"title,omitempty"`,
+	description: string `json:"description,omitempty"`,
+	site_name:   string `json:"site_name,omitempty"`,
+	image_url:   string `json:"image_url,omitempty"`,
+}
+
 Message :: struct {
-	id:                     string       `json:"id"`,
-	seq:                    i64          `json:"seq"`,
-	workspace_id:           string       `json:"workspace_id"`,
-	channel_id:             string       `json:"channel_id"`,
-	thread_root_id:         string       `json:"thread_root_id,omitempty"`,
-	also_send_to_channel:   bool         `json:"also_send_to_channel,omitempty"`,
-	author_id:              string       `json:"author_id"`,
-	body:                   string       `json:"body"`,
-	client_nonce:           string       `json:"client_nonce,omitempty"`,
-	reply_count:            i32          `json:"reply_count"`,
-	last_reply_at:          i64          `json:"last_reply_at,omitempty"`,
-	thread_participant_ids: []string     `json:"thread_participant_ids,omitempty"`,
-	attachments:            []Attachment `json:"attachments,omitempty"`,
-	reactions:              []Reaction   `json:"reactions,omitempty"`,
-	edited_at:              i64          `json:"edited_at,omitempty"`,
-	deleted_at:             i64          `json:"deleted_at,omitempty"`,
-	created_at:             i64          `json:"created_at"`,
+	id:                     string        `json:"id"`,
+	seq:                    i64           `json:"seq"`,
+	workspace_id:           string        `json:"workspace_id"`,
+	channel_id:             string        `json:"channel_id"`,
+	thread_root_id:         string        `json:"thread_root_id,omitempty"`,
+	also_send_to_channel:   bool          `json:"also_send_to_channel,omitempty"`,
+	author_id:              string        `json:"author_id"`,
+	body:                   string        `json:"body"`,
+	client_nonce:           string        `json:"client_nonce,omitempty"`,
+	reply_count:            i32           `json:"reply_count"`,
+	last_reply_at:          i64           `json:"last_reply_at,omitempty"`,
+	thread_participant_ids: []string      `json:"thread_participant_ids,omitempty"`,
+	attachments:            []Attachment  `json:"attachments,omitempty"`,
+	reactions:              []Reaction    `json:"reactions,omitempty"`,
+	unfurls:                []Link_Unfurl `json:"unfurls,omitempty"`,
+	edited_at:              i64           `json:"edited_at,omitempty"`,
+	deleted_at:             i64           `json:"deleted_at,omitempty"`,
+	created_at:             i64           `json:"created_at"`,
 }
 
 Thread_Summary :: struct {
@@ -150,11 +166,45 @@ Bookmark_Item :: struct {
 	message:      Message `json:"message"`,
 }
 
+Reminder :: struct {
+	id:           string `json:"id"`,
+	workspace_id: string `json:"workspace_id"`,
+	channel_id:   string `json:"channel_id"`,
+	actor_id:     string `json:"actor_id"`,
+	text:         string `json:"text"`,
+	remind_at:    i64    `json:"remind_at"`,
+	delivered_at: i64    `json:"delivered_at,omitempty"`,
+	created_at:   i64    `json:"created_at"`,
+}
+
+Scheduled_Message :: struct {
+	id:             string `json:"id"`,
+	workspace_id:   string `json:"workspace_id"`,
+	channel_id:     string `json:"channel_id"`,
+	thread_root_id: string `json:"thread_root_id,omitempty"`,
+	author_id:      string `json:"author_id"`,
+	body:           string `json:"body"`,
+	send_at:        i64    `json:"send_at"`,
+	sent_at:        i64    `json:"sent_at,omitempty"`,
+	canceled_at:    i64    `json:"canceled_at,omitempty"`,
+	created_at:     i64    `json:"created_at"`,
+}
+
 Reaction :: struct {
 	message_id: string `json:"message_id"`,
 	actor_id:   string `json:"actor_id"`,
 	emoji:      string `json:"emoji"`,
 	created_at: i64    `json:"created_at"`,
+}
+
+Custom_Emoji :: struct {
+	id:           string `json:"id"`,
+	workspace_id: string `json:"workspace_id"`,
+	shortcode:    string `json:"shortcode"`,
+	object_key:   string `json:"object_key,omitempty"`,
+	image_url:    string `json:"image_url"`,
+	created_by:   string `json:"created_by"`,
+	created_at:   i64    `json:"created_at"`,
 }
 
 Channel_Pin :: struct {
@@ -233,6 +283,54 @@ Search_Hit :: struct {
 	label:      string `json:"label,omitempty"`,
 	snippet:    string `json:"snippet"`,
 	created_at: i64    `json:"created_at"`,
+}
+
+Slack_Import_User :: struct {
+	id:           string `json:"id"`,
+	handle:       string `json:"handle,omitempty"`,
+	name:         string `json:"name,omitempty"`,
+	display_name: string `json:"display_name,omitempty"`,
+	real_name:    string `json:"real_name,omitempty"`,
+	email:        string `json:"email,omitempty"`,
+	avatar_url:   string `json:"avatar_url,omitempty"`,
+	is_bot:       bool   `json:"is_bot,omitempty"`,
+}
+
+Slack_Import_Channel :: struct {
+	id:         string   `json:"id,omitempty"`,
+	name:       string   `json:"name"`,
+	topic:      string   `json:"topic,omitempty"`,
+	purpose:    string   `json:"purpose,omitempty"`,
+	is_private: bool     `json:"is_private,omitempty"`,
+	members:    []string `json:"members,omitempty"`,
+}
+
+Slack_Import_Reaction :: struct {
+	name:  string   `json:"name"`,
+	users: []string `json:"users,omitempty"`,
+}
+
+Slack_Import_Message :: struct {
+	ts:        string                  `json:"ts"`,
+	thread_ts: string                  `json:"thread_ts,omitempty"`,
+	user:      string                  `json:"user,omitempty"`,
+	text:      string                  `json:"text"`,
+	reactions: []Slack_Import_Reaction `json:"reactions,omitempty"`,
+}
+
+Slack_Import_Request :: struct {
+	users:    []Slack_Import_User               `json:"users,omitempty"`,
+	channels: []Slack_Import_Channel            `json:"channels,omitempty"`,
+	messages: map[string][]Slack_Import_Message `json:"messages,omitempty"`,
+}
+
+Slack_Import_Result :: struct {
+	channels_created:   int `json:"channels_created"`,
+	actors_created:     int `json:"actors_created"`,
+	messages_imported:  int `json:"messages_imported"`,
+	replies_imported:   int `json:"replies_imported"`,
+	reactions_imported: int `json:"reactions_imported"`,
+	skipped:            int `json:"skipped"`,
 }
 
 now_unix :: proc() -> i64 {

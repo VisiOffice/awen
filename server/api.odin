@@ -146,6 +146,18 @@ infer_workspace_from_path :: proc(srv: ^Server, segs: []string) -> string {
 			if m, ok := srv.store.messages[segs[3]]; ok {
 				return m.workspace_id
 			}
+		} else if len(segs) >= 4 && segs[2] == "reminders" {
+			sync.mutex_lock(&srv.store.mu)
+			defer sync.mutex_unlock(&srv.store.mu)
+			if rem, ok := srv.store.reminders[segs[3]]; ok {
+				return rem.workspace_id
+			}
+		} else if len(segs) >= 4 && segs[2] == "scheduled" {
+			sync.mutex_lock(&srv.store.mu)
+			defer sync.mutex_unlock(&srv.store.mu)
+			if sm, ok := srv.store.scheduled_messages[segs[3]]; ok {
+				return sm.workspace_id
+			}
 		}
 	case "jams":
 		sync.mutex_lock(&srv.store.mu)
@@ -291,12 +303,78 @@ dispatch_api :: proc(srv: ^Server, req: Http_Request) -> Http_Response {
 		return json_response(200, updated)
 	}
 
+	if req.method == "GET" && req.path == "/v1/me/notifications" {
+		dnd_until, ch_prefs := store_get_notification_prefs(&srv.store, actor)
+		Resp :: struct {
+			dnd_until: i64                           `json:"dnd_until"`,
+			channels:  []protocol.Channel_Notif_Pref `json:"channels"`,
+		}
+		return json_response(200, Resp{dnd_until = dnd_until, channels = ch_prefs})
+	}
+
+	if req.method == "PATCH" && req.path == "/v1/me/dnd" {
+		val, perr := json.parse(transmute([]byte)req.body, allocator = context.temp_allocator)
+		if perr != .None {
+			return json_error(400, "invalid JSON body")
+		}
+		obj, is_obj := val.(json.Object)
+		if !is_obj {
+			return json_error(400, "JSON object expected")
+		}
+		has_dnd := false
+		target_until: i64 = 0
+		if dv, ok := obj["dnd_until"]; ok {
+			if di, iok := dv.(json.Integer); iok {
+				has_dnd = true
+				target_until = i64(di)
+			} else if df, fok := dv.(json.Float); fok {
+				has_dnd = true
+				target_until = i64(df)
+			} else {
+				return json_error(400, "dnd_until must be an integer")
+			}
+		} else if mv, mok := obj["minutes"]; mok {
+			mins: i64 = 0
+			if mi, iok := mv.(json.Integer); iok {
+				has_dnd = true
+				mins = i64(mi)
+			} else if mf, fok := mv.(json.Float); fok {
+				has_dnd = true
+				mins = i64(mf)
+			} else {
+				return json_error(400, "minutes must be an integer")
+			}
+			if mins > 0 {
+				target_until = protocol.now_unix() + mins * 60
+			} else {
+				target_until = 0
+			}
+		}
+		if !has_dnd {
+			return json_error(400, "dnd_until or minutes is required")
+		}
+		updated, evt, serr := store_set_actor_dnd(&srv.store, actor, target_until)
+		if serr != "" {
+			return json_error(400, serr)
+		}
+		hub_broadcast_event(&srv.hub, evt)
+		return json_response(200, updated)
+	}
+
 	if segs[1] == "me" && len(segs) >= 3 && segs[2] == "push-devices" {
 		return handle_push_devices_route(srv, req, auth_ctx, segs)
 	}
 
 	if segs[1] == "me" && len(segs) >= 3 && segs[2] == "bookmarks" {
 		return handle_bookmarks_route(srv, req, actor, segs)
+	}
+
+	if segs[1] == "me" && len(segs) >= 3 && segs[2] == "reminders" {
+		return handle_reminders_route(srv, req, actor, segs)
+	}
+
+	if segs[1] == "me" && len(segs) >= 3 && segs[2] == "scheduled" {
+		return handle_scheduled_route(srv, req, actor, segs)
 	}
 
 	switch segs[1] {
@@ -382,6 +460,62 @@ handle_bookmarks_route :: proc(srv: ^Server, req: Http_Request, actor: protocol.
 	if len(segs) == 4 && req.method == "DELETE" {
 		if !store_remove_bookmark(&srv.store, actor, segs[3]) {
 			return json_error(404, "bookmark not found")
+		}
+		Ok :: struct {
+			ok: bool `json:"ok"`,
+		}
+		return json_response(200, Ok{ok = true})
+	}
+	return json_error(404, "not found")
+}
+
+@(private)
+handle_reminders_route :: proc(srv: ^Server, req: Http_Request, actor: protocol.Actor, segs: []string) -> Http_Response {
+	if len(segs) == 3 && req.method == "GET" {
+		Resp :: struct {
+			reminders: []protocol.Reminder `json:"reminders"`,
+		}
+		return json_response(200, Resp{reminders = store_list_reminders(&srv.store, actor)})
+	}
+	if len(segs) == 3 && req.method == "POST" {
+		Body :: struct {
+			channel_id: string `json:"channel_id"`,
+			text:       string `json:"text"`,
+			remind_at:  i64    `json:"remind_at"`,
+		}
+		b: Body
+		if err := json.unmarshal(transmute([]byte)req.body, &b, allocator = context.temp_allocator); err != nil {
+			return json_error(400, "invalid JSON body")
+		}
+		rem, serr := store_create_reminder(&srv.store, actor, b.channel_id, b.text, b.remind_at)
+		if serr != "" {
+			return json_error(404 if serr == "channel not found" else 400, serr)
+		}
+		return json_response(201, rem)
+	}
+	if len(segs) == 4 && req.method == "DELETE" {
+		if !store_delete_reminder(&srv.store, actor, segs[3]) {
+			return json_error(404, "reminder not found")
+		}
+		Ok :: struct {
+			ok: bool `json:"ok"`,
+		}
+		return json_response(200, Ok{ok = true})
+	}
+	return json_error(404, "not found")
+}
+
+@(private)
+handle_scheduled_route :: proc(srv: ^Server, req: Http_Request, actor: protocol.Actor, segs: []string) -> Http_Response {
+	if len(segs) == 3 && req.method == "GET" {
+		Resp :: struct {
+			scheduled_messages: []protocol.Scheduled_Message `json:"scheduled_messages"`,
+		}
+		return json_response(200, Resp{scheduled_messages = store_list_scheduled_messages(&srv.store, actor)})
+	}
+	if len(segs) == 4 && req.method == "DELETE" {
+		if !store_cancel_scheduled_message(&srv.store, actor, segs[3]) {
+			return json_error(404, "scheduled message not found")
 		}
 		Ok :: struct {
 			ok: bool `json:"ok"`,
@@ -540,6 +674,25 @@ handle_workspaces_route :: proc(srv: ^Server, req: Http_Request, actor: protocol
 			return json_response(200, Resp{hits = store_search(&srv.store, actor, ws_id, q, ch_filter)})
 		}
 
+	case "import":
+		if req.method == "POST" && len(segs) == 5 && segs[4] == "slack" {
+			payload: protocol.Slack_Import_Request
+			if err := json.unmarshal(transmute([]byte)req.body, &payload, allocator = context.temp_allocator); err != nil {
+				return json_error(400, "invalid JSON body")
+			}
+			res, serr := store_import_slack(&srv.store, actor, ws_id, payload)
+			if serr != "" {
+				status := 400
+				if strings.has_prefix(serr, "forbidden") {
+					status = 403
+				} else if strings.contains(serr, "not found") {
+					status = 404
+				}
+				return json_error(status, serr)
+			}
+			return json_response(200, res)
+		}
+
 	case "events":
 		if req.method == "GET" && len(segs) == 4 {
 			after_seq: i64 = 0
@@ -558,6 +711,82 @@ handle_workspaces_route :: proc(srv: ^Server, req: Http_Request, actor: protocol
 				events: []protocol.Event `json:"events"`,
 			}
 			return json_response(200, Resp{events = store_list_events(&srv.store, actor, ws_id, after_seq, limit)})
+		}
+
+	case "emoji":
+		if req.method == "GET" && len(segs) == 4 {
+			items, serr := store_list_custom_emoji(&srv.store, actor, ws_id, srv.cfg.s3)
+			if serr != "" {
+				return json_error(403 if strings.has_prefix(serr, "forbidden") else 400, serr)
+			}
+			Resp :: struct {
+				emoji: []protocol.Custom_Emoji `json:"emoji"`,
+			}
+			return json_response(200, Resp{emoji = items})
+		}
+		if req.method == "POST" && len(segs) == 4 {
+			Body :: struct {
+				shortcode: string `json:"shortcode"`,
+				image_url: string `json:"image_url"`,
+				filename:  string `json:"filename"`,
+				mime_type: string `json:"mime_type"`,
+				byte_size: i64    `json:"byte_size"`,
+			}
+			b: Body
+			if err := json.unmarshal(transmute([]byte)req.body, &b, allocator = context.temp_allocator); err != nil {
+				return json_error(400, "invalid JSON body")
+			}
+			res, evt, serr := store_create_custom_emoji(
+				&srv.store,
+				actor,
+				ws_id,
+				b.shortcode,
+				b.image_url,
+				b.filename,
+				b.mime_type,
+				b.byte_size,
+				srv.cfg.s3,
+			)
+			if serr != "" {
+				status := 400
+				if strings.has_prefix(serr, "forbidden") {
+					status = 403
+				} else if strings.has_prefix(serr, "duplicate") {
+					status = 409
+				} else if strings.has_prefix(serr, "workspace not found") {
+					status = 404
+				}
+				return json_error(status, serr)
+			}
+			hub_broadcast_event(&srv.hub, evt)
+			return json_response(201, res)
+		}
+		if req.method == "DELETE" && len(segs) == 5 {
+			sc := url_decode(segs[4], context.temp_allocator)
+			removed, evt, serr := store_delete_custom_emoji(&srv.store, actor, ws_id, sc)
+			if serr != "" {
+				status := 404
+				if strings.has_prefix(serr, "forbidden") {
+					status = 403
+				}
+				return json_error(status, serr)
+			}
+			hub_broadcast_event(&srv.hub, evt)
+			Del_Resp :: struct {
+				ok:           bool   `json:"ok"`,
+				id:           string `json:"id"`,
+				workspace_id: string `json:"workspace_id"`,
+				shortcode:    string `json:"shortcode"`,
+			}
+			return json_response(
+				200,
+				Del_Resp{
+					ok           = true,
+					id           = removed.id,
+					workspace_id = removed.workspace_id,
+					shortcode    = removed.shortcode,
+				},
+			)
 		}
 	}
 
@@ -760,8 +989,27 @@ handle_channels_route :: proc(srv: ^Server, req: Http_Request, actor: protocol.A
 			if !dup {
 				hub_broadcast_event(&srv.hub, evt)
 				push_dispatch_message_wake(srv, msg)
+				unfurl_dispatch_message(srv, msg)
 			}
 			return json_response(200 if dup else 201, msg)
+		}
+
+	case "scheduled":
+		if req.method == "POST" && len(segs) == 4 {
+			Body :: struct {
+				body:           string `json:"body"`,
+				send_at:        i64    `json:"send_at"`,
+				thread_root_id: string `json:"thread_root_id"`,
+			}
+			b: Body
+			if err := json.unmarshal(transmute([]byte)req.body, &b, allocator = context.temp_allocator); err != nil {
+				return json_error(400, "invalid JSON body")
+			}
+			sm, serr := store_create_scheduled_message(&srv.store, actor, ch_id, b.body, b.thread_root_id, b.send_at)
+			if serr != "" {
+				return json_error(404 if serr == "channel not found" else 400, serr)
+			}
+			return json_response(201, sm)
 		}
 
 	case "uploads":
@@ -808,6 +1056,22 @@ handle_channels_route :: proc(srv: ^Server, req: Http_Request, actor: protocol.A
 				return json_error(404, serr)
 			}
 			return json_response(200, rc)
+		}
+
+	case "notifications":
+		if req.method == "PUT" && len(segs) == 4 {
+			Body :: struct {
+				level: string `json:"level"`,
+			}
+			b: Body
+			if err := json.unmarshal(transmute([]byte)req.body, &b, allocator = context.temp_allocator); err != nil {
+				return json_error(400, "invalid JSON body")
+			}
+			pref, serr := store_set_channel_notification_pref(&srv.store, actor, ch_id, b.level)
+			if serr != "" {
+				return json_error(404 if serr == "channel not found" else 400, serr)
+			}
+			return json_response(200, pref)
 		}
 
 	case "jams":
@@ -917,6 +1181,15 @@ handle_messages_route :: proc(srv: ^Server, req: Http_Request, actor: protocol.A
 		evt, serr := store_remove_reaction(&srv.store, actor, msg_id, emoji)
 		if serr != "" {
 			return json_error(404, serr)
+		}
+		hub_broadcast_event(&srv.hub, evt)
+		return json_response(200, evt)
+	}
+
+	if len(segs) == 4 && segs[3] == "unfurls" && req.method == "DELETE" {
+		evt, serr := store_dismiss_message_unfurls(&srv.store, actor, msg_id)
+		if serr != "" {
+			return json_error(403 if strings.has_prefix(serr, "forbidden") else 404, serr)
 		}
 		hub_broadcast_event(&srv.hub, evt)
 		return json_response(200, evt)

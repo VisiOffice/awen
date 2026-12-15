@@ -12,6 +12,10 @@ MIGRATION_0003_SQL :: #load("../schema/migrations/0003_threads_broadcast.sql", s
 MIGRATION_0004_SQL :: #load("../schema/migrations/0004_presence_status.sql", string)
 MIGRATION_0005_SQL :: #load("../schema/migrations/0005_channel_pins.sql", string)
 MIGRATION_0006_SQL :: #load("../schema/migrations/0006_bookmarks.sql", string)
+MIGRATION_0007_SQL :: #load("../schema/migrations/0007_link_unfurls.sql", string)
+MIGRATION_0008_SQL :: #load("../schema/migrations/0008_custom_emoji.sql", string)
+MIGRATION_0009_SQL :: #load("../schema/migrations/0009_notification_prefs.sql", string)
+MIGRATION_0010_SQL :: #load("../schema/migrations/0010_reminders_scheduled.sql", string)
 
 pg_run_migrations :: proc(conn: ^pq.PGconn) -> string {
 	if err := pq.exec_sql(conn, INITIAL_MIGRATION_SQL); err != "" {
@@ -29,7 +33,19 @@ pg_run_migrations :: proc(conn: ^pq.PGconn) -> string {
 	if err := pq.exec_sql(conn, MIGRATION_0005_SQL); err != "" {
 		return err
 	}
-	return pq.exec_sql(conn, MIGRATION_0006_SQL)
+	if err := pq.exec_sql(conn, MIGRATION_0006_SQL); err != "" {
+		return err
+	}
+	if err := pq.exec_sql(conn, MIGRATION_0007_SQL); err != "" {
+		return err
+	}
+	if err := pq.exec_sql(conn, MIGRATION_0008_SQL); err != "" {
+		return err
+	}
+	if err := pq.exec_sql(conn, MIGRATION_0009_SQL); err != "" {
+		return err
+	}
+	return pq.exec_sql(conn, MIGRATION_0010_SQL)
 }
 
 pg_exec_checked :: proc(conn: ^pq.PGconn, sql: string, params: []pq.Param) -> string {
@@ -165,7 +181,7 @@ store_hydrate_from_pg :: proc(s: ^Store) -> string {
 	{
 		res, ok := pq.exec_params(
 			s.pg,
-			"SELECT id, workspace_id, user_id, kind, handle, display_name, avatar_url, owner_actor_id, status, status_text, status_emoji, created_at FROM actors",
+			"SELECT id, workspace_id, user_id, kind, handle, display_name, avatar_url, owner_actor_id, status, status_text, status_emoji, dnd_until, created_at FROM actors",
 			nil,
 		)
 		if res == nil || !ok {
@@ -186,7 +202,8 @@ store_hydrate_from_pg :: proc(s: ^Store) -> string {
 				status         = pq.cell_string(res, i, 8),
 				status_text    = pq.cell_string(res, i, 9),
 				status_emoji   = pq.cell_string(res, i, 10),
-				created_at     = pq.cell_i64(res, i, 11),
+				dnd_until      = pq.cell_i64(res, i, 11),
+				created_at     = pq.cell_i64(res, i, 12),
 			}
 			s.actors[a.id] = a
 		}
@@ -551,6 +568,148 @@ store_hydrate_from_pg :: proc(s: ^Store) -> string {
 			}
 			bk := bookmark_key(bm.actor_id, bm.message_id, context.allocator)
 			s.bookmarks[bk] = bm
+		}
+	}
+
+	// 10d. Channel notification preferences
+	{
+		res, ok := pq.exec_params(
+			s.pg,
+			"SELECT actor_id, channel_id, level, updated_at FROM channel_notification_prefs",
+			nil,
+		)
+		if res == nil || !ok {
+			defer if res != nil { pq.PQclear(res) }
+			return fmt.tprintf("hydrate channel_notification_prefs failed: %s", pq.result_error(res))
+		}
+		defer pq.PQclear(res)
+		for i := 0; i < pq.row_count(res); i += 1 {
+			rec := Notif_Pref_Record{
+				actor_id   = pq.cell_string(res, i, 0),
+				channel_id = pq.cell_string(res, i, 1),
+				level      = pq.cell_string(res, i, 2),
+				updated_at = pq.cell_i64(res, i, 3),
+			}
+			pk := notif_pref_key(rec.actor_id, rec.channel_id, context.allocator)
+			s.notif_prefs[pk] = rec
+		}
+	}
+
+	// 10d. Message unfurls (hydrate non-dismissed unfurls into s.unfurls)
+	{
+		res, ok := pq.exec_params(
+			s.pg,
+			"SELECT message_id, url, title, description, site_name, image_url, dismissed FROM message_unfurls ORDER BY created_at ASC, url ASC",
+			nil,
+		)
+		if res == nil || !ok {
+			defer if res != nil { pq.PQclear(res) }
+			return fmt.tprintf("hydrate message_unfurls failed: %s", pq.result_error(res))
+		}
+		defer pq.PQclear(res)
+		for i := 0; i < pq.row_count(res); i += 1 {
+			mid := pq.cell_string(res, i, 0)
+			dismissed := pq.cell_bool(res, i, 6)
+			if dismissed {
+				s.unfurls_dismissed[mid] = true
+				continue
+			}
+			u := protocol.Link_Unfurl{
+				url         = pq.cell_string(res, i, 1),
+				title       = pq.cell_string(res, i, 2),
+				description = pq.cell_string(res, i, 3),
+				site_name   = pq.cell_string(res, i, 4),
+				image_url   = pq.cell_string(res, i, 5),
+			}
+			list, exists := s.unfurls[mid]
+			if !exists {
+				list = make([dynamic]protocol.Link_Unfurl)
+			}
+			append(&list, u)
+			s.unfurls[mid] = list
+		}
+	}
+
+	// 10d. Custom emoji
+	{
+		res, ok := pq.exec_params(
+			s.pg,
+			"SELECT id, workspace_id, shortcode, object_key, image_url, created_by, created_at FROM custom_emoji",
+			nil,
+		)
+		if res == nil || !ok {
+			defer if res != nil { pq.PQclear(res) }
+			return fmt.tprintf("hydrate custom_emoji failed: %s", pq.result_error(res))
+		}
+		defer pq.PQclear(res)
+		for i := 0; i < pq.row_count(res); i += 1 {
+			ce := protocol.Custom_Emoji{
+				id           = pq.cell_string(res, i, 0),
+				workspace_id = pq.cell_string(res, i, 1),
+				shortcode    = pq.cell_string(res, i, 2),
+				object_key   = pq.cell_string(res, i, 3),
+				image_url    = pq.cell_string(res, i, 4),
+				created_by   = pq.cell_string(res, i, 5),
+				created_at   = pq.cell_i64(res, i, 6),
+			}
+			ek := emoji_key(ce.workspace_id, ce.shortcode, context.allocator)
+			s.custom_emoji[ek] = ce
+		}
+	}
+
+	// 10d. Pending reminders
+	{
+		res, ok := pq.exec_params(
+			s.pg,
+			"SELECT id, workspace_id, channel_id, actor_id, text, remind_at, delivered_at, created_at FROM reminders WHERE delivered_at = 0",
+			nil,
+		)
+		if res == nil || !ok {
+			defer if res != nil { pq.PQclear(res) }
+			return fmt.tprintf("hydrate reminders failed: %s", pq.result_error(res))
+		}
+		defer pq.PQclear(res)
+		for i := 0; i < pq.row_count(res); i += 1 {
+			rem := protocol.Reminder{
+				id           = pq.cell_string(res, i, 0),
+				workspace_id = pq.cell_string(res, i, 1),
+				channel_id   = pq.cell_string(res, i, 2),
+				actor_id     = pq.cell_string(res, i, 3),
+				text         = pq.cell_string(res, i, 4),
+				remind_at    = pq.cell_i64(res, i, 5),
+				delivered_at = pq.cell_i64(res, i, 6),
+				created_at   = pq.cell_i64(res, i, 7),
+			}
+			s.reminders[rem.id] = rem
+		}
+	}
+
+	// 10e. Pending scheduled messages
+	{
+		res, ok := pq.exec_params(
+			s.pg,
+			"SELECT id, workspace_id, channel_id, thread_root_id, author_id, body, send_at, sent_at, canceled_at, created_at FROM scheduled_messages WHERE sent_at = 0 AND canceled_at = 0",
+			nil,
+		)
+		if res == nil || !ok {
+			defer if res != nil { pq.PQclear(res) }
+			return fmt.tprintf("hydrate scheduled_messages failed: %s", pq.result_error(res))
+		}
+		defer pq.PQclear(res)
+		for i := 0; i < pq.row_count(res); i += 1 {
+			sm := protocol.Scheduled_Message{
+				id             = pq.cell_string(res, i, 0),
+				workspace_id   = pq.cell_string(res, i, 1),
+				channel_id     = pq.cell_string(res, i, 2),
+				thread_root_id = pq.cell_string(res, i, 3),
+				author_id      = pq.cell_string(res, i, 4),
+				body           = pq.cell_string(res, i, 5),
+				send_at        = pq.cell_i64(res, i, 6),
+				sent_at        = pq.cell_i64(res, i, 7),
+				canceled_at    = pq.cell_i64(res, i, 8),
+				created_at     = pq.cell_i64(res, i, 9),
+			}
+			s.scheduled_messages[sm.id] = sm
 		}
 	}
 

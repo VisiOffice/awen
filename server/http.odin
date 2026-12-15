@@ -31,8 +31,10 @@ Config :: struct {
 	livekit_url:        string,
 	livekit_api_key:    string,
 	livekit_api_secret:  string,
-	s3:                  protocol.S3_Config,
-	push:                Push_Config,
+	s3:                    protocol.S3_Config,
+	push:                  Push_Config,
+	disable_unfurl_fetch:  bool,
+	enable_unfurl_in_test: bool,
 }
 
 Server :: struct {
@@ -40,11 +42,13 @@ Server :: struct {
 	store:       Store,
 	hub:         Hub,
 	oidc:        OIDC_Manager,
+	apns_signer: APNs_Token_Signer,
 	listen_sock: net.TCP_Socket,
 	bound_port:  int,
 	running:     bool,
-	accept_thr:  ^thread.Thread,
-	storage_thr: ^thread.Thread,
+	accept_thr:   ^thread.Thread,
+	storage_thr:  ^thread.Thread,
+	schedule_thr: ^thread.Thread,
 }
 
 Http_Request :: struct {
@@ -130,6 +134,14 @@ server_init :: proc(srv: ^Server, cfg: Config) -> string {
 		return oerr
 	}
 
+	if aerr := apns_signer_init_from_config(&srv.apns_signer, srv.cfg.push); aerr != "" {
+		oidc_destroy(&srv.oidc)
+		net.close(srv.listen_sock)
+		hub_destroy(&srv.hub)
+		store_destroy(&srv.store)
+		return aerr
+	}
+
 	srv.running = true
 	return ""
 }
@@ -142,6 +154,7 @@ server_run_blocking :: proc(srv: ^Server) {
 	if srv.cfg.visioffice_orgs && srv.oidc.enabled && srv.cfg.storage_report_secs > 0 {
 		srv.storage_thr = thread.create_and_start_with_poly_data(srv, storage_report_loop)
 	}
+	srv.schedule_thr = thread.create_and_start_with_poly_data(srv, schedule_delivery_loop)
 	accept_loop(srv)
 }
 
@@ -159,6 +172,12 @@ server_stop :: proc(srv: ^Server) {
 		thread.destroy(srv.storage_thr)
 		srv.storage_thr = nil
 	}
+	if srv.schedule_thr != nil {
+		thread.join(srv.schedule_thr)
+		thread.destroy(srv.schedule_thr)
+		srv.schedule_thr = nil
+	}
+	apns_signer_destroy(&srv.apns_signer)
 	oidc_destroy(&srv.oidc)
 	hub_destroy(&srv.hub)
 	store_destroy(&srv.store)
@@ -334,7 +353,7 @@ write_http_response :: proc(sock: net.TCP_Socket, resp: Http_Response) {
 	b := strings.builder_make(0, 512, context.temp_allocator)
 	fmt.sbprintf(
 		&b,
-		"HTTP/1.1 %d %s\r\nContent-Type: %s\r\nContent-Length: %d\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: Authorization, Content-Type, X-Awen-Workspace\r\nAccess-Control-Allow-Methods: GET, POST, PATCH, DELETE, OPTIONS\r\nConnection: close\r\n",
+		"HTTP/1.1 %d %s\r\nContent-Type: %s\r\nContent-Length: %d\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: Authorization, Content-Type, X-Awen-Workspace\r\nAccess-Control-Allow-Methods: GET, POST, PUT, PATCH, DELETE, OPTIONS\r\nConnection: close\r\n",
 		resp.status,
 		status_reason(resp.status),
 		ct,

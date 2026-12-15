@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Search } from "lucide-react";
+import { Plus, Search } from "lucide-react";
+import type { CustomEmoji } from "../lib/types";
+import { renderEmojiGlyph } from "./MarkdownBody";
 
 interface EmojiEntry {
   e: string;
@@ -122,8 +124,9 @@ function saveRecent(emoji: string) {
   }
 }
 
-const CATEGORIES: Array<{ id: "all" | EmojiEntry["cat"]; label: string }> = [
+const CATEGORIES: Array<{ id: "all" | "custom" | EmojiEntry["cat"]; label: string }> = [
   { id: "all", label: "All" },
+  { id: "custom", label: "Custom" },
   { id: "smileys", label: "Faces" },
   { id: "gestures", label: "Hands" },
   { id: "work", label: "Work" },
@@ -134,15 +137,25 @@ export function EmojiPicker({
   onSelect,
   onClose,
   align = "right",
+  customEmoji = [],
+  onOpenManageCustom,
 }: {
   onSelect: (emoji: string) => void;
   onClose: () => void;
   align?: "left" | "right";
+  customEmoji?: CustomEmoji[];
+  onOpenManageCustom?: () => void;
 }) {
   const [query, setQuery] = useState("");
-  const [cat, setCat] = useState<"all" | EmojiEntry["cat"]>("all");
+  const [cat, setCat] = useState<"all" | "custom" | EmojiEntry["cat"]>("all");
   const [recent] = useState<string[]>(() => loadRecent());
   const rootRef = useRef<HTMLDivElement | null>(null);
+
+  const customEmojiMap = useMemo(() => {
+    const m: Record<string, CustomEmoji> = {};
+    for (const ce of customEmoji) m[ce.shortcode.toLowerCase()] = ce;
+    return m;
+  }, [customEmoji]);
 
   useEffect(() => {
     function onPointerDown(e: MouseEvent) {
@@ -161,8 +174,16 @@ export function EmojiPicker({
     };
   }, [onClose]);
 
+  const filteredCustom = useMemo(() => {
+    const q = query.trim().toLowerCase().replace(/^:|:$/g, "");
+    if (cat !== "all" && cat !== "custom") return [];
+    if (!q) return customEmoji;
+    return customEmoji.filter((ce) => ce.shortcode.toLowerCase().includes(q));
+  }, [query, cat, customEmoji]);
+
   const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
+    if (cat === "custom") return [];
+    const q = query.trim().toLowerCase().replace(/^:|:$/g, "");
     return EMOJI_CATALOG.filter((item) => {
       if (cat !== "all" && item.cat !== cat) return false;
       if (!q) return true;
@@ -170,11 +191,24 @@ export function EmojiPicker({
     });
   }, [query, cat]);
 
+  const visibleRecent = useMemo(() => {
+    return recent.filter((e) => {
+      if (e.startsWith(":") && e.endsWith(":") && e.length > 2) {
+        return Boolean(customEmojiMap[e.slice(1, -1).toLowerCase()]);
+      }
+      return true;
+    });
+  }, [recent, customEmojiMap]);
+
   function pick(emoji: string) {
     saveRecent(emoji);
     onSelect(emoji);
     onClose();
   }
+
+  const visibleCats = customEmoji.length > 0 ? CATEGORIES : CATEGORIES.filter((c) => c.id !== "custom");
+  const showCustomSection =
+    filteredCustom.length > 0 || (cat === "custom" && !query.trim());
 
   return (
     <div
@@ -191,11 +225,25 @@ export function EmojiPicker({
           value={query}
           onChange={(e) => setQuery(e.target.value)}
         />
+        {onOpenManageCustom && (
+          <button
+            type="button"
+            className="emoji-add-custom-btn"
+            title="Add or manage custom workspace emoji"
+            onClick={() => {
+              onClose();
+              onOpenManageCustom();
+            }}
+          >
+            <Plus size={11} />
+            <span>Custom</span>
+          </button>
+        )}
       </div>
 
       {!query.trim() && (
         <div className="emoji-cats">
-          {CATEGORIES.map((c) => (
+          {visibleCats.map((c) => (
             <button
               key={c.id}
               type="button"
@@ -209,33 +257,67 @@ export function EmojiPicker({
       )}
 
       <div className="emoji-scroll">
-        {!query.trim() && cat === "all" && recent.length > 0 && (
+        {showCustomSection && (
+          <>
+            <div className="emoji-section-label">Custom</div>
+            {filteredCustom.length > 0 ? (
+              <div className="emoji-grid">
+                {filteredCustom.map((ce) => (
+                  <button
+                    key={`c-${ce.id}`}
+                    type="button"
+                    className="emoji-cell"
+                    title={`:${ce.shortcode}:`}
+                    onClick={() => pick(`:${ce.shortcode}:`)}
+                  >
+                    <img
+                      src={ce.image_url}
+                      alt={`:${ce.shortcode}:`}
+                      className="picker-custom-emoji"
+                      loading="lazy"
+                    />
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <div style={{ padding: "8px 4px", fontSize: 12, color: "var(--text-muted)" }}>
+                No custom emoji yet.
+              </div>
+            )}
+          </>
+        )}
+
+        {!query.trim() && cat === "all" && visibleRecent.length > 0 && (
           <>
             <div className="emoji-section-label">Recent</div>
             <div className="emoji-grid">
-              {recent.map((e) => (
-                <button key={`r-${e}`} type="button" className="emoji-cell" onClick={() => pick(e)}>
-                  {e}
+              {visibleRecent.map((e) => (
+                <button key={`r-${e}`} type="button" className="emoji-cell" title={e} onClick={() => pick(e)}>
+                  {renderEmojiGlyph(e, customEmojiMap, "picker-custom-emoji")}
                 </button>
               ))}
             </div>
             <div className="emoji-section-label">All</div>
           </>
         )}
-        <div className="emoji-grid">
-          {filtered.map((item) => (
-            <button
-              key={`${item.cat}-${item.e}`}
-              type="button"
-              className="emoji-cell"
-              title={item.n.split(" ")[0]}
-              onClick={() => pick(item.e)}
-            >
-              {item.e}
-            </button>
-          ))}
-        </div>
-        {filtered.length === 0 && (
+
+        {filtered.length > 0 && (
+          <div className="emoji-grid">
+            {filtered.map((item) => (
+              <button
+                key={`${item.cat}-${item.e}`}
+                type="button"
+                className="emoji-cell"
+                title={item.n.split(" ")[0]}
+                onClick={() => pick(item.e)}
+              >
+                {item.e}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {filtered.length === 0 && filteredCustom.length === 0 && (
           <div style={{ padding: 12, fontSize: 12, color: "var(--text-muted)", textAlign: "center" }}>
             No matching emoji
           </div>

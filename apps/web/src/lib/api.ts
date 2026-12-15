@@ -9,12 +9,19 @@ import type {
   BootstrapResponse,
   Channel,
   ChannelMemberInfo,
+  ChannelNotifLevel,
+  ChannelNotifPref,
   ChannelPin,
+  CreateCustomEmojiResponse,
+  CustomEmoji,
   Jam,
   JamJoinResponse,
   JamTranscript,
   Message,
+  NotificationPrefsResponse,
   Reaction,
+  Reminder,
+  ScheduledMessage,
   SearchHit,
   ThreadSummary,
   UploadResponse,
@@ -99,6 +106,27 @@ export class AwenApi {
     );
   }
 
+  getNotificationPrefs(workspaceId?: string) {
+    return this.request<NotificationPrefsResponse>(
+      "GET",
+      "/v1/me/notifications",
+      undefined,
+      workspaceId,
+    );
+  }
+
+  setChannelNotificationLevel(channelId: string, level: ChannelNotifLevel) {
+    return this.request<ChannelNotifPref>(
+      "PUT",
+      `/v1/channels/${channelId}/notifications`,
+      { level },
+    );
+  }
+
+  setDnd(payload: { dnd_until?: number; minutes?: number }, workspaceId?: string) {
+    return this.request<Actor>("PATCH", "/v1/me/dnd", payload, workspaceId);
+  }
+
   getPresence(workspaceId: string) {
     return this.request<{ online_actor_ids: string[] }>(
       "GET",
@@ -108,6 +136,34 @@ export class AwenApi {
 
   listActors(workspaceId: string) {
     return this.request<{ actors: Actor[] }>("GET", `/v1/workspaces/${workspaceId}/actors`);
+  }
+
+  listEmoji(workspaceId: string) {
+    return this.request<{ emoji: CustomEmoji[] }>("GET", `/v1/workspaces/${workspaceId}/emoji`);
+  }
+
+  createEmoji(
+    workspaceId: string,
+    payload: {
+      shortcode: string;
+      image_url?: string;
+      filename?: string;
+      mime_type?: string;
+      byte_size?: number;
+    },
+  ) {
+    return this.request<CreateCustomEmojiResponse>(
+      "POST",
+      `/v1/workspaces/${workspaceId}/emoji`,
+      payload,
+    );
+  }
+
+  deleteEmoji(workspaceId: string, shortcode: string) {
+    return this.request<{ ok: boolean; id?: string; workspace_id?: string; shortcode?: string }>(
+      "DELETE",
+      `/v1/workspaces/${workspaceId}/emoji/${encodeURIComponent(shortcode)}`,
+    );
   }
 
   createAgent(workspaceId: string, handle: string, display_name: string) {
@@ -213,6 +269,45 @@ export class AwenApi {
     return this.request<{ ok: boolean }>("DELETE", `/v1/me/bookmarks/${messageId}`, undefined, workspaceId);
   }
 
+  listReminders(workspaceId?: string) {
+    return this.request<{ reminders: Reminder[] }>("GET", "/v1/me/reminders", undefined, workspaceId);
+  }
+
+  createReminder(
+    payload: { channel_id: string; text: string; remind_at: number },
+    workspaceId?: string,
+  ) {
+    return this.request<Reminder>("POST", "/v1/me/reminders", payload, workspaceId);
+  }
+
+  deleteReminder(reminderId: string, workspaceId?: string) {
+    return this.request<{ ok: boolean }>("DELETE", `/v1/me/reminders/${reminderId}`, undefined, workspaceId);
+  }
+
+  listScheduledMessages(workspaceId?: string) {
+    return this.request<{ scheduled_messages: ScheduledMessage[] }>(
+      "GET",
+      "/v1/me/scheduled",
+      undefined,
+      workspaceId,
+    );
+  }
+
+  scheduleMessage(
+    channelId: string,
+    payload: { body: string; send_at: number; thread_root_id?: string },
+  ) {
+    return this.request<ScheduledMessage>("POST", `/v1/channels/${channelId}/scheduled`, {
+      body: payload.body,
+      send_at: payload.send_at,
+      thread_root_id: payload.thread_root_id ?? "",
+    });
+  }
+
+  cancelScheduledMessage(scheduledId: string, workspaceId?: string) {
+    return this.request<{ ok: boolean }>("DELETE", `/v1/me/scheduled/${scheduledId}`, undefined, workspaceId);
+  }
+
   postMessage(
     channelId: string,
     body: string,
@@ -269,6 +364,10 @@ export class AwenApi {
 
   removeReaction(messageId: string, emoji: string) {
     return this.request<AwenEvent>("DELETE", `/v1/messages/${messageId}/reactions/${encodeURIComponent(emoji)}`);
+  }
+
+  dismissUnfurls(messageId: string) {
+    return this.request<AwenEvent>("DELETE", `/v1/messages/${messageId}/unfurls`);
   }
 
   sendTyping(channelId: string) {

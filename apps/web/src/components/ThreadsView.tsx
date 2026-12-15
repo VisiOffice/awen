@@ -1,12 +1,13 @@
 import { useState, type KeyboardEvent } from "react";
 import { Bot, Hash, Lock, MessageCircle, MessageSquare, PanelLeft, RefreshCw, Send } from "lucide-react";
-import type { Actor, ThreadSummary } from "../lib/types";
+import type { Actor, CustomEmoji, ThreadSummary } from "../lib/types";
 import { MarkdownBody } from "./MarkdownBody";
 
 interface ThreadsViewProps {
   threads: ThreadSummary[];
   loading: boolean;
   actorsById: Record<string, Actor>;
+  customEmojiMap?: Record<string, CustomEmoji>;
   sidebarCollapsed: boolean;
   onShowSidebar: () => void;
   onRefresh: () => void;
@@ -35,6 +36,7 @@ export function ThreadsView({
   threads,
   loading,
   actorsById,
+  customEmojiMap,
   sidebarCollapsed,
   onShowSidebar,
   onRefresh,
@@ -158,6 +160,7 @@ export function ThreadsView({
                       </div>
                       <MarkdownBody
                         text={t.root.body}
+                        customEmojiMap={customEmojiMap}
                         onMentionClick={onMentionClick}
                         onChannelClick={onChannelClick}
                       />
@@ -190,6 +193,7 @@ export function ThreadsView({
                             </div>
                             <MarkdownBody
                               text={r.body}
+                              customEmojiMap={customEmojiMap}
                               onMentionClick={onMentionClick}
                               onChannelClick={onChannelClick}
                             />

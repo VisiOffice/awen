@@ -16,7 +16,7 @@ import {
   X,
 } from "lucide-react";
 import type { AwenApi } from "../lib/api";
-import type { Actor, Attachment, Channel, ChannelMemberInfo, ChannelPin } from "../lib/types";
+import type { Actor, Attachment, Channel, ChannelMemberInfo, ChannelPin, CustomEmoji } from "../lib/types";
 import { MarkdownBody } from "./MarkdownBody";
 
 export type ChannelDetailsTab = "pins" | "members" | "files";
@@ -28,6 +28,7 @@ interface ChannelDetailsDrawerProps {
   onTabChange: (tab: ChannelDetailsTab) => void;
   pins: ChannelPin[];
   actorsById: Record<string, Actor>;
+  customEmojiMap?: Record<string, CustomEmoji>;
   meId?: string;
   membersRefreshTick: number;
   filesRefreshTick: number;
@@ -37,6 +38,7 @@ interface ChannelDetailsDrawerProps {
   onJumpToMessage?: (messageId: string) => void;
   onMentionClick?: (handle: string) => void;
   onChannelClick?: (channelName: string) => void;
+  onOpenImage?: (attachment: Attachment, allImages?: Attachment[]) => void;
   onClose: () => void;
 }
 
@@ -59,6 +61,7 @@ export function ChannelDetailsDrawer({
   onTabChange,
   pins,
   actorsById,
+  customEmojiMap,
   meId,
   membersRefreshTick,
   filesRefreshTick,
@@ -68,6 +71,7 @@ export function ChannelDetailsDrawer({
   onJumpToMessage,
   onMentionClick,
   onChannelClick,
+  onOpenImage,
   onClose,
 }: ChannelDetailsDrawerProps) {
   const [members, setMembers] = useState<ChannelMemberInfo[]>([]);
@@ -169,7 +173,8 @@ export function ChannelDetailsDrawer({
     }
   }
 
-  const isDm = channel.kind === "dm" || channel.kind === "group_dm";
+  const isGroupDm = channel.kind === "group_dm";
+  const isDm = channel.kind === "dm" || isGroupDm;
   const isPrivate = channel.kind === "private";
 
   return (
@@ -177,7 +182,7 @@ export function ChannelDetailsDrawer({
       <div className="drawer-header">
         <div style={{ minWidth: 0 }}>
           <div style={{ display: "flex", alignItems: "center", gap: 6, fontWeight: 700, fontSize: 14 }}>
-            {isDm ? <MessageCircle size={15} /> : isPrivate ? <Lock size={15} /> : <Hash size={15} />}
+            {isGroupDm ? <Users size={15} /> : isDm ? <MessageCircle size={15} /> : isPrivate ? <Lock size={15} /> : <Hash size={15} />}
             <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
               {channel.name}
             </span>
@@ -191,7 +196,7 @@ export function ChannelDetailsDrawer({
               whiteSpace: "nowrap",
             }}
           >
-            {channel.topic || (isPrivate ? "Private channel" : isDm ? "Direct message" : "Public channel")}
+            {channel.topic || (isPrivate ? "Private channel" : isGroupDm ? "Group DM" : isDm ? "Direct message" : "Public channel")}
           </div>
         </div>
         <button type="button" className="icon-btn" title="Close details" onClick={onClose}>
@@ -288,6 +293,7 @@ export function ChannelDetailsDrawer({
                       <div style={{ marginTop: 6 }}>
                         <MarkdownBody
                           text={msg.body}
+                          customEmojiMap={customEmojiMap}
                           onMentionClick={onMentionClick}
                           onChannelClick={onChannelClick}
                         />
@@ -305,6 +311,13 @@ export function ChannelDetailsDrawer({
                               rel="noreferrer"
                               className="attachment-image-link"
                               style={{ maxWidth: "100%" }}
+                              title={att.filename}
+                              onClick={(e) => {
+                                if (onOpenImage && !e.metaKey && !e.ctrlKey && !e.shiftKey) {
+                                  e.preventDefault();
+                                  onOpenImage(att);
+                                }
+                              }}
                             >
                               <img src={att.download_url} alt={att.filename} loading="lazy" />
                             </a>
@@ -470,6 +483,12 @@ export function ChannelDetailsDrawer({
                             rel="noreferrer"
                             className="details-image-tile"
                             title={`${img.filename} · ${formatBytes(img.byte_size)} · ${uploader?.display_name ?? img.uploader_id}`}
+                            onClick={(e) => {
+                              if (onOpenImage && !e.metaKey && !e.ctrlKey && !e.shiftKey) {
+                                e.preventDefault();
+                                onOpenImage(img, imageFiles);
+                              }
+                            }}
                           >
                             <img src={img.download_url} alt={img.filename} loading="lazy" />
                             <span className="details-image-caption">{img.filename}</span>
