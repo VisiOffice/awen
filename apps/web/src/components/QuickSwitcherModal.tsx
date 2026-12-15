@@ -235,7 +235,7 @@ export function QuickSwitcherModal({
 
         <div className="switcher-footer">
           <span>↑↓ navigate · Enter open · Esc close</span>
-          <span>⌘G for full search · ⌘/ all shortcuts</span>
+          <span>⌘G for full search · ? or ⌘/ all shortcuts</span>
         </div>
       </div>
     </div>

@@ -17,7 +17,7 @@ import {
   ExternalLink,
   FileText,
   Hash,
-  Keyboard,
+  HelpCircle,
   Lock,
   LogOut,
   MessageCircle,
@@ -1465,8 +1465,19 @@ export function App() {
       return;
     }
 
-    // ⌘/ / Ctrl+/ -> Keyboard Shortcuts cheat sheet
-    if (mod && !e.altKey && (e.key === "/" || e.key === "?")) {
+    // ? (when not typing in a field) or ⌘/ / Ctrl+/ -> Keyboard Shortcuts cheat sheet
+    const target = e.target as HTMLElement | null;
+    const isTypingTarget =
+      Boolean(target) &&
+      (target!.tagName === "INPUT" ||
+        target!.tagName === "TEXTAREA" ||
+        target!.tagName === "SELECT" ||
+        target!.isContentEditable);
+
+    if (
+      (mod && !e.altKey && (e.key === "/" || e.key === "?")) ||
+      (!mod && !e.altKey && e.key === "?" && !isTypingTarget)
+    ) {
       e.preventDefault();
       setShowShortcuts((prev) => !prev);
       return;
@@ -1886,10 +1897,10 @@ export function App() {
             <button
               type="button"
               className="icon-btn"
-              title="Keyboard Shortcuts (⌘/)"
+              title="Keyboard Shortcuts (? or ⌘/)"
               onClick={() => setShowShortcuts(true)}
             >
-              <Keyboard size={15} />
+              <HelpCircle size={15} />
             </button>
             <button type="button" className="icon-btn" title="Sign Out" onClick={() => void handleSignOut()}>
               <LogOut size={15} />

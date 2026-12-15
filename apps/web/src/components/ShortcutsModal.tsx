@@ -62,7 +62,7 @@ export function ShortcutsModal({ onClose }: ShortcutsModalProps) {
       items: [
         { label: "Start, join, or leave Voice Jam", keys: [mod, shift, "H"] },
         { label: "Toggle microphone mute in Jam", keys: [mod, shift, "Space"] },
-        { label: "Keyboard shortcuts cheat sheet", keys: [mod, "/"] },
+        { label: "Keyboard shortcuts cheat sheet", keys: ["?", "or", `${mod} /`] },
       ],
     },
   ];
@@ -84,11 +84,17 @@ export function ShortcutsModal({ onClose }: ShortcutsModalProps) {
                 <div key={item.label} className="shortcut-row">
                   <span className="shortcut-label">{item.label}</span>
                   <span className="shortcut-keys">
-                    {item.keys.map((k) => (
-                      <kbd key={k} className="kbd">
-                        {k}
-                      </kbd>
-                    ))}
+                    {item.keys.map((k, idx) =>
+                      k === "or" ? (
+                        <span key={`${k}-${idx}`} style={{ fontSize: 11, color: "var(--text-muted)", padding: "0 2px" }}>
+                          or
+                        </span>
+                      ) : (
+                        <kbd key={`${k}-${idx}`} className="kbd">
+                          {k}
+                        </kbd>
+                      ),
+                    )}
                   </span>
                 </div>
               ))}
