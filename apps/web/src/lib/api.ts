@@ -1,10 +1,15 @@
 import type {
+  ActivityItem,
   Actor,
   AgentCreateResponse,
+  Attachment,
   AuthSessionResponse,
   AwenEvent,
+  BookmarkItem,
   BootstrapResponse,
   Channel,
+  ChannelMemberInfo,
+  ChannelPin,
   Jam,
   JamJoinResponse,
   JamTranscript,
@@ -85,6 +90,22 @@ export class AwenApi {
     );
   }
 
+  updateMyStatus(status_text: string, status_emoji = "", workspaceId?: string) {
+    return this.request<Actor>(
+      "PATCH",
+      "/v1/me/status",
+      { status_text, status_emoji },
+      workspaceId,
+    );
+  }
+
+  getPresence(workspaceId: string) {
+    return this.request<{ online_actor_ids: string[] }>(
+      "GET",
+      `/v1/workspaces/${workspaceId}/presence`,
+    );
+  }
+
   listActors(workspaceId: string) {
     return this.request<{ actors: Actor[] }>("GET", `/v1/workspaces/${workspaceId}/actors`);
   }
@@ -132,17 +153,64 @@ export class AwenApi {
     });
   }
 
-  listMessages(channelId: string, opts?: { thread_root_id?: string; before_seq?: number; limit?: number }) {
+  listChannelMembers(channelId: string) {
+    return this.request<{ members: ChannelMemberInfo[] }>("GET", `/v1/channels/${channelId}/members`);
+  }
+
+  removeChannelMember(channelId: string, actorId: string) {
+    return this.request<AwenEvent>("DELETE", `/v1/channels/${channelId}/members/${actorId}`);
+  }
+
+  listChannelPins(channelId: string) {
+    return this.request<{ pins: ChannelPin[] }>("GET", `/v1/channels/${channelId}/pins`);
+  }
+
+  pinMessage(channelId: string, messageId: string) {
+    return this.request<ChannelPin>("POST", `/v1/channels/${channelId}/pins/${messageId}`, {});
+  }
+
+  unpinMessage(channelId: string, messageId: string) {
+    return this.request<AwenEvent>("DELETE", `/v1/channels/${channelId}/pins/${messageId}`);
+  }
+
+  listChannelFiles(channelId: string) {
+    return this.request<{ files: Attachment[] }>("GET", `/v1/channels/${channelId}/files`);
+  }
+
+  listMessages(
+    channelId: string,
+    opts?: { thread_root_id?: string; before_seq?: number; around_seq?: number; limit?: number },
+  ) {
     const q = new URLSearchParams();
     if (opts?.thread_root_id) q.set("thread_root_id", opts.thread_root_id);
     if (opts?.before_seq) q.set("before_seq", String(opts.before_seq));
+    if (opts?.around_seq) q.set("around_seq", String(opts.around_seq));
     if (opts?.limit) q.set("limit", String(opts.limit));
     const qs = q.toString() ? `?${q.toString()}` : "";
-    return this.request<{ messages: Message[] }>("GET", `/v1/channels/${channelId}/messages${qs}`);
+    return this.request<{ messages: Message[]; has_more?: boolean }>(
+      "GET",
+      `/v1/channels/${channelId}/messages${qs}`,
+    );
   }
 
   listThreads(workspaceId: string, limit = 30) {
     return this.request<{ threads: ThreadSummary[] }>("GET", `/v1/workspaces/${workspaceId}/threads?limit=${limit}`);
+  }
+
+  listActivity(workspaceId: string, limit = 50) {
+    return this.request<{ items: ActivityItem[] }>("GET", `/v1/workspaces/${workspaceId}/activity?limit=${limit}`);
+  }
+
+  listBookmarks(workspaceId?: string) {
+    return this.request<{ bookmarks: BookmarkItem[] }>("GET", "/v1/me/bookmarks", undefined, workspaceId);
+  }
+
+  addBookmark(messageId: string, workspaceId?: string) {
+    return this.request<BookmarkItem>("POST", `/v1/me/bookmarks/${messageId}`, {}, workspaceId);
+  }
+
+  removeBookmark(messageId: string, workspaceId?: string) {
+    return this.request<{ ok: boolean }>("DELETE", `/v1/me/bookmarks/${messageId}`, undefined, workspaceId);
   }
 
   postMessage(

@@ -7,7 +7,20 @@ import {
   type Participant,
   type RemoteTrack,
 } from "livekit-client";
-import { Mic, MicOff, PhoneOff, Radio, Send, Video, VideoOff, X } from "lucide-react";
+import {
+  Maximize2,
+  Mic,
+  MicOff,
+  Minimize2,
+  Monitor,
+  MonitorOff,
+  PhoneOff,
+  Radio,
+  Send,
+  Video,
+  VideoOff,
+  X,
+} from "lucide-react";
 import type { AwenApi } from "../lib/api";
 import type { Actor, JamJoinResponse, JamTranscript } from "../lib/types";
 
@@ -25,6 +38,51 @@ interface ParticipantView {
   name: string;
   isLocal: boolean;
   isSpeaking: boolean;
+  cameraTrack: Track | null;
+  hasScreenShare: boolean;
+}
+
+interface ScreenShareView {
+  key: string;
+  participantIdentity: string;
+  participantName: string;
+  isLocal: boolean;
+  track: Track;
+}
+
+interface VideoTrackViewProps {
+  track: Track;
+  isLocal?: boolean;
+  className?: string;
+}
+
+function VideoTrackView({ track, isLocal = false, className }: VideoTrackViewProps) {
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+
+  useEffect(() => {
+    const el = videoRef.current;
+    if (!el) return;
+    track.attach(el);
+    return () => {
+      track.detach(el);
+    };
+  }, [track]);
+
+  return (
+    <video
+      ref={videoRef}
+      autoPlay
+      playsInline
+      muted={isLocal}
+      className={className}
+    />
+  );
+}
+
+function getActiveVideoTrack(participant: Participant, source: Track.Source): Track | null {
+  const pub = participant.getTrackPublication(source);
+  if (!pub || pub.isMuted) return null;
+  return pub.videoTrack ?? null;
 }
 
 export function JamPanel({ api, me, jamSession, transcripts, onLeave, onEnded }: JamPanelProps) {
@@ -34,10 +92,17 @@ export function JamPanel({ api, me, jamSession, transcripts, onLeave, onEnded }:
   const [mediaError, setMediaError] = useState<string>("");
   const [micOn, setMicOn] = useState(false);
   const [camOn, setCamOn] = useState(false);
+  const [screenOn, setScreenOn] = useState(false);
   const [participants, setParticipants] = useState<ParticipantView[]>([]);
+  const [screenShares, setScreenShares] = useState<ScreenShareView[]>([]);
+  const [selectedScreenKey, setSelectedScreenKey] = useState<string | null>(null);
+  const [stageExpanded, setStageExpanded] = useState(false);
   const [noteText, setNoteText] = useState("");
   const [sendingNote, setSendingNote] = useState(false);
   const startWallRef = useRef<number>(Date.now());
+
+  const activeScreen =
+    screenShares.find((s) => s.key === selectedScreenKey) ?? screenShares[0] ?? null;
 
   useEffect(() => {
     const room = new Room({
@@ -46,53 +111,96 @@ export function JamPanel({ api, me, jamSession, transcripts, onLeave, onEnded }:
     });
     roomRef.current = room;
 
-    const syncParticipants = () => {
+    const syncRoomState = () => {
       const list: ParticipantView[] = [];
-      const lp = room.localParticipant;
-      if (lp && lp.identity) {
-        list.push({
-          identity: lp.identity,
-          name: lp.name || me.display_name,
-          isLocal: true,
-          isSpeaking: lp.isSpeaking,
-        });
-      }
-      room.remoteParticipants.forEach((p: Participant) => {
+      const screens: ScreenShareView[] = [];
+
+      const pushParticipant = (p: Participant, isLocal: boolean) => {
+        const displayName = isLocal ? p.name || me.display_name : p.name || p.identity;
+        const cameraTrack = getActiveVideoTrack(p, Track.Source.Camera);
+        const screenPub = p.getTrackPublication(Track.Source.ScreenShare);
+        const screenTrack =
+          screenPub && !screenPub.isMuted ? (screenPub.videoTrack ?? null) : null;
+
         list.push({
           identity: p.identity,
-          name: p.name || p.identity,
-          isLocal: false,
+          name: displayName,
+          isLocal,
           isSpeaking: p.isSpeaking,
+          cameraTrack,
+          hasScreenShare: screenTrack !== null,
         });
+
+        if (screenTrack) {
+          screens.push({
+            key: `${p.identity}:${screenPub?.trackSid || "screen"}`,
+            participantIdentity: p.identity,
+            participantName: displayName,
+            isLocal,
+            track: screenTrack,
+          });
+        }
+      };
+
+      const lp = room.localParticipant;
+      if (lp && lp.identity) {
+        pushParticipant(lp, true);
+        setMicOn(lp.isMicrophoneEnabled);
+        setCamOn(lp.isCameraEnabled);
+        setScreenOn(lp.isScreenShareEnabled);
+      }
+      room.remoteParticipants.forEach((p: Participant) => {
+        pushParticipant(p, false);
       });
+
       setParticipants(list);
+      setScreenShares(screens);
+      if (screens.length === 0) {
+        setStageExpanded(false);
+      }
     };
 
     room
       .on(RoomEvent.ConnectionStateChanged, (st: ConnectionState) => {
         setConnState(st);
-        syncParticipants();
+        syncRoomState();
       })
-      .on(RoomEvent.ParticipantConnected, syncParticipants)
-      .on(RoomEvent.ParticipantDisconnected, syncParticipants)
-      .on(RoomEvent.ActiveSpeakersChanged, syncParticipants)
+      .on(RoomEvent.ParticipantConnected, syncRoomState)
+      .on(RoomEvent.ParticipantDisconnected, syncRoomState)
+      .on(RoomEvent.ActiveSpeakersChanged, syncRoomState)
       .on(RoomEvent.TrackSubscribed, (track: RemoteTrack) => {
         if (track.kind === Track.Kind.Audio && audioSinkRef.current) {
           const el = track.attach();
           audioSinkRef.current.appendChild(el);
         }
+        syncRoomState();
       })
       .on(RoomEvent.TrackUnsubscribed, (track: RemoteTrack) => {
-        track.detach().forEach((el) => el.remove());
-      });
+        if (track.kind === Track.Kind.Audio) {
+          track.detach().forEach((el) => el.remove());
+        }
+        syncRoomState();
+      })
+      .on(RoomEvent.TrackUnpublished, syncRoomState)
+      .on(RoomEvent.LocalTrackPublished, syncRoomState)
+      .on(RoomEvent.LocalTrackUnpublished, syncRoomState)
+      .on(RoomEvent.TrackMuted, syncRoomState)
+      .on(RoomEvent.TrackUnmuted, syncRoomState);
 
     setConnState("connecting");
     setMediaError("");
+    setMicOn(false);
+    setCamOn(false);
+    setScreenOn(false);
+    setScreenShares([]);
+    setSelectedScreenKey(null);
+    setStageExpanded(false);
+
     room
       .connect(jamSession.livekit_url, jamSession.token)
       .then(() => {
         setConnState("connected");
-        syncParticipants();
+        syncRoomState();
       })
       .catch((err: unknown) => {
         setConnState("disconnected");
@@ -100,6 +208,9 @@ export function JamPanel({ api, me, jamSession, transcripts, onLeave, onEnded }:
       });
 
     return () => {
+      if (audioSinkRef.current) {
+        audioSinkRef.current.innerHTML = "";
+      }
       void room.disconnect();
       roomRef.current = null;
     };
@@ -112,8 +223,9 @@ export function JamPanel({ api, me, jamSession, transcripts, onLeave, onEnded }:
     try {
       const next = !micOn;
       await room.localParticipant.setMicrophoneEnabled(next);
-      setMicOn(next);
+      setMicOn(room.localParticipant.isMicrophoneEnabled);
     } catch (err) {
+      setMicOn(room.localParticipant.isMicrophoneEnabled);
       setMediaError(err instanceof Error ? err.message : "Microphone unavailable");
     }
   }
@@ -124,6 +236,9 @@ export function JamPanel({ api, me, jamSession, transcripts, onLeave, onEnded }:
       if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.code === "Space") {
         e.preventDefault();
         void toggleMic();
+      } else if (e.key === "Escape" && stageExpanded) {
+        e.preventDefault();
+        setStageExpanded(false);
       }
     };
     window.addEventListener("keydown", onKey);
@@ -137,9 +252,24 @@ export function JamPanel({ api, me, jamSession, transcripts, onLeave, onEnded }:
     try {
       const next = !camOn;
       await room.localParticipant.setCameraEnabled(next);
-      setCamOn(next);
+      setCamOn(room.localParticipant.isCameraEnabled);
     } catch (err) {
+      setCamOn(room.localParticipant.isCameraEnabled);
       setMediaError(err instanceof Error ? err.message : "Camera unavailable");
+    }
+  }
+
+  async function toggleScreenShare() {
+    const room = roomRef.current;
+    if (!room) return;
+    setMediaError("");
+    try {
+      const next = !screenOn;
+      await room.localParticipant.setScreenShareEnabled(next);
+      setScreenOn(room.localParticipant.isScreenShareEnabled);
+    } catch (err) {
+      setScreenOn(room.localParticipant.isScreenShareEnabled);
+      setMediaError(err instanceof Error ? err.message : "Screen sharing unavailable");
     }
   }
 
@@ -194,25 +324,110 @@ export function JamPanel({ api, me, jamSession, transcripts, onLeave, onEnded }:
         <div className="jam-stage">
           {mediaError && <div className="error-banner" style={{ marginBottom: 0 }}>{mediaError}</div>}
 
+          {activeScreen && (
+            <div className="jam-screen-stage">
+              <div className="jam-screen-stage-header">
+                <div className="jam-screen-stage-title">
+                  <Monitor size={13} color="#22c55e" />
+                  <span>
+                    {activeScreen.isLocal
+                      ? "You are sharing"
+                      : `${activeScreen.participantName} is sharing`}
+                  </span>
+                </div>
+                <div className="jam-screen-stage-actions">
+                  {screenShares.length > 1 && (
+                    <div className="jam-screen-tabs">
+                      {screenShares.map((s) => (
+                        <button
+                          key={s.key}
+                          type="button"
+                          className={`jam-screen-tab ${s.key === activeScreen.key ? "active" : ""}`}
+                          onClick={() => setSelectedScreenKey(s.key)}
+                          title={`View ${s.participantName}'s screen`}
+                        >
+                          {s.isLocal ? "You" : s.participantName}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    onClick={() => setStageExpanded(true)}
+                    title="Expand screen share (Theater view)"
+                    aria-label="Expand screen share"
+                  >
+                    <Maximize2 size={14} />
+                  </button>
+                </div>
+              </div>
+              <div className="jam-screen-stage-viewport">
+                {stageExpanded ? (
+                  <div className="jam-screen-stage-placeholder">
+                    <span>Viewing in Theater mode</span>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => setStageExpanded(false)}
+                    >
+                      <Minimize2 size={13} /> Return here
+                    </button>
+                  </div>
+                ) : (
+                  <VideoTrackView
+                    track={activeScreen.track}
+                    isLocal={activeScreen.isLocal}
+                    className="jam-video-el jam-screen-video"
+                  />
+                )}
+              </div>
+            </div>
+          )}
+
           <div className="participant-grid">
             {participants.length === 0 ? (
               <div style={{ fontSize: 12, color: "var(--text-muted)", gridColumn: "1 / -1" }}>
                 Connecting to LiveKit room <code>{jamSession.jam.livekit_room}</code>...
               </div>
             ) : (
-              participants.map((p) => (
-                <div key={p.identity} className={`participant-tile ${p.isSpeaking ? "speaking" : ""}`}>
-                  <div className="avatar lg">{p.name.slice(0, 1).toUpperCase()}</div>
-                  <div style={{ fontWeight: 600, textAlign: "center" }}>
-                    {p.name} {p.isLocal ? "(You)" : ""}
+              participants.map((p) =>
+                p.cameraTrack ? (
+                  <div
+                    key={p.identity}
+                    className={`participant-tile jam-video-tile ${p.isSpeaking ? "speaking" : ""}`}
+                  >
+                    <VideoTrackView
+                      track={p.cameraTrack}
+                      isLocal={p.isLocal}
+                      className={`jam-video-el ${p.isLocal ? "mirror" : ""}`}
+                    />
+                    <div className="jam-video-overlay">
+                      <span className="jam-video-name">
+                        {p.name}
+                        {p.isLocal ? " (You)" : ""}
+                      </span>
+                      {p.hasScreenShare && (
+                        <span className="jam-video-badge" title="Sharing screen">
+                          <Monitor size={11} />
+                        </span>
+                      )}
+                    </div>
                   </div>
-                </div>
-              ))
+                ) : (
+                  <div key={p.identity} className={`participant-tile ${p.isSpeaking ? "speaking" : ""}`}>
+                    <div className="avatar lg">{p.name.slice(0, 1).toUpperCase()}</div>
+                    <div style={{ fontWeight: 600, textAlign: "center" }}>
+                      {p.name} {p.isLocal ? "(You)" : ""}
+                    </div>
+                  </div>
+                ),
+              )
             )}
           </div>
 
-          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
-            <div style={{ display: "flex", gap: 6 }}>
+          <div className="jam-controls">
+            <div className="jam-controls-media">
               <button type="button" className={`btn btn-sm ${micOn ? "btn-green" : ""}`} onClick={() => void toggleMic()}>
                 {micOn ? <Mic size={14} /> : <MicOff size={14} />}
                 {micOn ? "Mic On" : "Mic Off"}
@@ -220,6 +435,15 @@ export function JamPanel({ api, me, jamSession, transcripts, onLeave, onEnded }:
               <button type="button" className={`btn btn-sm ${camOn ? "btn-green" : ""}`} onClick={() => void toggleCam()}>
                 {camOn ? <Video size={14} /> : <VideoOff size={14} />}
                 {camOn ? "Cam On" : "Cam Off"}
+              </button>
+              <button
+                type="button"
+                className={`btn btn-sm ${screenOn ? "btn-green" : ""}`}
+                onClick={() => void toggleScreenShare()}
+                title={screenOn ? "Stop sharing screen" : "Share screen"}
+              >
+                {screenOn ? <MonitorOff size={14} /> : <Monitor size={14} />}
+                {screenOn ? "Stop Share" : "Share"}
               </button>
             </div>
             <button type="button" className="btn btn-danger btn-sm" onClick={() => void handleEndJam()}>
@@ -267,6 +491,98 @@ export function JamPanel({ api, me, jamSession, transcripts, onLeave, onEnded }:
           </button>
         </div>
       </form>
+
+      {stageExpanded && activeScreen && (
+        <div
+          className="jam-stage-fullscreen"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Expanded screen share"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setStageExpanded(false);
+          }}
+        >
+          <div className="jam-stage-fullscreen-card">
+            <div className="jam-stage-fullscreen-header">
+              <div className="jam-stage-fullscreen-title">
+                <Monitor size={16} color="#22c55e" />
+                <span>
+                  {activeScreen.isLocal
+                    ? "Your screen"
+                    : `${activeScreen.participantName}'s screen`}
+                </span>
+                <span className="jam-stage-fullscreen-sub">
+                  · Jam: {jamSession.jam.title}
+                </span>
+              </div>
+              <div className="jam-stage-fullscreen-actions">
+                {screenShares.length > 1 &&
+                  screenShares.map((s) => (
+                    <button
+                      key={s.key}
+                      type="button"
+                      className={`btn btn-sm ${s.key === activeScreen.key ? "btn-primary" : ""}`}
+                      onClick={() => setSelectedScreenKey(s.key)}
+                    >
+                      {s.isLocal ? "You" : s.participantName}
+                    </button>
+                  ))}
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => setStageExpanded(false)}
+                  title="Minimize theater view (Esc)"
+                >
+                  <Minimize2 size={14} /> Minimize
+                </button>
+              </div>
+            </div>
+
+            <div className="jam-stage-fullscreen-body">
+              <VideoTrackView
+                track={activeScreen.track}
+                isLocal={activeScreen.isLocal}
+                className="jam-video-el jam-screen-video"
+              />
+            </div>
+
+            <div className="jam-stage-fullscreen-footer">
+              <div className="jam-stage-fullscreen-strip">
+                {participants.map((p) => (
+                  <div
+                    key={p.identity}
+                    className={`jam-mini-participant ${p.isSpeaking ? "speaking" : ""}`}
+                  >
+                    <span className="jam-mini-dot" />
+                    <span>
+                      {p.name}
+                      {p.isLocal ? " (You)" : ""}
+                    </span>
+                  </div>
+                ))}
+              </div>
+              <div className="jam-controls-media">
+                <button type="button" className={`btn btn-sm ${micOn ? "btn-green" : ""}`} onClick={() => void toggleMic()}>
+                  {micOn ? <Mic size={14} /> : <MicOff size={14} />}
+                  {micOn ? "Mic On" : "Mic Off"}
+                </button>
+                <button type="button" className={`btn btn-sm ${camOn ? "btn-green" : ""}`} onClick={() => void toggleCam()}>
+                  {camOn ? <Video size={14} /> : <VideoOff size={14} />}
+                  {camOn ? "Cam On" : "Cam Off"}
+                </button>
+                <button
+                  type="button"
+                  className={`btn btn-sm ${screenOn ? "btn-green" : ""}`}
+                  onClick={() => void toggleScreenShare()}
+                >
+                  {screenOn ? <MonitorOff size={14} /> : <Monitor size={14} />}
+                  {screenOn ? "Stop Share" : "Share"}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </aside>
   );
 }

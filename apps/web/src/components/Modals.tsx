@@ -289,19 +289,25 @@ export function AddMemberModal({
   );
 }
 
+export interface SearchHitSelection {
+  channelId: string;
+  messageId?: string;
+  seq?: number;
+}
+
 export function SearchModal({
   api,
   workspaceId,
   channelsById,
   initialQuery = "",
-  onSelectChannel,
+  onSelectHit,
   onClose,
 }: {
   api: AwenApi;
   workspaceId: string;
   channelsById: Record<string, Channel>;
   initialQuery?: string;
-  onSelectChannel: (channelId: string) => void;
+  onSelectHit: (hit: SearchHitSelection) => void;
   onClose: () => void;
 }) {
   const [query, setQuery] = useState(initialQuery);
@@ -357,7 +363,11 @@ export function SearchModal({
                 type="button"
                 className="search-hit"
                 onClick={() => {
-                  onSelectChannel(h.channel_id);
+                  onSelectHit({
+                    channelId: h.channel_id,
+                    messageId: h.source === "message" ? h.id : undefined,
+                    seq: h.seq,
+                  });
                   onClose();
                 }}
               >

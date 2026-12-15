@@ -64,6 +64,8 @@ Actor :: struct {
 	avatar_url:     string `json:"avatar_url"`,
 	owner_actor_id: string `json:"owner_actor_id,omitempty"`,
 	status:         string `json:"status"`, // "active" | "revoked"
+	status_text:    string `json:"status_text,omitempty"`,
+	status_emoji:   string `json:"status_emoji,omitempty"`,
 	created_at:     i64    `json:"created_at"`,
 }
 
@@ -127,11 +129,55 @@ Thread_Summary :: struct {
 	unread:         bool      `json:"unread"`,
 }
 
+Activity_Item :: struct {
+	id:           string  `json:"id"`,
+	kind:         string  `json:"kind"`, // "mention" | "reaction"
+	channel_id:   string  `json:"channel_id"`,
+	channel_name: string  `json:"channel_name"`,
+	channel_kind: string  `json:"channel_kind"`,
+	actor_id:     string  `json:"actor_id"`,
+	emoji:        string  `json:"emoji,omitempty"`,
+	message:      Message `json:"message"`,
+	created_at:   i64     `json:"created_at"`,
+}
+
+Bookmark_Item :: struct {
+	message_id:   string  `json:"message_id"`,
+	channel_id:   string  `json:"channel_id"`,
+	channel_name: string  `json:"channel_name"`,
+	channel_kind: string  `json:"channel_kind"`,
+	created_at:   i64     `json:"created_at"`,
+	message:      Message `json:"message"`,
+}
+
 Reaction :: struct {
 	message_id: string `json:"message_id"`,
 	actor_id:   string `json:"actor_id"`,
 	emoji:      string `json:"emoji"`,
 	created_at: i64    `json:"created_at"`,
+}
+
+Channel_Pin :: struct {
+	workspace_id: string `json:"workspace_id"`,
+	channel_id:   string `json:"channel_id"`,
+	message_id:   string `json:"message_id"`,
+	pinned_by:    string `json:"pinned_by"`,
+	pinned_at:    i64    `json:"pinned_at"`,
+}
+
+Pinned_Item :: struct {
+	workspace_id: string  `json:"workspace_id"`,
+	channel_id:   string  `json:"channel_id"`,
+	message_id:   string  `json:"message_id"`,
+	pinned_by:    string  `json:"pinned_by"`,
+	pinned_at:    i64     `json:"pinned_at"`,
+	message:      Message `json:"message"`,
+}
+
+Channel_Member_Info :: struct {
+	actor:     Actor  `json:"actor"`,
+	role:      string `json:"role"`,
+	joined_at: i64    `json:"joined_at"`,
 }
 
 Read_Cursor :: struct {

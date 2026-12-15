@@ -139,6 +139,14 @@ infer_workspace_from_path :: proc(srv: ^Server, segs: []string) -> string {
 		if att, ok := srv.store.attachments[segs[2]]; ok {
 			return att.workspace_id
 		}
+	case "me":
+		if len(segs) >= 4 && segs[2] == "bookmarks" {
+			sync.mutex_lock(&srv.store.mu)
+			defer sync.mutex_unlock(&srv.store.mu)
+			if m, ok := srv.store.messages[segs[3]]; ok {
+				return m.workspace_id
+			}
+		}
 	case "jams":
 		sync.mutex_lock(&srv.store.mu)
 		defer sync.mutex_unlock(&srv.store.mu)
@@ -266,8 +274,29 @@ dispatch_api :: proc(srv: ^Server, req: Http_Request) -> Http_Response {
 		return json_response(200, Me_Resp{actor = actor, workspace = ws, workspaces = ws_list})
 	}
 
+	if req.method == "PATCH" && req.path == "/v1/me/status" {
+		Body :: struct {
+			status_text:  string `json:"status_text"`,
+			status_emoji: string `json:"status_emoji"`,
+		}
+		b: Body
+		if err := json.unmarshal(transmute([]byte)req.body, &b, allocator = context.temp_allocator); err != nil {
+			return json_error(400, "invalid JSON body")
+		}
+		updated, evt, serr := store_update_actor_status(&srv.store, actor, b.status_text, b.status_emoji)
+		if serr != "" {
+			return json_error(400, serr)
+		}
+		hub_broadcast_event(&srv.hub, evt)
+		return json_response(200, updated)
+	}
+
 	if segs[1] == "me" && len(segs) >= 3 && segs[2] == "push-devices" {
 		return handle_push_devices_route(srv, req, auth_ctx, segs)
+	}
+
+	if segs[1] == "me" && len(segs) >= 3 && segs[2] == "bookmarks" {
+		return handle_bookmarks_route(srv, req, actor, segs)
 	}
 
 	switch segs[1] {
@@ -336,6 +365,33 @@ handle_push_devices_route :: proc(srv: ^Server, req: Http_Request, auth_ctx: Aut
 }
 
 @(private)
+handle_bookmarks_route :: proc(srv: ^Server, req: Http_Request, actor: protocol.Actor, segs: []string) -> Http_Response {
+	if len(segs) == 3 && req.method == "GET" {
+		Resp :: struct {
+			bookmarks: []protocol.Bookmark_Item `json:"bookmarks"`,
+		}
+		return json_response(200, Resp{bookmarks = store_list_bookmarks(&srv.store, actor, srv.cfg.s3)})
+	}
+	if len(segs) == 4 && req.method == "POST" {
+		item, serr := store_add_bookmark(&srv.store, actor, segs[3], srv.cfg.s3)
+		if serr != "" {
+			return json_error(404, serr)
+		}
+		return json_response(201, item)
+	}
+	if len(segs) == 4 && req.method == "DELETE" {
+		if !store_remove_bookmark(&srv.store, actor, segs[3]) {
+			return json_error(404, "bookmark not found")
+		}
+		Ok :: struct {
+			ok: bool `json:"ok"`,
+		}
+		return json_response(200, Ok{ok = true})
+	}
+	return json_error(404, "not found")
+}
+
+@(private)
 handle_workspaces_route :: proc(srv: ^Server, req: Http_Request, actor: protocol.Actor, segs: []string) -> Http_Response {
 	if len(segs) == 4 && segs[2] == "by-slug" && req.method == "GET" {
 		ws, ok := store_get_workspace_by_slug(&srv.store, segs[3])
@@ -352,6 +408,17 @@ handle_workspaces_route :: proc(srv: ^Server, req: Http_Request, actor: protocol
 	resource := segs[3]
 
 	switch resource {
+	case "presence":
+		if req.method == "GET" && len(segs) == 4 {
+			if actor.workspace_id != ws_id {
+				return json_error(403, "forbidden")
+			}
+			Resp :: struct {
+				online_actor_ids: []string `json:"online_actor_ids"`,
+			}
+			return json_response(200, Resp{online_actor_ids = hub_online_actor_ids(&srv.hub, ws_id)})
+		}
+
 	case "actors":
 		if req.method == "GET" && len(segs) == 4 {
 			if actor.workspace_id != ws_id {
@@ -449,6 +516,20 @@ handle_workspaces_route :: proc(srv: ^Server, req: Http_Request, actor: protocol
 			return json_response(200, Resp{threads = store_list_threads(&srv.store, actor, ws_id, limit, srv.cfg.s3)})
 		}
 
+	case "activity":
+		if req.method == "GET" && len(segs) == 4 {
+			limit := 50
+			if s := query_param(req.query, "limit"); s != "" {
+				if v, ok := strconv.parse_int(s); ok {
+					limit = v
+				}
+			}
+			Resp :: struct {
+				items: []protocol.Activity_Item `json:"items"`,
+			}
+			return json_response(200, Resp{items = store_list_activity(&srv.store, actor, ws_id, limit, srv.cfg.s3)})
+		}
+
 	case "search":
 		if req.method == "GET" && len(segs) == 4 {
 			q := query_param(req.query, "q")
@@ -536,7 +617,17 @@ handle_channels_route :: proc(srv: ^Server, req: Http_Request, actor: protocol.A
 
 	switch sub {
 	case "members":
-		if req.method == "POST" {
+		if req.method == "GET" && len(segs) == 4 {
+			members, serr := store_list_channel_members(&srv.store, actor, ch_id)
+			if serr != "" {
+				return json_error(404, serr)
+			}
+			Resp :: struct {
+				members: []protocol.Channel_Member_Info `json:"members"`,
+			}
+			return json_response(200, Resp{members = members})
+		}
+		if req.method == "POST" && len(segs) == 4 {
 			Body :: struct {
 				actor_id: string `json:"actor_id"`,
 				role:     string `json:"role"`,
@@ -552,6 +643,62 @@ handle_channels_route :: proc(srv: ^Server, req: Http_Request, actor: protocol.A
 			hub_broadcast_event(&srv.hub, evt)
 			return json_response(200, evt)
 		}
+		if req.method == "DELETE" && len(segs) == 5 {
+			evt, serr := store_remove_member(&srv.store, actor, ch_id, segs[4])
+			if serr != "" {
+				status := 404
+				if strings.has_prefix(serr, "forbidden") {
+					status = 403
+				} else if strings.has_prefix(serr, "cannot") {
+					status = 400
+				}
+				return json_error(status, serr)
+			}
+			hub_broadcast_event(&srv.hub, evt)
+			return json_response(200, evt)
+		}
+
+	case "pins":
+		if req.method == "GET" && len(segs) == 4 {
+			pins, serr := store_list_pins(&srv.store, actor, ch_id, srv.cfg.s3)
+			if serr != "" {
+				return json_error(404, serr)
+			}
+			Resp :: struct {
+				pins: []protocol.Pinned_Item `json:"pins"`,
+			}
+			return json_response(200, Resp{pins = pins})
+		}
+		if req.method == "POST" && len(segs) == 5 {
+			item, evt, already, serr := store_pin_message(&srv.store, actor, ch_id, segs[4], srv.cfg.s3)
+			if serr != "" {
+				return json_error(404, serr)
+			}
+			if !already {
+				hub_broadcast_event(&srv.hub, evt)
+			}
+			return json_response(200 if already else 201, item)
+		}
+		if req.method == "DELETE" && len(segs) == 5 {
+			evt, serr := store_unpin_message(&srv.store, actor, ch_id, segs[4])
+			if serr != "" {
+				return json_error(404, serr)
+			}
+			hub_broadcast_event(&srv.hub, evt)
+			return json_response(200, evt)
+		}
+
+	case "files":
+		if req.method == "GET" && len(segs) == 4 {
+			files, serr := store_list_channel_files(&srv.store, actor, ch_id, srv.cfg.s3)
+			if serr != "" {
+				return json_error(404, serr)
+			}
+			Resp :: struct {
+				files: []protocol.Attachment `json:"files"`,
+			}
+			return json_response(200, Resp{files = files})
+		}
 
 	case "messages":
 		if req.method == "GET" {
@@ -562,20 +709,27 @@ handle_channels_route :: proc(srv: ^Server, req: Http_Request, actor: protocol.A
 					before_seq = v
 				}
 			}
+			around_seq: i64 = 0
+			if s := query_param(req.query, "around_seq"); s != "" {
+				if v, ok := strconv.parse_i64(s); ok {
+					around_seq = v
+				}
+			}
 			limit := 50
 			if s := query_param(req.query, "limit"); s != "" {
 				if v, ok := strconv.parse_int(s); ok {
 					limit = v
 				}
 			}
-			msgs, serr := store_list_messages(&srv.store, actor, ch_id, thread_root, before_seq, limit, srv.cfg.s3)
+			msgs, has_more, serr := store_list_messages(&srv.store, actor, ch_id, thread_root, before_seq, limit, srv.cfg.s3, around_seq = around_seq)
 			if serr != "" {
 				return json_error(404, serr)
 			}
 			Resp :: struct {
 				messages: []protocol.Message `json:"messages"`,
+				has_more: bool               `json:"has_more"`,
 			}
-			return json_response(200, Resp{messages = msgs})
+			return json_response(200, Resp{messages = msgs, has_more = has_more})
 		}
 		if req.method == "POST" {
 			Body :: struct {

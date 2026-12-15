@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -11,6 +12,7 @@ import {
 import {
   Bell,
   BellOff,
+  Bookmark,
   Bot,
   Check,
   ChevronDown,
@@ -18,6 +20,7 @@ import {
   FileText,
   Hash,
   HelpCircle,
+  Info,
   Lock,
   LogOut,
   MessageCircle,
@@ -25,6 +28,7 @@ import {
   PanelLeft,
   Paperclip,
   Pencil,
+  Pin,
   Plus,
   Radio,
   Search,
@@ -35,22 +39,45 @@ import {
   UserPlus,
   X,
 } from "lucide-react";
+import { ActivityView } from "./components/ActivityView";
 import { AuthScreen } from "./components/AuthScreen";
+import { ChannelDetailsDrawer, type ChannelDetailsTab } from "./components/ChannelDetailsDrawer";
 import { EmojiPicker } from "./components/EmojiPicker";
 import { JamPanel } from "./components/JamPanel";
+import { LaterView } from "./components/LaterView";
 import { MarkdownBody } from "./components/MarkdownBody";
-import { AddMemberModal, CreateChannelModal, SearchModal, SpawnAgentModal } from "./components/Modals";
+import {
+  AddMemberModal,
+  CreateChannelModal,
+  SearchModal,
+  SpawnAgentModal,
+  type SearchHitSelection,
+} from "./components/Modals";
 import { QuickSwitcherModal, type QuickSwitcherMode } from "./components/QuickSwitcherModal";
 import { ShortcutsModal } from "./components/ShortcutsModal";
 import { ThreadPanel } from "./components/ThreadPanel";
 import { ThreadsView } from "./components/ThreadsView";
 import { AwenApi } from "./lib/api";
+import {
+  channelDraftKey,
+  clearDraftEntry,
+  getDraftText,
+  loadDrafts,
+  persistDrafts,
+  pruneBlankDrafts,
+  setDraftEntry,
+  threadDraftKey,
+  type DraftMap,
+} from "./lib/drafts";
 import type {
+  ActivityItem,
   Actor,
   Attachment,
   AuthSessionResponse,
   AwenEvent,
+  BookmarkItem,
   Channel,
+  ChannelPin,
   Jam,
   JamJoinResponse,
   JamTranscript,
@@ -72,9 +99,35 @@ import {
 
 const SESSION_KEY = "awen_web_session_v1";
 const MUTED_KEY = "awen_muted_channels_v1";
-const STATUS_KEY = "awen_user_status_v1";
 const NOTIFS_KEY = "awen_desktop_notifs_v1";
 const QUICK_REACTIONS = ["👍", "🚀", "🔥", "👀", "✅"];
+
+function formatActorStatus(actor?: Pick<Actor, "status_emoji" | "status_text"> | null): string {
+  if (!actor) return "";
+  return [actor.status_emoji?.trim(), actor.status_text?.trim()].filter(Boolean).join(" ");
+}
+
+function parseStatusArgs(raw: string): { statusText: string; statusEmoji: string } {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.toLowerCase() === "clear") {
+    return { statusText: "", statusEmoji: "" };
+  }
+  const match = /^(\p{Extended_Pictographic}(?:\uFE0F|\u200D\p{Extended_Pictographic})*)\s*(.*)$/u.exec(trimmed);
+  if (match) {
+    return {
+      statusEmoji: match[1].slice(0, 80),
+      statusText: match[2].trim().slice(0, 80),
+    };
+  }
+  return { statusText: trimmed.slice(0, 80), statusEmoji: "" };
+}
+
+function getDmPeerIds(ch: Channel, meId?: string): string[] {
+  if (!ch.dm_key || !ch.dm_key.startsWith("dm:")) return [];
+  const all = ch.dm_key.slice(3).split(",").filter(Boolean);
+  const peers = all.filter((id) => id !== meId);
+  return peers.length > 0 ? peers : all;
+}
 
 function loadStringArray(key: string): string[] {
   try {
@@ -138,9 +191,13 @@ export function App() {
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
   const [activeWorkspaceId, setActiveWorkspaceId] = useState<string>("");
   const [actors, setActors] = useState<Actor[]>([]);
+  const [onlineActorIds, setOnlineActorIds] = useState<Set<string>>(() => new Set());
   const [channels, setChannels] = useState<Channel[]>([]);
   const [activeChannelId, setActiveChannelId] = useState<string>("");
   const [messagesByChannel, setMessagesByChannel] = useState<Record<string, Message[]>>({});
+  const [hasMoreByChannel, setHasMoreByChannel] = useState<Record<string, boolean>>({});
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const [highlightedMsgId, setHighlightedMsgId] = useState<string | null>(null);
   const [reactionsByMsg, setReactionsByMsg] = useState<Record<string, Reaction[]>>({});
   const [unreadByChannel, setUnreadByChannel] = useState<Record<string, number>>({});
   const [typingByChannel, setTypingByChannel] = useState<Record<string, Record<string, number>>>({});
@@ -149,17 +206,26 @@ export function App() {
   // Right drawer & global Threads view state
   const [openThreadId, setOpenThreadId] = useState<string | null>(null);
   const [threadReplies, setThreadReplies] = useState<Message[]>([]);
-  const [showThreadsView, setShowThreadsView] = useState(false);
+  const [detailsTab, setDetailsTab] = useState<ChannelDetailsTab | null>(null);
+  const [pinsByChannel, setPinsByChannel] = useState<Record<string, ChannelPin[]>>({});
+  const [membersRefreshTick, setMembersRefreshTick] = useState(0);
+  const [filesRefreshTick, setFilesRefreshTick] = useState(0);
+  const [mainView, setMainView] = useState<"channel" | "threads" | "activity" | "later">("channel");
   const [threadsList, setThreadsList] = useState<ThreadSummary[]>([]);
   const [threadsLoading, setThreadsLoading] = useState(false);
+  const [activityItems, setActivityItems] = useState<ActivityItem[]>([]);
+  const [activityLoading, setActivityLoading] = useState(false);
+  const [bookmarks, setBookmarks] = useState<BookmarkItem[]>([]);
+  const [bookmarksLoading, setBookmarksLoading] = useState(false);
   const [joinedJam, setJoinedJam] = useState<JamJoinResponse | null>(null);
   const [jamTranscripts, setJamTranscripts] = useState<JamTranscript[]>([]);
 
   // Composer, inline editing & modals
-  const [draft, setDraft] = useState("");
+  const [drafts, setDrafts] = useState<DraftMap>(() => loadDrafts());
   const [editingMsgId, setEditingMsgId] = useState<string | null>(null);
   const [editingDraft, setEditingDraft] = useState("");
-  const [pendingAttachments, setPendingAttachments] = useState<Attachment[]>([]);
+  const [pendingAttachmentsByChannel, setPendingAttachmentsByChannel] = useState<Record<string, Attachment[]>>({});
+  const [pendingAttachmentsByThread, setPendingAttachmentsByThread] = useState<Record<string, Attachment[]>>({});
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState("");
   const [sending, setSending] = useState(false);
@@ -187,7 +253,6 @@ export function App() {
     { kind: "composer" } | { kind: "message"; messageId: string } | null
   >(null);
   const [mutedChannelIds, setMutedChannelIds] = useState<string[]>(() => loadStringArray(MUTED_KEY));
-  const [userStatus, setUserStatus] = useState<string>(() => localStorage.getItem(STATUS_KEY) ?? "");
   const [notifsEnabled, setNotifsEnabled] = useState<boolean>(() => {
     if (typeof Notification === "undefined") return false;
     return Notification.permission === "granted" && localStorage.getItem(NOTIFS_KEY) !== "off";
@@ -198,6 +263,20 @@ export function App() {
   const socketRef = useRef<AwenSocket | null>(null);
   const lastTypingSentRef = useRef<number>(0);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const messagesScrollRef = useRef<HTMLDivElement | null>(null);
+  const loadingOlderRef = useRef(false);
+  const pendingScrollRestoreRef = useRef<{
+    channelId: string;
+    prevScrollHeight: number;
+    prevScrollTop: number;
+  } | null>(null);
+  const pendingJumpRef = useRef<{ channelId: string; messageId: string; seq?: number } | null>(null);
+  const highlightTimerRef = useRef<number | null>(null);
+  const prevTimelineRef = useRef<{ channelId: string; lastId: string | null; count: number }>({
+    channelId: "",
+    lastId: null,
+    count: 0,
+  });
 
   // Initial probe of /api/auth/session (detects OIDC cookie session OR local mode).
   useEffect(() => {
@@ -262,6 +341,7 @@ export function App() {
     [channels],
   );
   const mutedSet = useMemo(() => new Set(mutedChannelIds), [mutedChannelIds]);
+  const bookmarkedIds = useMemo(() => new Set(bookmarks.map((b) => b.message_id)), [bookmarks]);
 
   const actorsByIdRef = useRef<Record<string, Actor>>({});
   actorsByIdRef.current = actorsById;
@@ -273,19 +353,108 @@ export function App() {
   notifsEnabledRef.current = notifsEnabled;
   const unreadRef = useRef<Record<string, number>>({});
   unreadRef.current = unreadByChannel;
+  const messagesByChannelRef = useRef<Record<string, Message[]>>({});
+  messagesByChannelRef.current = messagesByChannel;
+  const hasMoreByChannelRef = useRef<Record<string, boolean>>({});
+  hasMoreByChannelRef.current = hasMoreByChannel;
 
   const activeChannel = activeChannelId ? channelsById[activeChannelId] ?? null : null;
   const activeMessages = activeChannelId ? messagesByChannel[activeChannelId] ?? [] : [];
+  const activePins = activeChannelId ? pinsByChannel[activeChannelId] ?? [] : [];
+  const pinnedMessageIds = useMemo(() => new Set(activePins.map((p) => p.message_id)), [activePins]);
   const activeJamInChannel = activeChannelId ? activeJamByChannel[activeChannelId] ?? null : null;
+
+  const draftsRef = useRef(drafts);
+  draftsRef.current = drafts;
+
+  const draft = activeChannelId ? getDraftText(drafts, channelDraftKey(activeChannelId)) : "";
+  const pendingAttachments = activeChannelId ? (pendingAttachmentsByChannel[activeChannelId] ?? []) : [];
+
+  const draftChannelIds = useMemo(() => {
+    const set = new Set<string>();
+    for (const [key, entry] of Object.entries(drafts)) {
+      if (key.startsWith("ch:") && entry.text.trim().length > 0) {
+        set.add(key.slice(3));
+      }
+    }
+    for (const [cid, list] of Object.entries(pendingAttachmentsByChannel)) {
+      if (list.length > 0) {
+        set.add(cid);
+      }
+    }
+    return set;
+  }, [drafts, pendingAttachmentsByChannel]);
+
+  const setDraftForKey = useCallback((key: string, text: string) => {
+    if (!key) return;
+    setDrafts((prev) => {
+      const next = setDraftEntry(prev, key, text);
+      if (next === prev) return prev;
+      persistDrafts(next);
+      return next;
+    });
+  }, []);
+
+  const clearDraftForKey = useCallback((key: string) => {
+    if (!key) return;
+    setDrafts((prev) => {
+      const next = clearDraftEntry(prev, key);
+      if (next === prev) return prev;
+      persistDrafts(next);
+      return next;
+    });
+  }, []);
+
+  const setDraft = useCallback(
+    (text: string) => {
+      if (!activeChannelId) return;
+      setDraftForKey(channelDraftKey(activeChannelId), text);
+    },
+    [activeChannelId, setDraftForKey],
+  );
+
+  const updateThreadPendingAttachments = useCallback(
+    (rootId: string, updater: (prev: Attachment[]) => Attachment[]) => {
+      if (!rootId) return;
+      setPendingAttachmentsByThread((prev) => {
+        const cur = prev[rootId] ?? [];
+        const next = updater(cur);
+        if (next.length === 0) {
+          if (!(rootId in prev)) return prev;
+          const copy = { ...prev };
+          delete copy[rootId];
+          return copy;
+        }
+        return { ...prev, [rootId]: next };
+      });
+    },
+    [],
+  );
+
+  useEffect(() => {
+    setSlashDismissed(false);
+    setTokenDismissed(false);
+    setUploadError("");
+    setEmojiTarget((cur) => (cur?.kind === "composer" ? null : cur));
+    setDrafts((prev) => pruneBlankDrafts(prev));
+    const restored = activeChannelId ? getDraftText(draftsRef.current, channelDraftKey(activeChannelId)) : "";
+    setComposerCaret(restored.length);
+  }, [activeChannelId]);
+
+  useEffect(() => {
+    setDrafts((prev) => pruneBlankDrafts(prev));
+  }, [openThreadId]);
 
   const openThreadRoot = useMemo(() => {
     if (!openThreadId) return null;
     return (
       activeMessages.find((m) => m.id === openThreadId) ??
       threadsList.find((t) => t.root.id === openThreadId)?.root ??
+      activityItems.find((a) => a.message.id === openThreadId)?.message ??
+      bookmarks.find((b) => b.message.id === openThreadId)?.message ??
       null
     );
-  }, [openThreadId, activeMessages, threadsList]);
+  }, [openThreadId, activeMessages, threadsList, activityItems, bookmarks]);
 
   // Sync browser URL path to /<org-slug>/c/<channel-name> (path-based org routing).
   useEffect(() => {
@@ -394,9 +563,22 @@ export function App() {
     setChannels([]);
     setActiveChannelId("");
     setMessagesByChannel({});
+    setHasMoreByChannel({});
+    setLoadingOlder(false);
+    loadingOlderRef.current = false;
+    setHighlightedMsgId(null);
+    pendingJumpRef.current = null;
+    pendingScrollRestoreRef.current = null;
     setReactionsByMsg({});
+    setPinsByChannel({});
+    setPendingAttachmentsByChannel({});
+    setPendingAttachmentsByThread({});
     setJoinedJam(null);
     setOpenThreadId(null);
+    setDetailsTab(null);
+    setMainView("channel");
+    setActivityItems([]);
+    setBookmarks([]);
   }, [session, api]);
 
   // Global Slack-compatible keyboard shortcuts
@@ -449,14 +631,18 @@ export function App() {
         }
 
         const wsId = identity.workspace.id;
-        const [actorRes, channelRes] = await Promise.all([
+        const [actorRes, channelRes, bookmarkRes, presenceRes] = await Promise.all([
           api!.listActors(wsId),
           api!.listChannels(wsId),
+          api!.listBookmarks(wsId).catch(() => ({ bookmarks: [] })),
+          api!.getPresence(wsId).catch(() => ({ online_actor_ids: [] as string[] })),
         ]);
         if (cancelled) return;
         setActors(actorRes.actors ?? []);
+        setOnlineActorIds(new Set(presenceRes.online_actor_ids ?? []));
         const chs = channelRes.channels ?? [];
         setChannels(chs);
+        setBookmarks(bookmarkRes.bookmarks ?? []);
 
         // Hydrate server-computed unread counts!
         const unreads: Record<string, number> = {};
@@ -494,6 +680,8 @@ export function App() {
     if (!api || !activeChannelId) return;
     let cancelled = false;
     const priorUnread = unreadRef.current[activeChannelId] ?? 0;
+    const pendingJump =
+      pendingJumpRef.current?.channelId === activeChannelId ? pendingJumpRef.current : null;
 
     setUnreadByChannel((prev) => {
       if (!prev[activeChannelId]) return prev;
@@ -502,14 +690,62 @@ export function App() {
       return copy;
     });
 
-    Promise.all([
-      api.listMessages(activeChannelId, { limit: 100 }),
-      api.getActiveJam(activeChannelId),
-    ])
-      .then(([msgRes, jamRes]) => {
+    async function loadChannel() {
+      try {
+        const jamPromise = api!.getActiveJam(activeChannelId);
+        const pinPromise = api!.listChannelPins(activeChannelId).catch(() => ({ pins: [] as ChannelPin[] }));
+        let msgs: Message[] = [];
+        let hasMore = false;
+
+        if (pendingJump) {
+          if (pendingJump.seq && pendingJump.seq > 0) {
+            const msgRes = await api!.listMessages(activeChannelId, {
+              around_seq: pendingJump.seq,
+              limit: 100,
+            });
+            msgs = msgRes.messages ?? [];
+            hasMore = Boolean(msgRes.has_more);
+          } else {
+            const firstRes = await api!.listMessages(activeChannelId, { limit: 200 });
+            msgs = firstRes.messages ?? [];
+            hasMore = Boolean(firstRes.has_more);
+            let pages = 0;
+            while (!msgs.some((m) => m.id === pendingJump.messageId) && hasMore && msgs.length > 0 && pages < 4) {
+              if (cancelled) return;
+              const olderRes = await api!.listMessages(activeChannelId, {
+                before_seq: msgs[0].seq,
+                limit: 200,
+              });
+              const older = olderRes.messages ?? [];
+              hasMore = Boolean(olderRes.has_more);
+              if (older.length === 0) break;
+              const existingIds = new Set(msgs.map((m) => m.id));
+              const uniqueOlder = older.filter((m) => !existingIds.has(m.id));
+              if (uniqueOlder.length === 0) break;
+              msgs = [...uniqueOlder, ...msgs];
+              pages += 1;
+            }
+            if (!msgs.some((m) => m.id === pendingJump.messageId)) {
+              if (pendingJumpRef.current?.messageId === pendingJump.messageId) {
+                pendingJumpRef.current = null;
+              }
+            }
+          }
+        } else {
+          const msgRes = await api!.listMessages(activeChannelId, { limit: 50 });
+          msgs = msgRes.messages ?? [];
+          hasMore = Boolean(msgRes.has_more);
+        }
+
+        const [jamRes, pinRes] = await Promise.all([jamPromise, pinPromise]);
         if (cancelled) return;
-        const msgs = msgRes.messages ?? [];
+
+        if (pendingJump && msgs.some((m) => m.id === pendingJump.messageId)) {
+          pendingJumpRef.current = pendingJump;
+        }
         setMessagesByChannel((prev) => ({ ...prev, [activeChannelId]: msgs }));
+        setPinsByChannel((prev) => ({ ...prev, [activeChannelId]: pinRes.pins ?? [] }));
+        setHasMoreByChannel((prev) => ({ ...prev, [activeChannelId]: hasMore }));
         if (priorUnread > 0 && msgs.length > 0) {
           const fromOthers = msgs.filter((m) => m.author_id !== meRef.current?.id);
           const targetIdx = Math.max(0, fromOthers.length - priorUnread);
@@ -538,12 +774,14 @@ export function App() {
         }));
         const lastSeq = msgs.length > 0 ? msgs[msgs.length - 1].seq : 0;
         if (lastSeq > 0) {
-          void api.markRead(activeChannelId, lastSeq).catch(() => {});
+          void api!.markRead(activeChannelId, lastSeq).catch(() => {});
         }
-      })
-      .catch(() => {
+      } catch {
         // handled by UI
-      });
+      }
+    }
+
+    void loadChannel();
 
     return () => {
       cancelled = true;
@@ -564,10 +802,48 @@ export function App() {
   }, [api, activeWorkspaceId]);
 
   useEffect(() => {
-    if (showThreadsView) {
+    if (mainView === "threads") {
       void refreshThreads();
     }
-  }, [showThreadsView, refreshThreads]);
+  }, [mainView, refreshThreads]);
+
+  const refreshActivity = useCallback(async () => {
+    if (!api || !activeWorkspaceId) return;
+    setActivityLoading(true);
+    try {
+      const res = await api.listActivity(activeWorkspaceId, 50);
+      setActivityItems(res.items ?? []);
+    } catch {
+      // ignore
+    } finally {
+      setActivityLoading(false);
+    }
+  }, [api, activeWorkspaceId]);
+
+  useEffect(() => {
+    if (mainView === "activity") {
+      void refreshActivity();
+    }
+  }, [mainView, refreshActivity]);
+
+  const refreshBookmarks = useCallback(async () => {
+    if (!api || !activeWorkspaceId) return;
+    setBookmarksLoading(true);
+    try {
+      const res = await api.listBookmarks(activeWorkspaceId);
+      setBookmarks(res.bookmarks ?? []);
+    } catch {
+      // ignore
+    } finally {
+      setBookmarksLoading(false);
+    }
+  }, [api, activeWorkspaceId]);
+
+  useEffect(() => {
+    if (mainView === "later") {
+      void refreshBookmarks();
+    }
+  }, [mainView, refreshBookmarks]);
 
   // Load thread replies when openThreadId changes
   useEffect(() => {
@@ -666,6 +942,9 @@ export function App() {
 
         case "message.created": {
           const msg = payload as Message;
+          if (msg.attachments && msg.attachments.length > 0 && msg.channel_id === activeChannelRef.current) {
+            setFilesRefreshTick((n) => n + 1);
+          }
           if (msg.thread_root_id) {
             setMessagesByChannel((prev) => {
               const list = prev[msg.channel_id] ?? [];
@@ -777,6 +1056,64 @@ export function App() {
             return { ...prev, [del.channel_id]: filtered };
           });
           setThreadReplies((prev) => prev.filter((r) => r.id !== del.message_id));
+          setBookmarks((prev) => prev.filter((b) => b.message_id !== del.message_id));
+          setPinsByChannel((prev) => {
+            const list = prev[del.channel_id];
+            if (!list || !list.some((p) => p.message_id === del.message_id)) return prev;
+            return { ...prev, [del.channel_id]: list.filter((p) => p.message_id !== del.message_id) };
+          });
+          if (del.channel_id === activeChannelRef.current) {
+            setFilesRefreshTick((n) => n + 1);
+          }
+          break;
+        }
+
+        case "channel.pin_added": {
+          const pin = payload as ChannelPin;
+          if (!pin || !pin.channel_id || !pin.message_id) break;
+          setPinsByChannel((prev) => {
+            const list = prev[pin.channel_id] ?? [];
+            const filtered = list.filter((p) => p.message_id !== pin.message_id);
+            return { ...prev, [pin.channel_id]: [pin, ...filtered] };
+          });
+          break;
+        }
+
+        case "channel.pin_removed": {
+          const pin = payload as { channel_id: string; message_id: string };
+          if (!pin || !pin.channel_id || !pin.message_id) break;
+          setPinsByChannel((prev) => {
+            const list = prev[pin.channel_id] ?? [];
+            return { ...prev, [pin.channel_id]: list.filter((p) => p.message_id !== pin.message_id) };
+          });
+          break;
+        }
+
+        case "member.joined": {
+          const joined = payload as { channel_id?: string };
+          if (!joined?.channel_id || joined.channel_id === activeChannelRef.current) {
+            setMembersRefreshTick((n) => n + 1);
+          }
+          break;
+        }
+
+        case "channel.member_removed": {
+          const rem = payload as { channel_id: string; actor_id: string };
+          if (!rem?.channel_id) break;
+          if (rem.channel_id === activeChannelRef.current) {
+            setMembersRefreshTick((n) => n + 1);
+          }
+          if (rem.actor_id === meRef.current?.id) {
+            setChannels((prev) => {
+              const remaining = prev.filter((c) => c.id !== rem.channel_id);
+              if (activeChannelRef.current === rem.channel_id) {
+                const fallback = remaining.find((c) => c.name === "general") ?? remaining[0];
+                setActiveChannelId(fallback?.id ?? "");
+                setDetailsTab(null);
+              }
+              return remaining;
+            });
+          }
           break;
         }
 
@@ -824,6 +1161,24 @@ export function App() {
           }
           break;
         }
+
+        case "actor.status_updated": {
+          const p = payload as { actor_id?: string; status_text?: string; status_emoji?: string };
+          if (!p?.actor_id) break;
+          const nextText = p.status_text ?? "";
+          const nextEmoji = p.status_emoji ?? "";
+          setActors((prev) =>
+            prev.map((a) =>
+              a.id === p.actor_id ? { ...a, status_text: nextText, status_emoji: nextEmoji } : a,
+            ),
+          );
+          setMe((prev) =>
+            prev && prev.id === p.actor_id
+              ? { ...prev, status_text: nextText, status_emoji: nextEmoji }
+              : prev,
+          );
+          break;
+        }
       }
     },
     [api],
@@ -838,8 +1193,37 @@ export function App() {
       {
         onStatus: setWsStatus,
         onFrame: (frame: WsServerFrame) => {
-          if (frame.op === "event") {
+          if (frame.op === "hello") {
+            setOnlineActorIds((prev) => {
+              if (prev.has(frame.actor_id)) return prev;
+              const next = new Set(prev);
+              next.add(frame.actor_id);
+              return next;
+            });
+            api
+              ?.getPresence(frame.workspace_id)
+              .then((res) => {
+                const next = new Set(res.online_actor_ids ?? []);
+                next.add(frame.actor_id);
+                setOnlineActorIds(next);
+              })
+              .catch(() => {});
+          } else if (frame.op === "event") {
             handleEvent(frame.event);
+          } else if (frame.op === "ephemeral" && frame.type === "presence.updated") {
+            const actorId = frame.payload?.actor_id ?? frame.actor_id;
+            const online = frame.payload?.online ?? frame.online;
+            if (actorId && typeof online === "boolean") {
+              setOnlineActorIds((prev) => {
+                const has = prev.has(actorId);
+                if (online && has) return prev;
+                if (!online && !has) return prev;
+                const next = new Set(prev);
+                if (online) next.add(actorId);
+                else next.delete(actorId);
+                return next;
+              });
+            }
           } else if (frame.op === "ephemeral" && frame.type === "typing" && frame.channel_id) {
             if (frame.actor_id === meRef.current?.id) return;
             const cid = frame.channel_id;
@@ -858,12 +1242,270 @@ export function App() {
       sock.close();
       socketRef.current = null;
     };
-  }, [session, workspace?.id, handleEvent]);
+  }, [session, workspace?.id, handleEvent, api]);
 
-  // Auto-scroll timeline on new messages
+  const triggerMessageHighlight = useCallback((messageId: string) => {
+    if (highlightTimerRef.current !== null) {
+      window.clearTimeout(highlightTimerRef.current);
+      highlightTimerRef.current = null;
+    }
+    setHighlightedMsgId(null);
+    window.requestAnimationFrame(() => {
+      const escaped = typeof CSS !== "undefined" && typeof CSS.escape === "function" ? CSS.escape(messageId) : messageId;
+      const el =
+        messagesScrollRef.current?.querySelector(`[data-msg-id="${escaped}"]`) ??
+        document.querySelector(`[data-msg-id="${escaped}"]`);
+      if (el) {
+        el.scrollIntoView({ behavior: "smooth", block: "center" });
+      }
+      setHighlightedMsgId(messageId);
+      highlightTimerRef.current = window.setTimeout(() => {
+        setHighlightedMsgId((cur) => (cur === messageId ? null : cur));
+        highlightTimerRef.current = null;
+      }, 2500);
+    });
+  }, []);
+
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [activeMessages.length, activeChannelId]);
+    return () => {
+      if (highlightTimerRef.current !== null) {
+        window.clearTimeout(highlightTimerRef.current);
+      }
+    };
+  }, []);
+
+  const loadOlderMessages = useCallback(
+    async (channelId: string) => {
+      if (!api || loadingOlderRef.current) return;
+      if (!hasMoreByChannelRef.current[channelId]) return;
+      const current = messagesByChannelRef.current[channelId] ?? [];
+      const oldestMsg = current[0];
+      if (!oldestMsg) return;
+
+      loadingOlderRef.current = true;
+      setLoadingOlder(true);
+      try {
+        const res = await api.listMessages(channelId, {
+          before_seq: oldestMsg.seq,
+          limit: 50,
+        });
+        const older = res.messages ?? [];
+        const latestExisting = messagesByChannelRef.current[channelId] ?? [];
+        const existingIds = new Set(latestExisting.map((m) => m.id));
+        const uniqueOlder = older.filter((m) => !existingIds.has(m.id));
+
+        if (uniqueOlder.length > 0 && activeChannelRef.current === channelId && messagesScrollRef.current) {
+          pendingScrollRestoreRef.current = {
+            channelId,
+            prevScrollHeight: messagesScrollRef.current.scrollHeight,
+            prevScrollTop: messagesScrollRef.current.scrollTop,
+          };
+        }
+
+        setHasMoreByChannel((prev) => ({ ...prev, [channelId]: Boolean(res.has_more) }));
+        if (uniqueOlder.length > 0) {
+          setMessagesByChannel((prev) => {
+            const list = prev[channelId] ?? [];
+            const ids = new Set(list.map((m) => m.id));
+            const toPrepend = older.filter((m) => !ids.has(m.id));
+            if (toPrepend.length === 0) return prev;
+            return { ...prev, [channelId]: [...toPrepend, ...list] };
+          });
+          setReactionsByMsg((prev) => {
+            const next = { ...prev };
+            for (const m of uniqueOlder) {
+              if (m.reactions) next[m.id] = m.reactions;
+            }
+            return next;
+          });
+        }
+      } catch {
+        // ignore transient errors; user can retry via scroll or button
+      } finally {
+        loadingOlderRef.current = false;
+        setLoadingOlder(false);
+      }
+    },
+    [api],
+  );
+
+  const handleMessagesScroll = useCallback(() => {
+    const el = messagesScrollRef.current;
+    if (!el || !activeChannelId || loadingOlderRef.current) return;
+    if (!hasMoreByChannelRef.current[activeChannelId]) return;
+    if (el.scrollTop < 120) {
+      void loadOlderMessages(activeChannelId);
+    }
+  }, [activeChannelId, loadOlderMessages]);
+
+  const jumpToMessage = useCallback(
+    async (target: SearchHitSelection, opts?: { keepThread?: boolean }) => {
+      setMainView("channel");
+      if (!opts?.keepThread) {
+        setOpenThreadId(null);
+      }
+
+      const { channelId, messageId, seq } = target;
+      if (!messageId) {
+        pendingJumpRef.current = null;
+        setActiveChannelId(channelId);
+        return;
+      }
+
+      if (activeChannelRef.current !== channelId) {
+        pendingJumpRef.current = { channelId, messageId, seq };
+        setActiveChannelId(channelId);
+        return;
+      }
+
+      const current = messagesByChannelRef.current[channelId] ?? [];
+      if (current.some((m) => m.id === messageId)) {
+        if (messagesScrollRef.current) {
+          pendingJumpRef.current = null;
+          triggerMessageHighlight(messageId);
+        } else {
+          pendingJumpRef.current = { channelId, messageId, seq };
+        }
+        return;
+      }
+
+      if (!api) return;
+      pendingJumpRef.current = { channelId, messageId, seq };
+
+      try {
+        if (seq && seq > 0) {
+          const res = await api.listMessages(channelId, { around_seq: seq, limit: 100 });
+          const fetched = res.messages ?? [];
+          setHasMoreByChannel((prev) => ({ ...prev, [channelId]: Boolean(res.has_more) }));
+          setMessagesByChannel((prev) => {
+            const existing = prev[channelId] ?? [];
+            const fetchedIds = new Set(fetched.map((m) => m.id));
+            const overlaps = existing.some((m) => fetchedIds.has(m.id));
+            if (overlaps) {
+              const mergedMap = new Map<string, Message>();
+              for (const m of fetched) mergedMap.set(m.id, m);
+              for (const m of existing) mergedMap.set(m.id, m);
+              const merged = Array.from(mergedMap.values()).sort((a, b) => a.seq - b.seq);
+              return { ...prev, [channelId]: merged };
+            }
+            return { ...prev, [channelId]: fetched };
+          });
+          setReactionsByMsg((prev) => {
+            const next = { ...prev };
+            for (const m of fetched) {
+              if (m.reactions) next[m.id] = m.reactions;
+            }
+            return next;
+          });
+          if (!fetched.some((m) => m.id === messageId) && pendingJumpRef.current?.messageId === messageId) {
+            pendingJumpRef.current = null;
+          }
+          return;
+        }
+
+        let accumulated = [...current];
+        let hasMore = hasMoreByChannelRef.current[channelId] ?? true;
+        let pages = 0;
+        const collectedNew: Message[] = [];
+
+        while (!accumulated.some((m) => m.id === messageId) && hasMore && pages < 5) {
+          const beforeSeq = accumulated.length > 0 ? accumulated[0].seq : undefined;
+          const res = await api.listMessages(channelId, { before_seq: beforeSeq, limit: 200 });
+          const batch = res.messages ?? [];
+          hasMore = Boolean(res.has_more);
+          if (batch.length === 0) break;
+          const existingIds = new Set(accumulated.map((m) => m.id));
+          const uniqueBatch = batch.filter((m) => !existingIds.has(m.id));
+          if (uniqueBatch.length === 0) break;
+          accumulated = [...uniqueBatch, ...accumulated];
+          collectedNew.push(...uniqueBatch);
+          pages += 1;
+        }
+
+        setHasMoreByChannel((prev) => ({ ...prev, [channelId]: hasMore }));
+        if (collectedNew.length > 0) {
+          setMessagesByChannel((prev) => {
+            const existing = prev[channelId] ?? [];
+            const mergedMap = new Map<string, Message>();
+            for (const m of accumulated) mergedMap.set(m.id, m);
+            for (const m of existing) mergedMap.set(m.id, m);
+            const merged = Array.from(mergedMap.values()).sort((a, b) => a.seq - b.seq);
+            return { ...prev, [channelId]: merged };
+          });
+          setReactionsByMsg((prev) => {
+            const next = { ...prev };
+            for (const m of collectedNew) {
+              if (m.reactions) next[m.id] = m.reactions;
+            }
+            return next;
+          });
+        }
+        if (!accumulated.some((m) => m.id === messageId) && pendingJumpRef.current?.messageId === messageId) {
+          pendingJumpRef.current = null;
+        }
+      } catch {
+        if (pendingJumpRef.current?.messageId === messageId) {
+          pendingJumpRef.current = null;
+        }
+      }
+    },
+    [api, triggerMessageHighlight],
+  );
+
+  // Preserve exact scroll offset after prepending older messages
+  useLayoutEffect(() => {
+    const restore = pendingScrollRestoreRef.current;
+    if (!restore || restore.channelId !== activeChannelId) return;
+    const el = messagesScrollRef.current;
+    if (!el) return;
+    pendingScrollRestoreRef.current = null;
+    el.scrollTop = el.scrollHeight - restore.prevScrollHeight + restore.prevScrollTop;
+  }, [activeMessages, activeChannelId]);
+
+  // Auto-scroll timeline ONLY on channel switch, initial load, or newly appended messages (never on prepend)
+  useEffect(() => {
+    if (mainView !== "channel") return;
+    const prev = prevTimelineRef.current;
+    const lastId = activeMessages.length > 0 ? activeMessages[activeMessages.length - 1].id : null;
+    const count = activeMessages.length;
+
+    const jump = pendingJumpRef.current;
+    if (jump) {
+      if (jump.channelId === activeChannelId) {
+        if (activeMessages.some((m) => m.id === jump.messageId)) {
+          pendingJumpRef.current = null;
+          prevTimelineRef.current = { channelId: activeChannelId, lastId, count };
+          triggerMessageHighlight(jump.messageId);
+          return;
+        }
+        // Jump fetch still in flight for this channel; suppress scroll-to-bottom
+        prevTimelineRef.current = { channelId: activeChannelId, lastId, count };
+        return;
+      } else {
+        // User navigated to a different channel manually
+        pendingJumpRef.current = null;
+      }
+    }
+
+    const switchedChannel = prev.channelId !== activeChannelId;
+    const initialHydrate = prev.channelId === activeChannelId && prev.count === 0 && count > 0;
+    const appendedNew =
+      prev.channelId === activeChannelId &&
+      count > 0 &&
+      lastId !== null &&
+      lastId !== prev.lastId &&
+      count >= prev.count;
+
+    prevTimelineRef.current = { channelId: activeChannelId, lastId, count };
+
+    if (switchedChannel || initialHydrate) {
+      if (count > 0) {
+        messagesEndRef.current?.scrollIntoView({ behavior: "auto" });
+      }
+    } else if (appendedNew) {
+      messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+    }
+  }, [activeMessages, activeChannelId, mainView, triggerMessageHighlight]);
 
   // Close workspace switcher popover on outside click or Escape
   useEffect(() => {
@@ -885,15 +1527,19 @@ export function App() {
   }, [showWsMenu]);
 
   async function handleFilesSelected(files: FileList | File[]) {
-    if (!api || !activeChannelId) return;
+    const channelId = activeChannelId;
+    if (!api || !channelId) return;
     const arr = Array.from(files);
     if (arr.length === 0) return;
     setUploading(true);
     setUploadError("");
     try {
       for (const f of arr) {
-        const uploaded = await api.uploadFile(activeChannelId, f);
-        setPendingAttachments((prev) => [...prev, uploaded.attachment]);
+        const uploaded = await api.uploadFile(channelId, f);
+        setPendingAttachmentsByChannel((prev) => ({
+          ...prev,
+          [channelId]: [...(prev[channelId] ?? []), uploaded.attachment],
+        }));
       }
     } catch (err) {
       setUploadError(err instanceof Error ? err.message : "Upload failed");
@@ -1033,16 +1679,18 @@ export function App() {
     const parsed = parseSlashCommand(rawInput);
     if (!parsed || !api || !workspace || !activeChannel) return false;
     const { command, args } = parsed;
+    const sourceChannelId = activeChannel.id;
+    const sourceDraftKey = channelDraftKey(sourceChannelId);
 
     switch (command) {
       case "help": {
         setSlashNotice({ kind: "help", text: "Slash commands" });
-        setDraft("");
+        clearDraftForKey(sourceDraftKey);
         return true;
       }
 
       case "agent": {
-        setDraft("");
+        clearDraftForKey(sourceDraftKey);
         setSlashNotice(null);
         if (me?.kind !== "human") {
           setSlashNotice({ kind: "error", text: "Only human workspace members can spawn AI agents." });
@@ -1053,7 +1701,7 @@ export function App() {
       }
 
       case "search": {
-        setDraft("");
+        clearDraftForKey(sourceDraftKey);
         setSlashNotice(null);
         setSearchInitialQuery(args);
         setShowSearch(true);
@@ -1061,18 +1709,19 @@ export function App() {
       }
 
       case "jam": {
-        setDraft("");
+        clearDraftForKey(sourceDraftKey);
         setSlashNotice(null);
         const title = args || `${activeChannel.name} Jam`;
         const res = await api.startOrJoinJam(activeChannel.id, title);
         setOpenThreadId(null);
+        setDetailsTab(null);
         setJoinedJam(res);
         setActiveJamByChannel((prev) => ({ ...prev, [activeChannel.id]: res.jam }));
         return true;
       }
 
       case "leave": {
-        setDraft("");
+        clearDraftForKey(sourceDraftKey);
         if (!joinedJam) {
           setSlashNotice({ kind: "info", text: "You are not currently in a Jam." });
           return true;
@@ -1090,7 +1739,7 @@ export function App() {
         const nextTopic = args.toLowerCase() === "clear" ? "" : args;
         const updated = await api.updateChannel(activeChannel.id, { topic: nextTopic });
         setChannels((prev) => prev.map((c) => (c.id === updated.id ? { ...c, topic: updated.topic } : c)));
-        setDraft("");
+        clearDraftForKey(sourceDraftKey);
         setSlashNotice({
           kind: "info",
           text: updated.topic ? `Updated topic for #${updated.name}.` : `Cleared topic for #${updated.name}.`,
@@ -1106,7 +1755,7 @@ export function App() {
         }
         const updated = await api.updateChannel(activeChannel.id, { name: clean });
         setChannels((prev) => prev.map((c) => (c.id === updated.id ? { ...c, name: updated.name } : c)));
-        setDraft("");
+        clearDraftForKey(sourceDraftKey);
         setSlashNotice({ kind: "info", text: `Renamed channel to #${updated.name}.` });
         return true;
       }
@@ -1119,44 +1768,57 @@ export function App() {
           setActiveChannelId(fallback?.id ?? "");
           return remaining;
         });
-        setDraft("");
+        clearDraftForKey(sourceDraftKey);
+        setPendingAttachmentsByChannel((prev) => {
+          if (!(sourceChannelId in prev)) return prev;
+          const copy = { ...prev };
+          delete copy[sourceChannelId];
+          return copy;
+        });
         setSlashNotice({ kind: "info", text: `Archived #${activeChannel.name}.` });
         return true;
       }
 
       case "mute": {
         toggleChannelMute(activeChannel.id, true);
-        setDraft("");
+        clearDraftForKey(sourceDraftKey);
         setSlashNotice({ kind: "info", text: `Muted #${activeChannel.name}.` });
         return true;
       }
 
       case "unmute": {
         toggleChannelMute(activeChannel.id, false);
-        setDraft("");
+        clearDraftForKey(sourceDraftKey);
         setSlashNotice({ kind: "info", text: `Unmuted #${activeChannel.name}.` });
         return true;
       }
 
       case "status": {
-        const next = !args || args.toLowerCase() === "clear" ? "" : args.slice(0, 60);
-        setUserStatus(next);
-        try {
-          if (next) localStorage.setItem(STATUS_KEY, next);
-          else localStorage.removeItem(STATUS_KEY);
-        } catch {
-          // ignore
-        }
-        setDraft("");
+        const { statusText, statusEmoji } = parseStatusArgs(args);
+        const updated = await api.updateMyStatus(statusText, statusEmoji, workspace.id);
+        setMe((prev) =>
+          prev
+            ? { ...prev, status_text: updated.status_text ?? "", status_emoji: updated.status_emoji ?? "" }
+            : updated,
+        );
+        setActors((prev) =>
+          prev.map((a) =>
+            a.id === updated.id
+              ? { ...a, status_text: updated.status_text ?? "", status_emoji: updated.status_emoji ?? "" }
+              : a,
+          ),
+        );
+        const formatted = formatActorStatus(updated);
+        clearDraftForKey(sourceDraftKey);
         setSlashNotice({
           kind: "info",
-          text: next ? `Status set to: ${next}` : "Status cleared.",
+          text: formatted ? `Status set to: ${formatted}` : "Status cleared.",
         });
         return true;
       }
 
       case "who": {
-        setDraft("");
+        clearDraftForKey(sourceDraftKey);
         setSlashNotice({ kind: "who", text: "Workspace directory" });
         return true;
       }
@@ -1175,16 +1837,16 @@ export function App() {
           setSlashNotice({ kind: "error", text: `No channel matching #${target}. Use /channel ${target} to create it.` });
           return true;
         }
+        clearDraftForKey(sourceDraftKey);
         setActiveChannelId(match.id);
         setOpenThreadId(null);
-        setDraft("");
         setSlashNotice(null);
         return true;
       }
 
       case "channel": {
         if (!args) {
-          setDraft("");
+          clearDraftForKey(sourceDraftKey);
           setShowNewChannel(true);
           return true;
         }
@@ -1201,17 +1863,17 @@ export function App() {
         }
         const existing = channels.find((c) => c.name.toLowerCase() === name && (c.kind === "public" || c.kind === "private"));
         if (existing) {
+          clearDraftForKey(sourceDraftKey);
           setActiveChannelId(existing.id);
           setOpenThreadId(null);
-          setDraft("");
           setSlashNotice({ kind: "info", text: `Switched to existing channel #${existing.name}.` });
           return true;
         }
         const created = await api.createChannel(workspace.id, name, kind, "");
+        clearDraftForKey(sourceDraftKey);
         setChannels((prev) => (prev.some((c) => c.id === created.id) ? prev : [...prev, created]));
         setActiveChannelId(created.id);
         setOpenThreadId(null);
-        setDraft("");
         setSlashNotice({ kind: "info", text: `Created ${kind} channel #${created.name}.` });
         return true;
       }
@@ -1238,10 +1900,10 @@ export function App() {
           return true;
         }
         const dm = await api.createOrGetDm(workspace.id, [targetActor.id]);
+        clearDraftForKey(sourceDraftKey);
         setChannels((prev) => (prev.some((c) => c.id === dm.id) ? prev : [...prev, dm]));
         setActiveChannelId(dm.id);
         setOpenThreadId(null);
-        setDraft("");
         setSlashNotice(null);
         if (dmBody) {
           const sent = await api.postMessage(dm.id, dmBody);
@@ -1262,7 +1924,7 @@ export function App() {
           if (list.some((m) => m.id === created.id)) return prev;
           return { ...prev, [activeChannel.id]: [...list, created] };
         });
-        setDraft("");
+        clearDraftForKey(sourceDraftKey);
         setSlashNotice(null);
         return true;
       }
@@ -1278,7 +1940,7 @@ export function App() {
           if (list.some((m) => m.id === created.id)) return prev;
           return { ...prev, [activeChannel.id]: [...list, created] };
         });
-        setDraft("");
+        clearDraftForKey(sourceDraftKey);
         setSlashNotice(null);
         return true;
       }
@@ -1307,9 +1969,11 @@ export function App() {
   }
 
   async function sendMessage() {
-    if (!api || !activeChannelId || (!draft.trim() && pendingAttachments.length === 0) || sending) return;
+    const channelId = activeChannelId;
+    const channelAttachments = channelId ? (pendingAttachmentsByChannel[channelId] ?? []) : [];
+    if (!api || !channelId || (!draft.trim() && channelAttachments.length === 0) || sending) return;
     const body = draft.trim();
-    if (body.startsWith("/") && pendingAttachments.length === 0) {
+    if (body.startsWith("/") && channelAttachments.length === 0) {
       setSending(true);
       try {
         await executeSlashCommand(body);
@@ -1320,23 +1984,28 @@ export function App() {
       }
       return;
     }
-    const attIds = pendingAttachments.map((a) => a.id);
+    const attIds = channelAttachments.map((a) => a.id);
     setSending(true);
     try {
-      const created = await api.postMessage(activeChannelId, body, { attachment_ids: attIds });
+      const created = await api.postMessage(channelId, body, { attachment_ids: attIds });
       setMessagesByChannel((prev) => {
-        const list = prev[activeChannelId] ?? [];
+        const list = prev[channelId] ?? [];
         if (list.some((m) => m.id === created.id)) return prev;
-        return { ...prev, [activeChannelId]: [...list, created] };
+        return { ...prev, [channelId]: [...list, created] };
       });
-      setDraft("");
-      setPendingAttachments([]);
+      clearDraftForKey(channelDraftKey(channelId));
+      setPendingAttachmentsByChannel((prev) => {
+        if (!(channelId in prev)) return prev;
+        const copy = { ...prev };
+        delete copy[channelId];
+        return copy;
+      });
       setUploadError("");
       setSlashNotice(null);
       setUnreadDividerByChannel((prev) => {
-        if (!prev[activeChannelId]) return prev;
+        if (!prev[channelId]) return prev;
         const copy = { ...prev };
-        delete copy[activeChannelId];
+        delete copy[channelId];
         return copy;
       });
     } finally {
@@ -1365,11 +2034,59 @@ export function App() {
     }
   }
 
+  async function togglePinMessage(msgId: string) {
+    if (!api || !activeChannelId) return;
+    const isPinned = pinnedMessageIds.has(msgId);
+    if (isPinned) {
+      await api.unpinMessage(activeChannelId, msgId);
+      setPinsByChannel((prev) => ({
+        ...prev,
+        [activeChannelId]: (prev[activeChannelId] ?? []).filter((p) => p.message_id !== msgId),
+      }));
+    } else {
+      const item = await api.pinMessage(activeChannelId, msgId);
+      setPinsByChannel((prev) => {
+        const list = prev[activeChannelId] ?? [];
+        return { ...prev, [activeChannelId]: [item, ...list.filter((p) => p.message_id !== item.message_id)] };
+      });
+    }
+  }
+
+  function toggleDetailsDrawer(tab: ChannelDetailsTab) {
+    if (detailsTab === tab && !joinedJam && !openThreadId) {
+      setDetailsTab(null);
+      return;
+    }
+    setJoinedJam(null);
+    setOpenThreadId(null);
+    setDetailsTab(tab);
+  }
+
+  async function toggleBookmark(msgId: string) {
+    if (!api) return;
+    const wsId = workspace?.id || activeWorkspaceId || undefined;
+    if (bookmarkedIds.has(msgId)) {
+      setBookmarks((prev) => prev.filter((b) => b.message_id !== msgId));
+      try {
+        await api.removeBookmark(msgId, wsId);
+      } catch {
+        void refreshBookmarks();
+      }
+    } else {
+      try {
+        const added = await api.addBookmark(msgId, wsId);
+        setBookmarks((prev) => [added, ...prev.filter((b) => b.message_id !== added.message_id)]);
+      } catch {
+        // ignore
+      }
+    }
+  }
+
   async function openDirectMessage(targetActor: Actor) {
     if (!api || !workspace || targetActor.id === me?.id) return;
     const dm = await api.createOrGetDm(workspace.id, [targetActor.id]);
     setChannels((prev) => (prev.some((c) => c.id === dm.id) ? prev : [...prev, dm]));
-    setShowThreadsView(false);
+    setMainView("channel");
     setActiveChannelId(dm.id);
     setOpenThreadId(null);
   }
@@ -1502,6 +2219,7 @@ export function App() {
     if (!api || !activeChannel) return;
     const res = await api.startOrJoinJam(activeChannel.id, `${activeChannel.name} Jam`);
     setOpenThreadId(null);
+    setDetailsTab(null);
     setJoinedJam(res);
     setActiveJamByChannel((prev) => ({ ...prev, [activeChannel.id]: res.jam }));
   }
@@ -1563,7 +2281,7 @@ export function App() {
     // ⌘⇧T / Ctrl+Shift+T -> Open / toggle Threads view
     if (mod && e.shiftKey && !e.altKey && key === "t") {
       e.preventDefault();
-      setShowThreadsView((prev) => !prev);
+      setMainView((prev) => (prev === "threads" ? "channel" : "threads"));
       setOpenThreadId(null);
       return;
     }
@@ -1609,7 +2327,7 @@ export function App() {
         for (let step = 1; step <= ordered.length; step++) {
           const cand = ordered[(curIdx + dir * step + ordered.length) % ordered.length];
           if ((unreadByChannel[cand.id] ?? 0) > 0) {
-            setShowThreadsView(false);
+            setMainView("channel");
             setActiveChannelId(cand.id);
             setOpenThreadId(null);
             return;
@@ -1618,7 +2336,7 @@ export function App() {
         return;
       }
       const next = ordered[(curIdx + dir + ordered.length) % ordered.length];
-      setShowThreadsView(false);
+      setMainView("channel");
       setActiveChannelId(next.id);
       setOpenThreadId(null);
       return;
@@ -1634,6 +2352,9 @@ export function App() {
         setActiveChannelId("");
         setOpenThreadId(null);
         setJoinedJam(null);
+        setMainView("channel");
+        setActivityItems([]);
+        setBookmarks([]);
       }
       return;
     }
@@ -1686,6 +2407,10 @@ export function App() {
       }
       if (openThreadId) {
         setOpenThreadId(null);
+        return;
+      }
+      if (detailsTab) {
+        setDetailsTab(null);
         return;
       }
       if (activeChannelId) {
@@ -1754,7 +2479,7 @@ export function App() {
   const typingNames = Object.keys(typingByChannel[activeChannelId] ?? {}).map(
     (aid) => actorsById[aid]?.display_name ?? aid,
   );
-  const hasDrawer = Boolean(joinedJam || openThreadRoot);
+  const hasDrawer = Boolean(joinedJam || openThreadRoot || (detailsTab && activeChannel && mainView === "channel"));
 
   return (
     <div className={`app-shell ${hasDrawer ? "with-drawer" : ""} ${sidebarCollapsed ? "sidebar-collapsed" : ""}`}>
@@ -1793,7 +2518,11 @@ export function App() {
                         setActiveWorkspaceId(w.id);
                         setActiveChannelId("");
                         setOpenThreadId(null);
+                        setDetailsTab(null);
                         setJoinedJam(null);
+                        setMainView("channel");
+                        setActivityItems([]);
+                        setBookmarks([]);
                       }
                     }}
                   >
@@ -1843,15 +2572,43 @@ export function App() {
         <div className="sidebar-scroll">
           <button
             type="button"
-            className={`nav-item threads-nav-btn ${showThreadsView ? "active" : ""}`}
+            className={`nav-item threads-nav-btn ${mainView === "threads" ? "active" : ""}`}
             onClick={() => {
-              setShowThreadsView(true);
+              setMainView("threads");
               setOpenThreadId(null);
+              setDetailsTab(null);
             }}
             title="All your threads (⌘⇧T)"
           >
             <MessageSquare size={14} />
             <span className="nav-label">Threads</span>
+          </button>
+
+          <button
+            type="button"
+            className={`nav-item threads-nav-btn ${mainView === "activity" ? "active" : ""}`}
+            onClick={() => {
+              setMainView("activity");
+              setOpenThreadId(null);
+            }}
+            title="Mentions and reactions"
+          >
+            <Bell size={14} />
+            <span className="nav-label">Activity</span>
+          </button>
+
+          <button
+            type="button"
+            className={`nav-item threads-nav-btn ${mainView === "later" ? "active" : ""}`}
+            onClick={() => {
+              setMainView("later");
+              setOpenThreadId(null);
+            }}
+            title="Saved messages for later"
+          >
+            <Bookmark size={14} />
+            <span className="nav-label">Later</span>
+            {bookmarks.length > 0 && <span className="nav-count-pill">{bookmarks.length}</span>}
           </button>
 
           <div className="section-header" style={{ marginTop: 8 }}>
@@ -1864,19 +2621,26 @@ export function App() {
             const unread = unreadByChannel[ch.id] ?? 0;
             const liveJam = activeJamByChannel[ch.id];
             const isMuted = mutedSet.has(ch.id);
+            const isActive = mainView === "channel" && ch.id === activeChannelId;
+            const hasDraft = !isActive && draftChannelIds.has(ch.id);
             return (
               <button
                 key={ch.id}
                 type="button"
-                className={`nav-item ${!showThreadsView && ch.id === activeChannelId ? "active" : ""} ${isMuted ? "muted" : ""}`}
+                className={`nav-item ${isActive ? "active" : ""} ${isMuted ? "muted" : ""}`}
                 onClick={() => {
-                  setShowThreadsView(false);
+                  setMainView("channel");
                   setActiveChannelId(ch.id);
                   setOpenThreadId(null);
                 }}
               >
                 {ch.kind === "private" ? <Lock size={14} /> : <Hash size={14} />}
                 <span className="nav-label">{ch.name}</span>
+                {hasDraft && (
+                  <span className="draft-icon" title="Unsent draft" aria-label="Unsent draft">
+                    <Pencil size={11} />
+                  </span>
+                )}
                 {isMuted && <BellOff size={12} className="muted-icon" />}
                 {liveJam && <Radio size={13} color="#22c55e" />}
                 {unread > 0 && <span className={`unread-pill ${isMuted ? "muted" : ""}`}>{unread}</span>}
@@ -1892,18 +2656,42 @@ export function App() {
               {dmChannels.map((ch) => {
                 const unread = unreadByChannel[ch.id] ?? 0;
                 const isMuted = mutedSet.has(ch.id);
+                const isActive = mainView === "channel" && ch.id === activeChannelId;
+                const hasDraft = !isActive && draftChannelIds.has(ch.id);
+                const peerIds = getDmPeerIds(ch, me?.id);
+                const singlePeer = peerIds.length === 1 ? actorsById[peerIds[0]] : undefined;
+                const dmDotClass = singlePeer
+                  ? onlineActorIds.has(singlePeer.id)
+                    ? "online"
+                    : singlePeer.kind === "agent"
+                      ? "agent"
+                      : "offline"
+                  : peerIds.some((id) => onlineActorIds.has(id))
+                    ? "online"
+                    : "offline";
+                const dmDotTitle =
+                  dmDotClass === "online" ? "Online" : dmDotClass === "agent" ? "AI Agent" : "Offline";
                 return (
                   <button
                     key={ch.id}
                     type="button"
-                    className={`nav-item ${ch.id === activeChannelId ? "active" : ""} ${isMuted ? "muted" : ""}`}
+                    className={`nav-item ${isActive ? "active" : ""} ${isMuted ? "muted" : ""}`}
                     onClick={() => {
+                      setMainView("channel");
                       setActiveChannelId(ch.id);
                       setOpenThreadId(null);
                     }}
                   >
-                    <MessageCircle size={14} />
+                    <span className="dm-icon-wrap" title={dmDotTitle}>
+                      <MessageCircle size={14} />
+                      <span className={`presence-dot sm ${dmDotClass}`} />
+                    </span>
                     <span className="nav-label">{ch.name}</span>
+                    {hasDraft && (
+                      <span className="draft-icon" title="Unsent draft" aria-label="Unsent draft">
+                        <Pencil size={11} />
+                      </span>
+                    )}
                     {isMuted && <BellOff size={12} className="muted-icon" />}
                     {unread > 0 && <span className={`unread-pill ${isMuted ? "muted" : ""}`}>{unread}</span>}
                   </button>
@@ -1925,21 +2713,36 @@ export function App() {
               No agents yet — click + to spawn one.
             </div>
           ) : (
-            agents.map((a) => (
-              <button
-                key={a.id}
-                type="button"
-                className={`actor-row actor-btn ${a.status === "revoked" ? "revoked" : ""}`}
-                title="Click to DM agent"
-                onClick={() => void openDirectMessage(a)}
-              >
-                <div className="avatar agent">
-                  <Bot size={13} />
-                </div>
-                <span className="nav-label">{a.display_name}</span>
-                <span className="badge badge-agent">@{a.handle}</span>
-              </button>
-            ))
+            agents.map((a) => {
+              const isOnline = onlineActorIds.has(a.id);
+              const statusLine = formatActorStatus(a);
+              return (
+                <button
+                  key={a.id}
+                  type="button"
+                  className={`actor-row actor-btn ${a.status === "revoked" ? "revoked" : ""}`}
+                  title={statusLine ? `${a.display_name} · ${statusLine}` : "Click to DM agent"}
+                  onClick={() => void openDirectMessage(a)}
+                >
+                  <span className="avatar-wrap">
+                    <div className="avatar agent">
+                      <Bot size={13} />
+                    </div>
+                    <span
+                      className={`presence-dot ${isOnline ? "online" : "agent"}`}
+                      title={isOnline ? "Online" : "AI Agent"}
+                    />
+                  </span>
+                  <span className="actor-meta">
+                    <span className="actor-top">
+                      <span className="nav-label">{a.display_name}</span>
+                      <span className="badge badge-agent">@{a.handle}</span>
+                    </span>
+                    {statusLine && <span className="actor-status-line">{statusLine}</span>}
+                  </span>
+                </button>
+              );
+            })
           )}
 
           <div className="section-header" style={{ marginTop: 10 }}>
@@ -1956,26 +2759,65 @@ export function App() {
               </a>
             )}
           </div>
-          {humans.map((h) => (
-            <button
-              key={h.id}
-              type="button"
-              className={`actor-row actor-btn ${h.status === "revoked" ? "revoked" : ""}`}
-              title={h.id === me?.id ? "You" : `Click to DM ${h.display_name}`}
-              onClick={() => void openDirectMessage(h)}
-            >
-              <div className="avatar">{h.display_name.slice(0, 1).toUpperCase()}</div>
-              <span className="nav-label">{h.display_name}</span>
-              <span style={{ fontSize: 11, color: "var(--text-muted)" }}>@{h.handle}</span>
-            </button>
-          ))}
+          {humans.map((h) => {
+            const isOnline = onlineActorIds.has(h.id) || (h.id === me?.id && wsStatus === "connected");
+            const statusLine = formatActorStatus(h);
+            return (
+              <button
+                key={h.id}
+                type="button"
+                className={`actor-row actor-btn ${h.status === "revoked" ? "revoked" : ""}`}
+                title={
+                  statusLine
+                    ? `${h.display_name} (${isOnline ? "Online" : "Offline"}) · ${statusLine}`
+                    : h.id === me?.id
+                      ? `You (${isOnline ? "Online" : "Offline"})`
+                      : `Click to DM ${h.display_name} (${isOnline ? "Online" : "Offline"})`
+                }
+                onClick={() => void openDirectMessage(h)}
+              >
+                <span className="avatar-wrap">
+                  <div className="avatar">{h.display_name.slice(0, 1).toUpperCase()}</div>
+                  <span
+                    className={`presence-dot ${isOnline ? "online" : "offline"}`}
+                    title={isOnline ? "Online" : "Offline"}
+                  />
+                </span>
+                <span className="actor-meta">
+                  <span className="actor-top">
+                    <span className="nav-label">{h.display_name}</span>
+                    <span style={{ fontSize: 11, color: "var(--text-muted)", flexShrink: 0 }}>@{h.handle}</span>
+                  </span>
+                  {statusLine && <span className="actor-status-line">{statusLine}</span>}
+                </span>
+              </button>
+            );
+          })}
         </div>
 
         <div className="sidebar-footer">
           <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
-            <div className={`avatar ${me?.kind === "agent" ? "agent" : ""}`}>
-              {(me?.display_name ?? "?").slice(0, 1).toUpperCase()}
-            </div>
+            <span className="avatar-wrap">
+              <div className={`avatar ${me?.kind === "agent" ? "agent" : ""}`}>
+                {(me?.display_name ?? "?").slice(0, 1).toUpperCase()}
+              </div>
+              <span
+                className={`presence-dot ${
+                  wsStatus === "connected" || (me && onlineActorIds.has(me.id))
+                    ? "online"
+                    : wsStatus === "connecting"
+                      ? "connecting"
+                      : "offline"
+                }`}
+                title={
+                  wsStatus === "connected"
+                    ? "Online"
+                    : wsStatus === "connecting"
+                      ? "Connecting..."
+                      : "Offline"
+                }
+              />
+            </span>
             <div style={{ minWidth: 0 }}>
               <div style={{ fontSize: 12.5, fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis" }}>
                 {me?.display_name ?? "..."}
@@ -1988,9 +2830,9 @@ export function App() {
                   overflow: "hidden",
                   textOverflow: "ellipsis",
                 }}
-                title={userStatus || `@${me?.handle ?? ""}`}
+                title={formatActorStatus(me) || `@${me?.handle ?? ""} · Use /status <text> to set status`}
               >
-                {userStatus ? userStatus : `@${me?.handle}`}
+                {formatActorStatus(me) || `@${me?.handle ?? ""}`}
               </div>
             </div>
           </div>
@@ -2011,8 +2853,8 @@ export function App() {
       </aside>
       )}
 
-      {/* Main Stage: Global Threads View OR Active Channel */}
-      {showThreadsView ? (
+      {/* Main Stage: Global Threads / Activity / Later View OR Active Channel */}
+      {mainView === "threads" ? (
         <ThreadsView
           threads={threadsList}
           loading={threadsLoading}
@@ -2021,14 +2863,15 @@ export function App() {
           onShowSidebar={() => setSidebarCollapsed(false)}
           onRefresh={() => void refreshThreads()}
           onOpenChannel={(cid) => {
-            setShowThreadsView(false);
+            setMainView("channel");
             setActiveChannelId(cid);
             setOpenThreadId(null);
           }}
           onOpenThread={(cid, rootId) => {
-            setShowThreadsView(false);
+            setMainView("channel");
             setActiveChannelId(cid);
             setJoinedJam(null);
+            setDetailsTab(null);
             setOpenThreadId(rootId);
           }}
           onReplyInThread={async (cid, rootId, body, alsoSend) => {
@@ -2042,14 +2885,89 @@ export function App() {
           onMentionClick={(handle) => {
             const target = actors.find((a) => a.handle.toLowerCase() === handle);
             if (target && target.id !== me?.id) {
-              setShowThreadsView(false);
+              setMainView("channel");
               void openDirectMessage(target);
             }
           }}
           onChannelClick={(chName) => {
             const target = channels.find((c) => c.name.toLowerCase() === chName);
             if (target) {
-              setShowThreadsView(false);
+              setMainView("channel");
+              setActiveChannelId(target.id);
+              setOpenThreadId(null);
+            }
+          }}
+        />
+      ) : mainView === "activity" ? (
+        <ActivityView
+          items={activityItems}
+          loading={activityLoading}
+          actorsById={actorsById}
+          currentHandle={me?.handle}
+          knownHandles={knownHandles}
+          knownChannels={knownChannels}
+          sidebarCollapsed={sidebarCollapsed}
+          onShowSidebar={() => setSidebarCollapsed(false)}
+          onRefresh={() => void refreshActivity()}
+          onJumpToItem={(item) => {
+            setMainView("channel");
+            setActiveChannelId(item.channel_id);
+            setJoinedJam(null);
+            if (item.message.thread_root_id) {
+              setOpenThreadId(item.message.thread_root_id);
+            } else {
+              setOpenThreadId(null);
+            }
+          }}
+          onMentionClick={(handle) => {
+            const target = actors.find((a) => a.handle.toLowerCase() === handle);
+            if (target && target.id !== me?.id) {
+              setMainView("channel");
+              void openDirectMessage(target);
+            }
+          }}
+          onChannelClick={(chName) => {
+            const target = channels.find((c) => c.name.toLowerCase() === chName);
+            if (target) {
+              setMainView("channel");
+              setActiveChannelId(target.id);
+              setOpenThreadId(null);
+            }
+          }}
+        />
+      ) : mainView === "later" ? (
+        <LaterView
+          bookmarks={bookmarks}
+          loading={bookmarksLoading}
+          actorsById={actorsById}
+          currentHandle={me?.handle}
+          knownHandles={knownHandles}
+          knownChannels={knownChannels}
+          sidebarCollapsed={sidebarCollapsed}
+          onShowSidebar={() => setSidebarCollapsed(false)}
+          onRefresh={() => void refreshBookmarks()}
+          onJumpToBookmark={(bm) => {
+            setMainView("channel");
+            setActiveChannelId(bm.channel_id);
+            setJoinedJam(null);
+            if (bm.message.thread_root_id) {
+              setOpenThreadId(bm.message.thread_root_id);
+            } else {
+              setOpenThreadId(null);
+            }
+          }}
+          onRemoveBookmark={(msgId) => void toggleBookmark(msgId)}
+          onMentionClick={(handle) => {
+            const target = actors.find((a) => a.handle.toLowerCase() === handle);
+            if (target && target.id !== me?.id) {
+              setMainView("channel");
+              void openDirectMessage(target);
+            }
+          }}
+          onChannelClick={(chName) => {
+            const target = channels.find((c) => c.name.toLowerCase() === chName);
+            if (target) {
+              setMainView("channel");
               setActiveChannelId(target.id);
               setOpenThreadId(null);
             }
@@ -2107,6 +3025,16 @@ export function App() {
                   <Bell size={15} color="#86efac" />
                 )}
               </button>
+              {activePins.length > 0 && (
+                <button
+                  type="button"
+                  className={`btn btn-sm ${detailsTab === "pins" && !joinedJam && !openThreadRoot ? "btn-active" : ""}`}
+                  title="Pinned messages"
+                  onClick={() => toggleDetailsDrawer("pins")}
+                >
+                  <Pin size={13} /> {activePins.length}
+                </button>
+              )}
               {(activeChannel.kind === "public" || activeChannel.kind === "private") && (
                 <button type="button" className="btn btn-sm" onClick={() => setShowAddMember(true)}>
                   <UserPlus size={14} /> Add Member
@@ -2118,6 +3046,14 @@ export function App() {
                 onClick={() => void handleStartOrJoinJam()}
               >
                 <Radio size={14} /> {activeJamInChannel ? "Join Live Jam" : "Start Jam"}
+              </button>
+              <button
+                type="button"
+                className={`icon-btn ${detailsTab && !joinedJam && !openThreadRoot ? "active" : ""}`}
+                title="Channel details (Pins, Members, Files)"
+                onClick={() => toggleDetailsDrawer(detailsTab ?? "pins")}
+              >
+                <Info size={16} />
               </button>
             </div>
           )}
@@ -2135,7 +3071,19 @@ export function App() {
           </div>
         )}
 
-        <div className="messages-scroll">
+        <div className="messages-scroll" ref={messagesScrollRef} onScroll={handleMessagesScroll}>
+          {activeChannelId && activeMessages.length > 0 && hasMoreByChannel[activeChannelId] && (
+            <div className="load-older-bar">
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={loadingOlder}
+                onClick={() => void loadOlderMessages(activeChannelId)}
+              >
+                {loadingOlder ? "Loading older messages..." : "Load older messages"}
+              </button>
+            </div>
+          )}
           {activeMessages.length === 0 ? (
             <div className="empty-state">
               <h3>Welcome to {activeChannel?.kind === "dm" ? activeChannel.name : `#${activeChannel?.name ?? "awen"}`}</h3>
@@ -2159,6 +3107,8 @@ export function App() {
 
               const isUnreadDivider = activeChannelId && unreadDividerByChannel[activeChannelId] === msg.id;
               const isEmojiOpen = emojiTarget?.kind === "message" && emojiTarget.messageId === msg.id;
+              const isPinned = pinnedMessageIds.has(msg.id);
+              const isBookmarked = bookmarkedIds.has(msg.id);
 
               return (
                 <div key={msg.id}>
@@ -2167,18 +3117,37 @@ export function App() {
                       <span>New messages</span>
                     </div>
                   )}
-                  <div className={`message-card ${isAgent ? "from-agent" : ""}`}>
+                  <div
+                    data-msg-id={msg.id}
+                    className={`message-card ${isAgent ? "from-agent" : ""} ${isPinned ? "is-pinned" : ""} ${highlightedMsgId === msg.id ? "msg-highlight" : ""}`}
+                  >
                     <div className={`avatar lg ${isAgent ? "agent" : ""}`}>
                       {isAgent ? <Bot size={16} /> : (author?.display_name ?? "?").slice(0, 1).toUpperCase()}
                     </div>
                     <div className="message-content">
+                      {isPinned && (
+                        <button
+                          type="button"
+                          className="pinned-indicator"
+                          title="View all pinned messages"
+                          onClick={() => toggleDetailsDrawer("pins")}
+                        >
+                          <Pin size={11} />
+                          <span>Pinned</span>
+                        </button>
+                      )}
                       {msg.thread_root_id && msg.also_send_to_channel && (
                         <button
                           type="button"
                           className="broadcast-banner"
                           onClick={() => {
                             setJoinedJam(null);
+                            setDetailsTab(null);
                             setOpenThreadId(msg.thread_root_id!);
+                            void jumpToMessage(
+                              { channelId: msg.channel_id, messageId: msg.thread_root_id! },
+                              { keepThread: true },
+                            );
                           }}
                         >
                           <MessageSquare size={12} />
@@ -2299,6 +3268,7 @@ export function App() {
                           className="thread-bar"
                           onClick={() => {
                             setJoinedJam(null);
+                            setDetailsTab(null);
                             setOpenThreadId(msg.id);
                           }}
                         >
@@ -2363,10 +3333,28 @@ export function App() {
                         title="Reply in Thread"
                         onClick={() => {
                           setJoinedJam(null);
+                          setDetailsTab(null);
                           setOpenThreadId(msg.id);
                         }}
                       >
                         <MessageSquare size={14} />
+                      </button>
+                      <button
+                        type="button"
+                        className={`icon-btn ${isPinned ? "pin-active" : ""}`}
+                        title={isPinned ? "Unpin Message" : "Pin Message"}
+                        onClick={() => void togglePinMessage(msg.id)}
+                      >
+                        <Pin size={14} />
+                      </button>
+                      <button
+                        type="button"
+                        className={`icon-btn ${isBookmarked ? "bookmarked" : ""}`}
+                        title={isBookmarked ? "Remove from Later" : "Save for later"}
+                        aria-pressed={isBookmarked}
+                        onClick={() => void toggleBookmark(msg.id)}
+                      >
+                        <Bookmark size={14} fill={isBookmarked ? "currentColor" : "none"} />
                       </button>
                       {msg.author_id === me?.id && (
                         <>
@@ -2450,27 +3438,41 @@ export function App() {
                 <div className="slash-help-grid">
                   {actors
                     .filter((a) => a.status === "active")
-                    .map((a) => (
-                      <button
-                        key={a.id}
-                        type="button"
-                        className="slash-help-row"
-                        onClick={() => {
-                          setSlashNotice(null);
-                          if (a.id !== me?.id) void openDirectMessage(a);
-                        }}
-                      >
-                        <span style={{ display: "inline-flex", alignItems: "center", gap: 7 }}>
-                          <span className={`avatar ${a.kind === "agent" ? "agent" : ""}`} style={{ width: 20, height: 20, fontSize: 10 }}>
-                            {a.kind === "agent" ? <Bot size={11} /> : a.display_name.slice(0, 1).toUpperCase()}
+                    .map((a) => {
+                      const isOnline = onlineActorIds.has(a.id) || (a.id === me?.id && wsStatus === "connected");
+                      const dotClass = isOnline ? "online" : a.kind === "agent" ? "agent" : "offline";
+                      const statusLine = formatActorStatus(a);
+                      return (
+                        <button
+                          key={a.id}
+                          type="button"
+                          className="slash-help-row"
+                          onClick={() => {
+                            setSlashNotice(null);
+                            if (a.id !== me?.id) void openDirectMessage(a);
+                          }}
+                        >
+                          <span style={{ display: "inline-flex", alignItems: "center", gap: 7, minWidth: 0 }}>
+                            <span className="avatar-wrap">
+                              <span
+                                className={`avatar ${a.kind === "agent" ? "agent" : ""}`}
+                                style={{ width: 20, height: 20, fontSize: 10 }}
+                              >
+                                {a.kind === "agent" ? <Bot size={11} /> : a.display_name.slice(0, 1).toUpperCase()}
+                              </span>
+                              <span className={`presence-dot sm ${dotClass}`} />
+                            </span>
+                            <span style={{ fontWeight: 600, fontSize: 12.5 }}>{a.display_name}</span>
+                            {statusLine && <span className="who-status-pill">{statusLine}</span>}
                           </span>
-                          <span style={{ fontWeight: 600, fontSize: 12.5 }}>{a.display_name}</span>
-                        </span>
-                        <span className="slash-desc">
-                          @{a.handle} {a.kind === "agent" ? "· AI Agent" : a.id === me?.id ? "· You" : "· Click to DM"}
-                        </span>
-                      </button>
-                    ))}
+                          <span className="slash-desc">
+                            @{a.handle} ·{" "}
+                            {isOnline ? "Online" : a.kind === "agent" ? "AI Agent" : "Offline"}
+                            {a.id === me?.id ? " · You" : ""}
+                          </span>
+                        </button>
+                      );
+                    })}
                 </div>
               ) : (
                 <div className="slash-notice-body">{slashNotice.text}</div>
@@ -2572,7 +3574,18 @@ export function App() {
                     type="button"
                     className="icon-btn"
                     style={{ width: 16, height: 16 }}
-                    onClick={() => setPendingAttachments((prev) => prev.filter((x) => x.id !== att.id))}
+                    onClick={() =>
+                      setPendingAttachmentsByChannel((prev) => {
+                        const cur = prev[activeChannelId] ?? [];
+                        const next = cur.filter((x) => x.id !== att.id);
+                        if (next.length === 0) {
+                          const copy = { ...prev };
+                          delete copy[activeChannelId];
+                          return copy;
+                        }
+                        return { ...prev, [activeChannelId]: next };
+                      })
+                    }
                   >
                     <X size={11} />
                   </button>
@@ -2668,6 +3681,11 @@ export function App() {
           actorsById={actorsById}
           reactionsByMsg={reactionsByMsg}
           meId={me?.id}
+          draft={getDraftText(drafts, threadDraftKey(openThreadRoot.id))}
+          onDraftChange={(rootId, text) => setDraftForKey(threadDraftKey(rootId), text)}
+          onClearDraft={(rootId) => clearDraftForKey(threadDraftKey(rootId))}
+          pendingAttachments={pendingAttachmentsByThread[openThreadRoot.id] ?? []}
+          onPendingAttachmentsChange={updateThreadPendingAttachments}
           onMentionClick={(handle) => {
             const target = actors.find((a) => a.handle.toLowerCase() === handle);
             if (target && target.id !== me?.id) void openDirectMessage(target);
@@ -2701,6 +3719,40 @@ export function App() {
           }}
           onClose={() => setOpenThreadId(null)}
         />
+      ) : detailsTab && activeChannel && api && mainView === "channel" ? (
+        <ChannelDetailsDrawer
+          api={api}
+          channel={activeChannel}
+          activeTab={detailsTab}
+          onTabChange={setDetailsTab}
+          pins={activePins}
+          actorsById={actorsById}
+          meId={me?.id}
+          membersRefreshTick={membersRefreshTick}
+          filesRefreshTick={filesRefreshTick}
+          onUnpin={async (msgId) => {
+            await api.unpinMessage(activeChannel.id, msgId);
+            setPinsByChannel((prev) => ({
+              ...prev,
+              [activeChannel.id]: (prev[activeChannel.id] ?? []).filter((p) => p.message_id !== msgId),
+            }));
+          }}
+          onOpenAddMember={() => setShowAddMember(true)}
+          onOpenDirectMessage={(actor) => void openDirectMessage(actor)}
+          onJumpToMessage={(messageId) => void jumpToMessage({ channelId: activeChannel.id, messageId })}
+          onMentionClick={(handle) => {
+            const target = actors.find((a) => a.handle.toLowerCase() === handle);
+            if (target && target.id !== me?.id) void openDirectMessage(target);
+          }}
+          onChannelClick={(chName) => {
+            const target = channels.find((c) => c.name.toLowerCase() === chName);
+            if (target) {
+              setActiveChannelId(target.id);
+              setOpenThreadId(null);
+            }
+          }}
+          onClose={() => setDetailsTab(null)}
+        />
       ) : null}
 
       {/* Modals */}
@@ -2731,7 +3783,10 @@ export function App() {
           api={api}
           channel={activeChannel}
           actors={actors}
-          onClose={() => setShowAddMember(false)}
+          onClose={() => {
+            setShowAddMember(false);
+            setMembersRefreshTick((n) => n + 1);
+          }}
         />
       )}
 
@@ -2743,8 +3798,9 @@ export function App() {
           meId={me?.id}
           activeChannelId={activeChannelId}
           unreadByChannel={unreadByChannel}
+          draftChannelIds={draftChannelIds}
           onSelectChannel={(cid) => {
-            setShowThreadsView(false);
+            setMainView("channel");
             setActiveChannelId(cid);
             setOpenThreadId(null);
           }}
@@ -2765,11 +3821,7 @@ export function App() {
           workspaceId={workspace.id}
           channelsById={channelsById}
           initialQuery={searchInitialQuery}
-          onSelectChannel={(cid) => {
-            setShowThreadsView(false);
-            setActiveChannelId(cid);
-            setOpenThreadId(null);
-          }}
+          onSelectHit={(hit) => void jumpToMessage(hit)}
           onClose={() => {
             setShowSearch(false);
             setSearchInitialQuery("");

@@ -30,6 +30,11 @@ interface ThreadPanelProps {
   actorsById: Record<string, Actor>;
   reactionsByMsg: Record<string, Reaction[]>;
   meId?: string;
+  draft: string;
+  onDraftChange: (rootId: string, text: string) => void;
+  onClearDraft: (rootId: string) => void;
+  pendingAttachments: Attachment[];
+  onPendingAttachmentsChange: (rootId: string, updater: (prev: Attachment[]) => Attachment[]) => void;
   onMentionClick?: (handle: string) => void;
   onChannelClick?: (channelName: string) => void;
   onToggleReaction: (msgId: string, emoji: string) => Promise<void>;
@@ -61,6 +66,11 @@ export function ThreadPanel({
   actorsById,
   reactionsByMsg,
   meId,
+  draft,
+  onDraftChange,
+  onClearDraft,
+  pendingAttachments,
+  onPendingAttachmentsChange,
   onMentionClick,
   onChannelClick,
   onToggleReaction,
@@ -69,12 +79,10 @@ export function ThreadPanel({
   onSendReply,
   onClose,
 }: ThreadPanelProps) {
-  const [draft, setDraft] = useState("");
   const [alsoSend, setAlsoSend] = useState(false);
   const [sending, setSending] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState("");
-  const [pendingAttachments, setPendingAttachments] = useState<Attachment[]>([]);
   const [editingMsgId, setEditingMsgId] = useState<string | null>(null);
   const [editingDraft, setEditingDraft] = useState("");
   const [emojiTarget, setEmojiTarget] = useState<{ kind: "composer" } | { kind: "message"; messageId: string } | null>(
@@ -90,7 +98,6 @@ export function ThreadPanel({
 
   useEffect(() => {
     setAlsoSend(false);
-    setPendingAttachments([]);
     setUploadError("");
     setEditingMsgId(null);
     setEmojiTarget(null);
@@ -100,12 +107,17 @@ export function ThreadPanel({
   async function handleFiles(files: FileList | File[]) {
     const list = Array.from(files);
     if (list.length === 0) return;
+    const targetRootId = root.id;
+    const targetChannelId = root.channel_id;
     setUploading(true);
     setUploadError("");
     try {
       for (const file of list) {
-        const res = await api.uploadFile(root.channel_id, file);
-        setPendingAttachments((prev) => [...prev, { ...res.attachment, download_url: res.download_url }]);
+        const res = await api.uploadFile(targetChannelId, file);
+        onPendingAttachmentsChange(targetRootId, (prev) => [
+          ...prev,
+          { ...res.attachment, download_url: res.download_url },
+        ]);
       }
     } catch (err) {
       setUploadError(err instanceof Error ? err.message : "Upload failed");
@@ -142,7 +154,7 @@ export function ThreadPanel({
     const end = el.selectionEnd ?? draft.length;
     const sel = draft.slice(start, end);
     const next = `${draft.slice(0, start)}${prefix}${sel}${suffix}${draft.slice(end)}`;
-    setDraft(next);
+    onDraftChange(root.id, next);
     window.requestAnimationFrame(() => {
       el.focus();
       el.setSelectionRange(start + prefix.length, start + prefix.length + sel.length);
@@ -153,7 +165,7 @@ export function ThreadPanel({
     const el = inputRef.current;
     const start = el?.selectionStart ?? draft.length;
     const end = el?.selectionEnd ?? draft.length;
-    setDraft(`${draft.slice(0, start)}${emoji}${draft.slice(end)}`);
+    onDraftChange(root.id, `${draft.slice(0, start)}${emoji}${draft.slice(end)}`);
     window.requestAnimationFrame(() => {
       if (el) {
         el.focus();
@@ -165,15 +177,16 @@ export function ThreadPanel({
   async function send() {
     const trimmed = draft.trim();
     if ((!trimmed && pendingAttachments.length === 0) || sending || uploading) return;
+    const targetRootId = root.id;
     setSending(true);
     try {
       await onSendReply(trimmed, {
         also_send_to_channel: alsoSend,
         attachment_ids: pendingAttachments.map((a) => a.id),
       });
-      setDraft("");
+      onClearDraft(targetRootId);
       setAlsoSend(false);
-      setPendingAttachments([]);
+      onPendingAttachmentsChange(targetRootId, () => []);
       setUploadError("");
     } finally {
       setSending(false);
@@ -457,7 +470,9 @@ export function ThreadPanel({
                   type="button"
                   className="icon-btn"
                   style={{ width: 16, height: 16 }}
-                  onClick={() => setPendingAttachments((prev) => prev.filter((x) => x.id !== att.id))}
+                  onClick={() =>
+                    onPendingAttachmentsChange(root.id, (prev) => prev.filter((x) => x.id !== att.id))
+                  }
                 >
                   <X size={11} />
                 </button>
@@ -500,7 +515,7 @@ export function ThreadPanel({
             rows={1}
             placeholder="Reply in thread..."
             value={draft}
-            onChange={(e) => setDraft(e.target.value)}
+            onChange={(e) => onDraftChange(root.id, e.target.value)}
             onKeyDown={onKeyDown}
             onPaste={handlePaste}
           />

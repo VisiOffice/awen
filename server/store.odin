@@ -76,11 +76,13 @@ Store :: struct {
 	message_order:         [dynamic]string,
 	nonce_index:           map[string]string, // key: "<actor_id>:<nonce>" -> message_id
 	reactions:             map[string]protocol.Reaction, // key: "<message_id>:<actor_id>:<emoji>"
+	pins:                  map[string]protocol.Channel_Pin, // key: "<channel_id>:<message_id>"
 	read_cursors:          map[string]protocol.Read_Cursor, // key: "<actor_id>:<channel_id>"
 	attachments:           map[string]protocol.Attachment,
 	jams:                  map[string]protocol.Jam,
 	jam_transcripts:       [dynamic]protocol.Jam_Transcript,
 	push_devices:          map[string]protocol.Push_Device,
+	bookmarks:             map[string]Bookmark_Record, // key: "<actor_id>:<message_id>"
 	events:                [dynamic]protocol.Event,
 }
 
@@ -101,11 +103,13 @@ store_init :: proc(s: ^Store, database_url := "") -> (err_msg: string) {
 	s.message_order = make([dynamic]string)
 	s.nonce_index = make(map[string]string)
 	s.reactions = make(map[string]protocol.Reaction)
+	s.pins = make(map[string]protocol.Channel_Pin)
 	s.read_cursors = make(map[string]protocol.Read_Cursor)
 	s.attachments = make(map[string]protocol.Attachment)
 	s.jams = make(map[string]protocol.Jam)
 	s.jam_transcripts = make([dynamic]protocol.Jam_Transcript)
 	s.push_devices = make(map[string]protocol.Push_Device)
+	s.bookmarks = make(map[string]Bookmark_Record)
 	s.events = make([dynamic]protocol.Event)
 
 	if database_url != "" {
@@ -148,11 +152,13 @@ store_destroy :: proc(s: ^Store) {
 	delete(s.message_order)
 	delete(s.nonce_index)
 	delete(s.reactions)
+	delete(s.pins)
 	delete(s.read_cursors)
 	delete(s.attachments)
 	delete(s.jams)
 	delete(s.jam_transcripts)
 	delete(s.push_devices)
+	delete(s.bookmarks)
 	delete(s.events)
 }
 
@@ -1065,6 +1071,22 @@ resolve_thread_participants_locked :: proc(
 	return out[:]
 }
 
+@(private)
+hydrate_message_locked :: proc(
+	s: ^Store,
+	m: protocol.Message,
+	s3_cfg: protocol.S3_Config,
+	allocator := context.temp_allocator,
+) -> protocol.Message {
+	res := m
+	res.attachments = resolve_message_attachments_locked(s, res.id, s3_cfg, allocator)
+	res.reactions = resolve_message_reactions_locked(s, res.id, allocator)
+	if res.reply_count > 0 {
+		res.thread_participant_ids = resolve_thread_participants_locked(s, res.id, 4, allocator)
+	}
+	return res
+}
+
 store_list_messages :: proc(
 	s: ^Store,
 	actor: protocol.Actor,
@@ -1074,8 +1096,10 @@ store_list_messages :: proc(
 	limit: int,
 	s3_cfg := protocol.S3_Config{},
 	allocator := context.temp_allocator,
+	around_seq: i64 = 0,
 ) -> (
 	msgs: []protocol.Message,
+	has_more: bool,
 	err_msg: string,
 ) {
 	sync.mutex_lock(&s.mu)
@@ -1083,13 +1107,61 @@ store_list_messages :: proc(
 
 	ch, ok := s.channels[channel_id]
 	if !ok || !can_access_channel_locked(s, actor, ch) {
-		return nil, "channel not found"
+		return nil, false, "channel not found"
 	}
 
 	max_items := limit if (limit > 0 && limit <= 200) else 50
 	out := make([dynamic]protocol.Message, allocator)
 
-	for i := len(s.message_order) - 1; i >= 0 && len(out) < max_items; i -= 1 {
+	if around_seq > 0 && thread_root_id == "" {
+		matching := make([dynamic]string, context.temp_allocator)
+		le_count := 0
+		for mid in s.message_order {
+			m := s.messages[mid]
+			if m.channel_id != channel_id || m.deleted_at != 0 {
+				continue
+			}
+			if m.thread_root_id != "" && !m.also_send_to_channel {
+				continue
+			}
+			append(&matching, mid)
+			if m.seq <= around_seq {
+				le_count += 1
+			}
+		}
+
+		total := len(matching)
+		if total == 0 {
+			return out[:], false, ""
+		}
+
+		after_avail := total - le_count
+		want_after := max_items / 2
+		want_before := max_items - want_after
+
+		take_before := min(le_count, want_before)
+		take_after := min(after_avail, want_after)
+		rem := max_items - (take_before + take_after)
+		if rem > 0 {
+			extra_before := min(le_count - take_before, rem)
+			take_before += extra_before
+			rem -= extra_before
+		}
+		if rem > 0 {
+			extra_after := min(after_avail - take_after, rem)
+			take_after += extra_after
+		}
+
+		start_idx := le_count - take_before
+		end_idx := le_count + take_after
+		for idx := start_idx; idx < end_idx; idx += 1 {
+			m := s.messages[matching[idx]]
+			append(&out, hydrate_message_locked(s, m, s3_cfg, allocator))
+		}
+		return out[:], start_idx > 0, ""
+	}
+
+	for i := len(s.message_order) - 1; i >= 0; i -= 1 {
 		m := s.messages[s.message_order[i]]
 		if m.channel_id != channel_id || m.deleted_at != 0 {
 			continue
@@ -1106,15 +1178,14 @@ store_list_messages :: proc(
 		if before_seq > 0 && m.seq >= before_seq {
 			continue
 		}
-		m.attachments = resolve_message_attachments_locked(s, m.id, s3_cfg, allocator)
-		m.reactions = resolve_message_reactions_locked(s, m.id, allocator)
-		if m.reply_count > 0 {
-			m.thread_participant_ids = resolve_thread_participants_locked(s, m.id, 4, allocator)
+		if len(out) >= max_items {
+			has_more = true
+			break
 		}
-		append(&out, m)
+		append(&out, hydrate_message_locked(s, m, s3_cfg, allocator))
 	}
 	slice.reverse(out[:])
-	return out[:], ""
+	return out[:], has_more, ""
 }
 
 // Lists threads across a workspace that the actor started or replied to, sorted by most recent activity.

@@ -41,6 +41,71 @@ hub_is_actor_online :: proc(h: ^Hub, workspace_id, actor_id: string) -> bool {
 	return false
 }
 
+hub_online_actor_ids :: proc(h: ^Hub, workspace_id: string, allocator := context.temp_allocator) -> []string {
+	sync.mutex_lock(&h.mu)
+	defer sync.mutex_unlock(&h.mu)
+
+	seen := make(map[string]bool, 16, context.temp_allocator)
+	out := make([dynamic]string, 0, 16, allocator)
+	for _, c in h.clients {
+		if !c.closed && c.workspace_id == workspace_id && c.actor_id != "" {
+			if !(c.actor_id in seen) {
+				seen[c.actor_id] = true
+				append(&out, strings.clone(c.actor_id, allocator))
+			}
+		}
+	}
+	return out[:]
+}
+
+hub_broadcast_presence :: proc(h: ^Hub, workspace_id, actor_id: string, online: bool, exclude_client_id: u64 = 0) {
+	Presence_Payload :: struct {
+		actor_id: string `json:"actor_id"`,
+		online:   bool   `json:"online"`,
+	}
+	Presence_Ephemeral :: struct {
+		op:       string           `json:"op"`,
+		type:     string           `json:"type"`,
+		actor_id: string           `json:"actor_id"`,
+		online:   bool             `json:"online"`,
+		payload:  Presence_Payload `json:"payload"`,
+		ts:       i64              `json:"ts"`,
+	}
+	data, err := json.marshal(
+		Presence_Ephemeral{
+			op       = "ephemeral",
+			type     = "presence.updated",
+			actor_id = actor_id,
+			online   = online,
+			payload  = Presence_Payload{actor_id = actor_id, online = online},
+			ts       = protocol.now_unix(),
+		},
+		allocator = context.temp_allocator,
+	)
+	if err != nil {
+		return
+	}
+	frame := protocol.encode_ws_frame(.Text, data, nil, context.temp_allocator)
+
+	sync.mutex_lock(&h.mu)
+	targets := make([dynamic]^Ws_Client, context.temp_allocator)
+	for _, c in h.clients {
+		if c.closed || c.workspace_id != workspace_id || c.id == exclude_client_id {
+			continue
+		}
+		append(&targets, c)
+	}
+	sync.mutex_unlock(&h.mu)
+
+	for c in targets {
+		sync.mutex_lock(&c.send_mu)
+		if !c.closed {
+			_ = protocol.send_all(c.sock, frame)
+		}
+		sync.mutex_unlock(&c.send_mu)
+	}
+}
+
 hub_destroy :: proc(h: ^Hub) {
 	sync.mutex_lock(&h.mu)
 	for _, c in h.clients {
@@ -63,16 +128,37 @@ hub_register :: proc(h: ^Hub, sock: net.TCP_Socket, actor: protocol.Actor, sessi
 	c.channels = make(map[string]bool)
 
 	sync.mutex_lock(&h.mu)
+	was_online := false
+	for _, existing in h.clients {
+		if !existing.closed && existing.workspace_id == actor.workspace_id && existing.actor_id == actor.id {
+			was_online = true
+			break
+		}
+	}
 	c.id = h.next_id
 	h.next_id += 1
 	h.clients[c.id] = c
+	client_id := c.id
 	sync.mutex_unlock(&h.mu)
+
+	if !was_online {
+		hub_broadcast_presence(h, actor.workspace_id, actor.id, true, exclude_client_id = client_id)
+	}
 	return c
 }
 
 hub_unregister :: proc(h: ^Hub, c: ^Ws_Client) {
 	sync.mutex_lock(&h.mu)
+	ws_id := strings.clone(c.workspace_id, context.temp_allocator)
+	aid := strings.clone(c.actor_id, context.temp_allocator)
 	delete_key(&h.clients, c.id)
+	still_online := false
+	for _, existing in h.clients {
+		if !existing.closed && existing.workspace_id == ws_id && existing.actor_id == aid {
+			still_online = true
+			break
+		}
+	}
 	sync.mutex_unlock(&h.mu)
 
 	delete(c.channels)
@@ -80,6 +166,10 @@ hub_unregister :: proc(h: ^Hub, c: ^Ws_Client) {
 	delete(c.actor_id)
 	delete(c.session_id)
 	free(c)
+
+	if !still_online && ws_id != "" && aid != "" {
+		hub_broadcast_presence(h, ws_id, aid, false)
+	}
 }
 
 hub_subscribe :: proc(h: ^Hub, c: ^Ws_Client, channel_ids: []string) {

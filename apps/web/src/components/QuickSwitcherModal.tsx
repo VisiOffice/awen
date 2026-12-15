@@ -11,6 +11,7 @@ interface QuickSwitcherModalProps {
   meId?: string;
   activeChannelId: string;
   unreadByChannel: Record<string, number>;
+  draftChannelIds: Set<string>;
   onSelectChannel: (channelId: string) => void;
   onStartDm: (actor: Actor) => void;
   onSearchMessages: (query: string) => void;
@@ -25,6 +26,7 @@ type SwitcherItem =
       label: string;
       sub: string;
       unread: number;
+      hasDraft: boolean;
     }
   | {
       key: string;
@@ -48,6 +50,7 @@ export function QuickSwitcherModal({
   meId,
   activeChannelId,
   unreadByChannel,
+  draftChannelIds,
   onSelectChannel,
   onStartDm,
   onSearchMessages,
@@ -75,6 +78,11 @@ export function QuickSwitcherModal({
         const ua = unreadByChannel[a.id] ?? 0;
         const ub = unreadByChannel[b.id] ?? 0;
         if (ua !== ub) return ub - ua;
+        if (!q) {
+          const da = draftChannelIds.has(a.id) ? 1 : 0;
+          const db = draftChannelIds.has(b.id) ? 1 : 0;
+          if (da !== db) return db - da;
+        }
         return a.name.localeCompare(b.name);
       });
 
@@ -86,6 +94,7 @@ export function QuickSwitcherModal({
         label: ch.kind === "dm" || ch.kind === "group_dm" ? ch.name : `#${ch.name}`,
         sub: ch.topic || (ch.kind === "dm" ? "Direct message" : ch.kind === "private" ? "Private channel" : "Channel"),
         unread: unreadByChannel[ch.id] ?? 0,
+        hasDraft: draftChannelIds.has(ch.id),
       });
     }
 
@@ -114,7 +123,7 @@ export function QuickSwitcherModal({
     }
 
     return out.slice(0, 14);
-  }, [actors, channels, meId, mode, query, unreadByChannel]);
+  }, [actors, channels, draftChannelIds, meId, mode, query, unreadByChannel]);
 
   useEffect(() => {
     setSelectedIndex(0);
@@ -219,6 +228,9 @@ export function QuickSwitcherModal({
                     <span className="switcher-label">
                       {item.label}
                       {isCurrent && <span className="switcher-current">current</span>}
+                      {item.kind === "channel" && item.hasDraft && (
+                        <span className="switcher-draft">draft</span>
+                      )}
                     </span>
                   </span>
                   <span className="switcher-row-right">

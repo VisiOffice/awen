@@ -34,6 +34,8 @@ export interface Actor {
   avatar_url?: string;
   owner_actor_id?: string;
   status: "active" | "revoked";
+  status_text?: string;
+  status_emoji?: string;
   created_at: number;
 }
 
@@ -102,11 +104,47 @@ export interface ThreadSummary {
   unread: boolean;
 }
 
+export interface ActivityItem {
+  id: string;
+  kind: "mention" | "reaction";
+  channel_id: string;
+  channel_name: string;
+  channel_kind: Channel["kind"];
+  actor_id: string;
+  emoji?: string;
+  message: Message;
+  created_at: number;
+}
+
+export interface BookmarkItem {
+  message_id: string;
+  channel_id: string;
+  channel_name: string;
+  channel_kind: Channel["kind"];
+  created_at: number;
+  message: Message;
+}
+
 export interface Reaction {
   message_id: string;
   actor_id: string;
   emoji: string;
   created_at: number;
+}
+
+export interface ChannelPin {
+  workspace_id: string;
+  channel_id: string;
+  message_id: string;
+  pinned_by: string;
+  pinned_at: number;
+  message: Message;
+}
+
+export interface ChannelMemberInfo {
+  actor: Actor;
+  role: string;
+  joined_at: number;
 }
 
 export interface Jam {
@@ -153,6 +191,7 @@ export interface SearchHit {
   actor_id?: string;
   label?: string;
   snippet: string;
+  seq?: number;
   created_at: number;
 }
 
@@ -183,5 +222,13 @@ export interface SessionConfig {
 export type WsServerFrame =
   | { op: "hello"; actor_id: string; workspace_id: string; latest_seq: number }
   | { op: "event"; event: AwenEvent }
-  | { op: "ephemeral"; type: string; channel_id?: string; actor_id: string; ts: number }
+  | {
+      op: "ephemeral";
+      type: string;
+      channel_id?: string;
+      actor_id: string;
+      online?: boolean;
+      payload?: { actor_id: string; online: boolean };
+      ts: number;
+    }
   | { op: "pong"; ts: number };

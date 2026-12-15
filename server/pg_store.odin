@@ -9,6 +9,9 @@ import "awen:protocol"
 INITIAL_MIGRATION_SQL :: #load("../schema/migrations/0001_initial.sql", string)
 MIGRATION_0002_SQL :: #load("../schema/migrations/0002_auth_orgs_dms.sql", string)
 MIGRATION_0003_SQL :: #load("../schema/migrations/0003_threads_broadcast.sql", string)
+MIGRATION_0004_SQL :: #load("../schema/migrations/0004_presence_status.sql", string)
+MIGRATION_0005_SQL :: #load("../schema/migrations/0005_channel_pins.sql", string)
+MIGRATION_0006_SQL :: #load("../schema/migrations/0006_bookmarks.sql", string)
 
 pg_run_migrations :: proc(conn: ^pq.PGconn) -> string {
 	if err := pq.exec_sql(conn, INITIAL_MIGRATION_SQL); err != "" {
@@ -17,7 +20,16 @@ pg_run_migrations :: proc(conn: ^pq.PGconn) -> string {
 	if err := pq.exec_sql(conn, MIGRATION_0002_SQL); err != "" {
 		return err
 	}
-	return pq.exec_sql(conn, MIGRATION_0003_SQL)
+	if err := pq.exec_sql(conn, MIGRATION_0003_SQL); err != "" {
+		return err
+	}
+	if err := pq.exec_sql(conn, MIGRATION_0004_SQL); err != "" {
+		return err
+	}
+	if err := pq.exec_sql(conn, MIGRATION_0005_SQL); err != "" {
+		return err
+	}
+	return pq.exec_sql(conn, MIGRATION_0006_SQL)
 }
 
 pg_exec_checked :: proc(conn: ^pq.PGconn, sql: string, params: []pq.Param) -> string {
@@ -153,7 +165,7 @@ store_hydrate_from_pg :: proc(s: ^Store) -> string {
 	{
 		res, ok := pq.exec_params(
 			s.pg,
-			"SELECT id, workspace_id, user_id, kind, handle, display_name, avatar_url, owner_actor_id, status, created_at FROM actors",
+			"SELECT id, workspace_id, user_id, kind, handle, display_name, avatar_url, owner_actor_id, status, status_text, status_emoji, created_at FROM actors",
 			nil,
 		)
 		if res == nil || !ok {
@@ -172,7 +184,9 @@ store_hydrate_from_pg :: proc(s: ^Store) -> string {
 				avatar_url     = pq.cell_string(res, i, 6),
 				owner_actor_id = pq.cell_string(res, i, 7),
 				status         = pq.cell_string(res, i, 8),
-				created_at     = pq.cell_i64(res, i, 9),
+				status_text    = pq.cell_string(res, i, 9),
+				status_emoji   = pq.cell_string(res, i, 10),
+				created_at     = pq.cell_i64(res, i, 11),
 			}
 			s.actors[a.id] = a
 		}
@@ -405,6 +419,31 @@ store_hydrate_from_pg :: proc(s: ^Store) -> string {
 		}
 	}
 
+	// 8c. Channel pins
+	{
+		res, ok := pq.exec_params(
+			s.pg,
+			"SELECT workspace_id, channel_id, message_id, pinned_by, pinned_at FROM channel_pins",
+			nil,
+		)
+		if res == nil || !ok {
+			defer if res != nil { pq.PQclear(res) }
+			return fmt.tprintf("hydrate channel_pins failed: %s", pq.result_error(res))
+		}
+		defer pq.PQclear(res)
+		for i := 0; i < pq.row_count(res); i += 1 {
+			pin := protocol.Channel_Pin{
+				workspace_id = pq.cell_string(res, i, 0),
+				channel_id   = pq.cell_string(res, i, 1),
+				message_id   = pq.cell_string(res, i, 2),
+				pinned_by    = pq.cell_string(res, i, 3),
+				pinned_at    = pq.cell_i64(res, i, 4),
+			}
+			pk := pin_key(pin.channel_id, pin.message_id, context.allocator)
+			s.pins[pk] = pin
+		}
+	}
+
 	// 9. Jams
 	{
 		res, ok := pq.exec_params(
@@ -487,6 +526,31 @@ store_hydrate_from_pg :: proc(s: ^Store) -> string {
 				created_at      = pq.cell_i64(res, i, 7),
 			}
 			s.push_devices[pd.id] = pd
+		}
+	}
+
+	// 10c. Bookmarks
+	{
+		res, ok := pq.exec_params(
+			s.pg,
+			"SELECT workspace_id, actor_id, message_id, channel_id, created_at FROM bookmarks",
+			nil,
+		)
+		if res == nil || !ok {
+			defer if res != nil { pq.PQclear(res) }
+			return fmt.tprintf("hydrate bookmarks failed: %s", pq.result_error(res))
+		}
+		defer pq.PQclear(res)
+		for i := 0; i < pq.row_count(res); i += 1 {
+			bm := Bookmark_Record{
+				workspace_id = pq.cell_string(res, i, 0),
+				actor_id     = pq.cell_string(res, i, 1),
+				message_id   = pq.cell_string(res, i, 2),
+				channel_id   = pq.cell_string(res, i, 3),
+				created_at   = pq.cell_i64(res, i, 4),
+			}
+			bk := bookmark_key(bm.actor_id, bm.message_id, context.allocator)
+			s.bookmarks[bk] = bm
 		}
 	}
 
