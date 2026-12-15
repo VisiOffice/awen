@@ -1644,4 +1644,230 @@ button {
   }
 }
 
+/* Slack-style Threading: inline thread bar, broadcast reply, ThreadPanel & Threads Inbox */
+.thread-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 7px;
+  padding: 5px 9px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  cursor: pointer;
+  transition: background 0.12s, border-color 0.12s;
+}
+
+.thread-bar:hover {
+  background: var(--bg-surface);
+  border-color: var(--border);
+}
+
+.thread-bar-avatars {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.thread-mini-av {
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  display: inline-grid;
+  place-items: center;
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.thread-mini-av.agent {
+  background: rgba(56, 189, 248, 0.18);
+  border-color: rgba(56, 189, 248, 0.4);
+  color: #7dd3fc;
+}
+
+.thread-bar-count {
+  font-weight: 700;
+  color: #a5b4fc;
+}
+
+.thread-bar-time {
+  color: var(--text-muted);
+  font-size: 11.5px;
+}
+
+.thread-bar-cta {
+  margin-left: 4px;
+  color: var(--text-muted);
+  opacity: 0;
+  transition: opacity 0.12s;
+}
+
+.thread-bar:hover .thread-bar-cta {
+  opacity: 1;
+}
+
+.broadcast-banner {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 4px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: rgba(99, 102, 241, 0.08);
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  cursor: pointer;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.broadcast-banner:hover {
+  border-color: var(--accent);
+  color: var(--text-primary);
+}
+
+.broadcast-pill {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 99px;
+  background: rgba(99, 102, 241, 0.14);
+  color: #c7d2fe;
+}
+
+.thread-root-card {
+  border-bottom: 1px solid var(--border);
+  border-radius: 0;
+  padding-bottom: 14px;
+}
+
+.thread-divider {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 8px 0;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.thread-divider::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--border);
+}
+
+.thread-broadcast-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  margin-top: 7px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  cursor: pointer;
+  user-select: none;
+}
+
+.thread-broadcast-toggle input {
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.threads-nav-btn {
+  margin-bottom: 2px;
+}
+
+.threads-inbox {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 18px 22px;
+}
+
+.thread-inbox-card {
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+  overflow: hidden;
+}
+
+.thread-inbox-card.unread {
+  border-color: rgba(99, 102, 241, 0.45);
+}
+
+.thread-inbox-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border);
+  background: rgba(0, 0, 0, 0.16);
+}
+
+.thread-inbox-channel {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-weight: 700;
+  font-size: 13px;
+  cursor: pointer;
+  padding: 0;
+}
+
+.thread-inbox-channel:hover {
+  color: #a5b4fc;
+}
+
+.thread-inbox-meta {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.thread-inbox-body {
+  padding: 10px 14px 14px;
+}
+
+.thread-more-btn {
+  margin: 6px 0 6px 46px;
+  border: none;
+  background: transparent;
+  color: #a5b4fc;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 2px 4px;
+}
+
+.thread-more-btn:hover {
+  text-decoration: underline;
+}
+
+.thread-inbox-replies {
+  margin-left: 18px;
+  padding-left: 14px;
+  border-left: 2px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 6px;
+}
+
+.thread-inbox-composer {
+  margin-top: 10px;
+  margin-left: 34px;
+}
+
 

@@ -435,6 +435,20 @@ handle_workspaces_route :: proc(srv: ^Server, req: Http_Request, actor: protocol
 			return json_response(201 if created else 200, ch)
 		}
 
+	case "threads":
+		if req.method == "GET" && len(segs) == 4 {
+			limit := 30
+			if s := query_param(req.query, "limit"); s != "" {
+				if v, ok := strconv.parse_int(s); ok {
+					limit = v
+				}
+			}
+			Resp :: struct {
+				threads: []protocol.Thread_Summary `json:"threads"`,
+			}
+			return json_response(200, Resp{threads = store_list_threads(&srv.store, actor, ws_id, limit, srv.cfg.s3)})
+		}
+
 	case "search":
 		if req.method == "GET" && len(segs) == 4 {
 			q := query_param(req.query, "q")
@@ -565,10 +579,11 @@ handle_channels_route :: proc(srv: ^Server, req: Http_Request, actor: protocol.A
 		}
 		if req.method == "POST" {
 			Body :: struct {
-				body:           string   `json:"body"`,
-				thread_root_id: string   `json:"thread_root_id"`,
-				client_nonce:   string   `json:"client_nonce"`,
-				attachment_ids: []string `json:"attachment_ids"`,
+				body:                 string   `json:"body"`,
+				thread_root_id:       string   `json:"thread_root_id"`,
+				also_send_to_channel: bool     `json:"also_send_to_channel"`,
+				client_nonce:         string   `json:"client_nonce"`,
+				attachment_ids:       []string `json:"attachment_ids"`,
 			}
 			b: Body
 			if err := json.unmarshal(transmute([]byte)req.body, &b, allocator = context.temp_allocator); err != nil {
@@ -583,6 +598,7 @@ handle_channels_route :: proc(srv: ^Server, req: Http_Request, actor: protocol.A
 				b.client_nonce,
 				b.attachment_ids,
 				srv.cfg.s3,
+				b.also_send_to_channel,
 			)
 			if serr != "" {
 				return json_error(400, serr)

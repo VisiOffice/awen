@@ -1,110 +1,527 @@
-import { useState, type KeyboardEvent } from "react";
-import { Bot, Send, X } from "lucide-react";
-import type { Actor, Message } from "../lib/types";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type ClipboardEvent,
+  type DragEvent,
+  type KeyboardEvent,
+} from "react";
+import {
+  Bot,
+  FileText,
+  Paperclip,
+  Pencil,
+  Send,
+  Smile,
+  SmilePlus,
+  Trash2,
+  X,
+} from "lucide-react";
+import type { AwenApi } from "../lib/api";
+import type { Actor, Attachment, Channel, Message, Reaction } from "../lib/types";
+import { EmojiPicker } from "./EmojiPicker";
+import { MarkdownBody } from "./MarkdownBody";
 
 interface ThreadPanelProps {
+  api: AwenApi;
   root: Message;
+  channel?: Channel;
   replies: Message[];
   actorsById: Record<string, Actor>;
-  onSendReply: (body: string) => Promise<void>;
+  reactionsByMsg: Record<string, Reaction[]>;
+  meId?: string;
+  onMentionClick?: (handle: string) => void;
+  onChannelClick?: (channelName: string) => void;
+  onToggleReaction: (msgId: string, emoji: string) => Promise<void>;
+  onEditMessage: (msgId: string, body: string) => Promise<void>;
+  onDeleteMessage: (msgId: string) => Promise<void>;
+  onSendReply: (
+    body: string,
+    opts: { also_send_to_channel: boolean; attachment_ids: string[] },
+  ) => Promise<void>;
   onClose: () => void;
 }
 
-export function ThreadPanel({ root, replies, actorsById, onSendReply, onClose }: ThreadPanelProps) {
+function formatTime(unixSec: number): string {
+  if (!unixSec) return "";
+  return new Date(unixSec * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+export function ThreadPanel({
+  api,
+  root,
+  channel,
+  replies,
+  actorsById,
+  reactionsByMsg,
+  meId,
+  onMentionClick,
+  onChannelClick,
+  onToggleReaction,
+  onEditMessage,
+  onDeleteMessage,
+  onSendReply,
+  onClose,
+}: ThreadPanelProps) {
   const [draft, setDraft] = useState("");
+  const [alsoSend, setAlsoSend] = useState(false);
   const [sending, setSending] = useState(false);
+  const [uploading, setUploading] = useState(false);
+  const [uploadError, setUploadError] = useState("");
+  const [pendingAttachments, setPendingAttachments] = useState<Attachment[]>([]);
+  const [editingMsgId, setEditingMsgId] = useState<string | null>(null);
+  const [editingDraft, setEditingDraft] = useState("");
+  const [emojiTarget, setEmojiTarget] = useState<{ kind: "composer" } | { kind: "message"; messageId: string } | null>(
+    null,
+  );
+  const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const endRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    endRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [replies.length, root.id]);
+
+  useEffect(() => {
+    setAlsoSend(false);
+    setPendingAttachments([]);
+    setUploadError("");
+    setEditingMsgId(null);
+    setEmojiTarget(null);
+    inputRef.current?.focus();
+  }, [root.id]);
+
+  async function handleFiles(files: FileList | File[]) {
+    const list = Array.from(files);
+    if (list.length === 0) return;
+    setUploading(true);
+    setUploadError("");
+    try {
+      for (const file of list) {
+        const res = await api.uploadFile(root.channel_id, file);
+        setPendingAttachments((prev) => [...prev, { ...res.attachment, download_url: res.download_url }]);
+      }
+    } catch (err) {
+      setUploadError(err instanceof Error ? err.message : "Upload failed");
+    } finally {
+      setUploading(false);
+    }
+  }
+
+  function handleDrop(e: DragEvent) {
+    e.preventDefault();
+    if (e.dataTransfer.files?.length) void handleFiles(e.dataTransfer.files);
+  }
+
+  function handlePaste(e: ClipboardEvent) {
+    const items = e.clipboardData?.items;
+    if (!items) return;
+    const files: File[] = [];
+    for (let i = 0; i < items.length; i++) {
+      if (items[i].kind === "file") {
+        const f = items[i].getAsFile();
+        if (f) files.push(f);
+      }
+    }
+    if (files.length > 0) {
+      e.preventDefault();
+      void handleFiles(files);
+    }
+  }
+
+  function wrapSelection(prefix: string, suffix = prefix) {
+    const el = inputRef.current;
+    if (!el) return;
+    const start = el.selectionStart ?? draft.length;
+    const end = el.selectionEnd ?? draft.length;
+    const sel = draft.slice(start, end);
+    const next = `${draft.slice(0, start)}${prefix}${sel}${suffix}${draft.slice(end)}`;
+    setDraft(next);
+    window.requestAnimationFrame(() => {
+      el.focus();
+      el.setSelectionRange(start + prefix.length, start + prefix.length + sel.length);
+    });
+  }
+
+  function insertEmoji(emoji: string) {
+    const el = inputRef.current;
+    const start = el?.selectionStart ?? draft.length;
+    const end = el?.selectionEnd ?? draft.length;
+    setDraft(`${draft.slice(0, start)}${emoji}${draft.slice(end)}`);
+    window.requestAnimationFrame(() => {
+      if (el) {
+        el.focus();
+        el.setSelectionRange(start + emoji.length, start + emoji.length);
+      }
+    });
+  }
 
   async function send() {
     const trimmed = draft.trim();
-    if (!trimmed || sending) return;
+    if ((!trimmed && pendingAttachments.length === 0) || sending || uploading) return;
     setSending(true);
     try {
-      await onSendReply(trimmed);
+      await onSendReply(trimmed, {
+        also_send_to_channel: alsoSend,
+        attachment_ids: pendingAttachments.map((a) => a.id),
+      });
       setDraft("");
+      setAlsoSend(false);
+      setPendingAttachments([]);
+      setUploadError("");
     } finally {
       setSending(false);
     }
   }
 
+  async function saveEdit(msgId: string) {
+    const trimmed = editingDraft.trim();
+    if (!trimmed) return;
+    await onEditMessage(msgId, trimmed);
+    setEditingMsgId(null);
+    setEditingDraft("");
+  }
+
   function onKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
+    const mod = e.metaKey || e.ctrlKey;
+    if (mod && !e.altKey) {
+      const k = e.key.toLowerCase();
+      if (!e.shiftKey && k === "b") {
+        e.preventDefault();
+        wrapSelection("**");
+        return;
+      }
+      if (!e.shiftKey && k === "i") {
+        e.preventDefault();
+        wrapSelection("_");
+        return;
+      }
+      if (e.shiftKey && k === "x") {
+        e.preventDefault();
+        wrapSelection("~~");
+        return;
+      }
+      if (e.shiftKey && k === "c") {
+        e.preventDefault();
+        wrapSelection("`");
+        return;
+      }
+    }
+    if (e.key === "ArrowUp" && !draft && !e.altKey && !mod && !e.shiftKey) {
+      const own = replies.filter((r) => r.author_id === meId && !r.deleted_at);
+      const last = own[own.length - 1];
+      if (last) {
+        e.preventDefault();
+        setEditingMsgId(last.id);
+        setEditingDraft(last.body);
+        return;
+      }
+    }
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
       void send();
     }
   }
 
-  const rootAuthor = actorsById[root.author_id];
+  function renderMessage(msg: Message, isRoot: boolean) {
+    const author = actorsById[msg.author_id];
+    const isAgent = author?.kind === "agent";
+    const msgReactions = reactionsByMsg[msg.id] ?? msg.reactions ?? [];
+    const grouped = new Map<string, { count: number; mine: boolean }>();
+    for (const r of msgReactions) {
+      const cur = grouped.get(r.emoji) ?? { count: 0, mine: false };
+      cur.count += 1;
+      if (r.actor_id === meId) cur.mine = true;
+      grouped.set(r.emoji, cur);
+    }
+    const isEmojiOpen = emojiTarget?.kind === "message" && emojiTarget.messageId === msg.id;
+
+    return (
+      <div
+        key={msg.id}
+        className={`message-card ${isAgent ? "from-agent" : ""} ${isRoot ? "thread-root-card" : ""}`}
+      >
+        <div className={`avatar ${isAgent ? "agent" : ""}`}>
+          {isAgent ? <Bot size={14} /> : (author?.display_name ?? "?").slice(0, 1).toUpperCase()}
+        </div>
+        <div className="message-content">
+          <div className="message-meta">
+            <span className="message-author">{author?.display_name ?? msg.author_id}</span>
+            {isAgent && (
+              <span className="badge badge-agent">
+                <Bot size={10} /> Agent
+              </span>
+            )}
+            <span className="message-time">
+              {formatTime(msg.created_at)}
+              {msg.edited_at ? " (edited)" : ""}
+            </span>
+            {!isRoot && msg.also_send_to_channel && (
+              <span className="broadcast-pill">also sent to channel</span>
+            )}
+          </div>
+
+          {editingMsgId === msg.id ? (
+            <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 4 }}>
+              <textarea
+                className="input"
+                rows={2}
+                value={editingDraft}
+                onChange={(e) => setEditingDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !e.shiftKey) {
+                    e.preventDefault();
+                    void saveEdit(msg.id);
+                  } else if (e.key === "Escape") {
+                    setEditingMsgId(null);
+                  }
+                }}
+                autoFocus
+              />
+              <div style={{ display: "flex", gap: 6 }}>
+                <button type="button" className="btn btn-primary btn-sm" onClick={() => void saveEdit(msg.id)}>
+                  Save
+                </button>
+                <button type="button" className="btn btn-sm" onClick={() => setEditingMsgId(null)}>
+                  Cancel
+                </button>
+              </div>
+            </div>
+          ) : (
+            msg.body && (
+              <MarkdownBody
+                text={msg.body}
+                onMentionClick={onMentionClick}
+                onChannelClick={onChannelClick}
+              />
+            )
+          )}
+
+          {msg.attachments && msg.attachments.length > 0 && (
+            <div className="attachments-grid">
+              {msg.attachments.map((att) =>
+                att.mime_type.startsWith("image/") && att.download_url ? (
+                  <a
+                    key={att.id}
+                    href={att.download_url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="attachment-image-link"
+                  >
+                    <img src={att.download_url} alt={att.filename} loading="lazy" />
+                  </a>
+                ) : (
+                  <a
+                    key={att.id}
+                    href={att.download_url || "#"}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="attachment-file-card"
+                  >
+                    <FileText size={14} />
+                    <span>{att.filename}</span>
+                    <span style={{ color: "var(--text-muted)", fontSize: 11 }}>{formatBytes(att.byte_size)}</span>
+                  </a>
+                ),
+              )}
+            </div>
+          )}
+
+          {grouped.size > 0 && (
+            <div className="message-footer">
+              {Array.from(grouped.entries()).map(([emoji, info]) => (
+                <button
+                  key={emoji}
+                  type="button"
+                  className={`reaction-pill ${info.mine ? "mine" : ""}`}
+                  onClick={() => void onToggleReaction(msg.id, emoji)}
+                >
+                  <span>{emoji}</span>
+                  <span>{info.count}</span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className={`msg-hover-bar ${isEmojiOpen ? "pinned" : ""}`}>
+          <button
+            type="button"
+            className="icon-btn"
+            title="Add Reaction"
+            onClick={() =>
+              setEmojiTarget((cur) =>
+                cur?.kind === "message" && cur.messageId === msg.id ? null : { kind: "message", messageId: msg.id },
+              )
+            }
+          >
+            <SmilePlus size={13} />
+          </button>
+          {msg.author_id === meId && (
+            <>
+              <button
+                type="button"
+                className="icon-btn"
+                title="Edit"
+                onClick={() => {
+                  setEditingMsgId(msg.id);
+                  setEditingDraft(msg.body);
+                }}
+              >
+                <Pencil size={12} />
+              </button>
+              <button
+                type="button"
+                className="icon-btn"
+                title="Delete"
+                onClick={() => void onDeleteMessage(msg.id)}
+              >
+                <Trash2 size={13} />
+              </button>
+            </>
+          )}
+          {isEmojiOpen && (
+            <EmojiPicker
+              align="right"
+              onSelect={(emoji) => void onToggleReaction(msg.id, emoji)}
+              onClose={() => setEmojiTarget(null)}
+            />
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  const channelLabel = channel
+    ? channel.kind === "dm" || channel.kind === "group_dm"
+      ? channel.name
+      : `#${channel.name}`
+    : "channel";
 
   return (
-    <aside className="drawer">
+    <aside className="drawer" onDragOver={(e) => e.preventDefault()} onDrop={handleDrop}>
       <div className="drawer-header">
         <div>
           <div style={{ fontWeight: 700, fontSize: 14 }}>Thread</div>
-          <div style={{ fontSize: 11.5, color: "var(--text-muted)" }}>{replies.length} replies</div>
+          <div style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
+            {channelLabel} · {replies.length} {replies.length === 1 ? "reply" : "replies"}
+          </div>
         </div>
-        <button type="button" className="icon-btn" onClick={onClose}>
+        <button type="button" className="icon-btn" onClick={onClose} title="Close Thread (Esc)">
           <X size={16} />
         </button>
       </div>
 
       <div className="drawer-body">
-        <div
-          className={`message-card ${rootAuthor?.kind === "agent" ? "from-agent" : ""}`}
-          style={{ borderBottom: "1px solid var(--border)", borderRadius: 0, paddingBottom: 14 }}
-        >
-          <div className={`avatar ${rootAuthor?.kind === "agent" ? "agent" : ""}`}>
-            {(rootAuthor?.display_name ?? "?").slice(0, 1).toUpperCase()}
-          </div>
-          <div className="message-content">
-            <div className="message-meta">
-              <span className="message-author">{rootAuthor?.display_name ?? root.author_id}</span>
-              {rootAuthor?.kind === "agent" && (
-                <span className="badge badge-agent">
-                  <Bot size={10} /> Agent
-                </span>
-              )}
-            </div>
-            <div className="message-body">{root.body}</div>
-          </div>
-        </div>
+        {renderMessage(root, true)}
 
-        {replies.map((r) => {
-          const author = actorsById[r.author_id];
-          return (
-            <div key={r.id} className={`message-card ${author?.kind === "agent" ? "from-agent" : ""}`}>
-              <div className={`avatar ${author?.kind === "agent" ? "agent" : ""}`}>
-                {(author?.display_name ?? "?").slice(0, 1).toUpperCase()}
-              </div>
-              <div className="message-content">
-                <div className="message-meta">
-                  <span className="message-author">{author?.display_name ?? r.author_id}</span>
-                  {author?.kind === "agent" && (
-                    <span className="badge badge-agent">
-                      <Bot size={10} /> Agent
-                    </span>
-                  )}
-                </div>
-                <div className="message-body">{r.body}</div>
-              </div>
-            </div>
-          );
-        })}
+        {replies.length > 0 && (
+          <div className="thread-divider">
+            <span>
+              {replies.length} {replies.length === 1 ? "reply" : "replies"}
+            </span>
+          </div>
+        )}
+
+        {replies.map((r) => renderMessage(r, false))}
+        <div ref={endRef} />
       </div>
 
       <div className="composer-wrap" style={{ padding: 12 }}>
+        {emojiTarget?.kind === "composer" && (
+          <div className="composer-emoji-anchor">
+            <EmojiPicker align="left" onSelect={insertEmoji} onClose={() => setEmojiTarget(null)} />
+          </div>
+        )}
+
+        {uploadError && (
+          <div style={{ color: "#fca5a5", fontSize: 11.5, marginBottom: 6 }}>{uploadError}</div>
+        )}
+        {uploading && (
+          <div style={{ color: "var(--text-muted)", fontSize: 11.5, marginBottom: 6 }}>Uploading file...</div>
+        )}
+
+        {pendingAttachments.length > 0 && (
+          <div className="pending-attachments">
+            {pendingAttachments.map((att) => (
+              <span key={att.id} className="pending-chip">
+                <FileText size={12} />
+                <span>{att.filename}</span>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  style={{ width: 16, height: 16 }}
+                  onClick={() => setPendingAttachments((prev) => prev.filter((x) => x.id !== att.id))}
+                >
+                  <X size={11} />
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
+
         <div className="composer-box">
+          <input
+            ref={fileInputRef}
+            type="file"
+            multiple
+            style={{ display: "none" }}
+            onChange={(e) => {
+              if (e.target.files) void handleFiles(e.target.files);
+              e.target.value = "";
+            }}
+          />
+          <button
+            type="button"
+            className="icon-btn"
+            title="Attach file"
+            disabled={uploading}
+            onClick={() => fileInputRef.current?.click()}
+          >
+            <Paperclip size={14} />
+          </button>
+          <button
+            type="button"
+            className="icon-btn"
+            title="Insert emoji"
+            onClick={() => setEmojiTarget((cur) => (cur?.kind === "composer" ? null : { kind: "composer" }))}
+          >
+            <Smile size={14} />
+          </button>
           <textarea
+            ref={inputRef}
             className="composer-input"
             rows={1}
             placeholder="Reply in thread..."
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
             onKeyDown={onKeyDown}
+            onPaste={handlePaste}
           />
-          <button type="button" className="btn btn-primary btn-sm" disabled={sending || !draft.trim()} onClick={() => void send()}>
+          <button
+            type="button"
+            className="btn btn-primary btn-sm"
+            disabled={sending || uploading || (!draft.trim() && pendingAttachments.length === 0)}
+            onClick={() => void send()}
+          >
             <Send size={13} />
           </button>
         </div>
+
+        <label className="thread-broadcast-toggle">
+          <input
+            type="checkbox"
+            checked={alsoSend}
+            onChange={(e) => setAlsoSend(e.target.checked)}
+          />
+          <span>Also send to {channelLabel}</span>
+        </label>
       </div>
     </aside>
   );

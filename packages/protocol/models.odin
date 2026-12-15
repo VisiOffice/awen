@@ -99,20 +99,32 @@ Attachment :: struct {
 }
 
 Message :: struct {
-	id:             string       `json:"id"`,
-	seq:            i64          `json:"seq"`,
-	workspace_id:   string       `json:"workspace_id"`,
-	channel_id:     string       `json:"channel_id"`,
-	thread_root_id: string       `json:"thread_root_id,omitempty"`,
-	author_id:      string       `json:"author_id"`,
-	body:           string       `json:"body"`,
-	client_nonce:   string       `json:"client_nonce,omitempty"`,
-	reply_count:    i32          `json:"reply_count"`,
-	attachments:    []Attachment `json:"attachments,omitempty"`,
-	reactions:      []Reaction   `json:"reactions,omitempty"`,
-	edited_at:      i64          `json:"edited_at,omitempty"`,
-	deleted_at:     i64          `json:"deleted_at,omitempty"`,
-	created_at:     i64          `json:"created_at"`,
+	id:                     string       `json:"id"`,
+	seq:                    i64          `json:"seq"`,
+	workspace_id:           string       `json:"workspace_id"`,
+	channel_id:             string       `json:"channel_id"`,
+	thread_root_id:         string       `json:"thread_root_id,omitempty"`,
+	also_send_to_channel:   bool         `json:"also_send_to_channel,omitempty"`,
+	author_id:              string       `json:"author_id"`,
+	body:                   string       `json:"body"`,
+	client_nonce:           string       `json:"client_nonce,omitempty"`,
+	reply_count:            i32          `json:"reply_count"`,
+	last_reply_at:          i64          `json:"last_reply_at,omitempty"`,
+	thread_participant_ids: []string     `json:"thread_participant_ids,omitempty"`,
+	attachments:            []Attachment `json:"attachments,omitempty"`,
+	reactions:              []Reaction   `json:"reactions,omitempty"`,
+	edited_at:              i64          `json:"edited_at,omitempty"`,
+	deleted_at:             i64          `json:"deleted_at,omitempty"`,
+	created_at:             i64          `json:"created_at"`,
+}
+
+Thread_Summary :: struct {
+	root:           Message   `json:"root"`,
+	channel_id:     string    `json:"channel_id"`,
+	channel_name:   string    `json:"channel_name"`,
+	channel_kind:   string    `json:"channel_kind"`,
+	recent_replies: []Message `json:"recent_replies"`,
+	unread:         bool      `json:"unread"`,
 }
 
 Reaction :: struct {

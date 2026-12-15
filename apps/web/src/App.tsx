@@ -43,6 +43,7 @@ import { AddMemberModal, CreateChannelModal, SearchModal, SpawnAgentModal } from
 import { QuickSwitcherModal, type QuickSwitcherMode } from "./components/QuickSwitcherModal";
 import { ShortcutsModal } from "./components/ShortcutsModal";
 import { ThreadPanel } from "./components/ThreadPanel";
+import { ThreadsView } from "./components/ThreadsView";
 import { AwenApi } from "./lib/api";
 import type {
   Actor,
@@ -56,6 +57,7 @@ import type {
   Message,
   Reaction,
   SessionConfig,
+  ThreadSummary,
   Workspace,
   WsServerFrame,
 } from "./lib/types";
@@ -118,6 +120,15 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+function formatRelativeTime(unixSec?: number): string {
+  if (!unixSec) return "";
+  const diff = Math.max(0, Math.floor(Date.now() / 1000) - unixSec);
+  if (diff < 60) return "just now";
+  if (diff < 3600) return `${Math.floor(diff / 60)}m ago`;
+  if (diff < 86400) return `${Math.floor(diff / 3600)}h ago`;
+  return `${Math.floor(diff / 86400)}d ago`;
+}
+
 export function App() {
   const [authProbe, setAuthProbe] = useState<AuthSessionResponse | null>(null);
   const [probing, setProbing] = useState(true);
@@ -135,9 +146,12 @@ export function App() {
   const [typingByChannel, setTypingByChannel] = useState<Record<string, Record<string, number>>>({});
   const [activeJamByChannel, setActiveJamByChannel] = useState<Record<string, Jam | null>>({});
 
-  // Right drawer state
+  // Right drawer & global Threads view state
   const [openThreadId, setOpenThreadId] = useState<string | null>(null);
   const [threadReplies, setThreadReplies] = useState<Message[]>([]);
+  const [showThreadsView, setShowThreadsView] = useState(false);
+  const [threadsList, setThreadsList] = useState<ThreadSummary[]>([]);
+  const [threadsLoading, setThreadsLoading] = useState(false);
   const [joinedJam, setJoinedJam] = useState<JamJoinResponse | null>(null);
   const [jamTranscripts, setJamTranscripts] = useState<JamTranscript[]>([]);
 
@@ -266,8 +280,12 @@ export function App() {
 
   const openThreadRoot = useMemo(() => {
     if (!openThreadId) return null;
-    return activeMessages.find((m) => m.id === openThreadId) ?? null;
-  }, [openThreadId, activeMessages]);
+    return (
+      activeMessages.find((m) => m.id === openThreadId) ??
+      threadsList.find((t) => t.root.id === openThreadId)?.root ??
+      null
+    );
+  }, [openThreadId, activeMessages, threadsList]);
 
   // Sync browser URL path to /<org-slug>/c/<channel-name> (path-based org routing).
   useEffect(() => {
@@ -532,6 +550,25 @@ export function App() {
     };
   }, [api, activeChannelId]);
 
+  const refreshThreads = useCallback(async () => {
+    if (!api || !activeWorkspaceId) return;
+    setThreadsLoading(true);
+    try {
+      const res = await api.listThreads(activeWorkspaceId, 30);
+      setThreadsList(res.threads ?? []);
+    } catch {
+      // ignore
+    } finally {
+      setThreadsLoading(false);
+    }
+  }, [api, activeWorkspaceId]);
+
+  useEffect(() => {
+    if (showThreadsView) {
+      void refreshThreads();
+    }
+  }, [showThreadsView, refreshThreads]);
+
   // Load thread replies when openThreadId changes
   useEffect(() => {
     if (!api || !activeChannelId || !openThreadId) {
@@ -542,7 +579,16 @@ export function App() {
     api
       .listMessages(activeChannelId, { thread_root_id: openThreadId, limit: 100 })
       .then((res) => {
-        if (!cancelled) setThreadReplies(res.messages ?? []);
+        if (cancelled) return;
+        const list = res.messages ?? [];
+        setThreadReplies(list);
+        setReactionsByMsg((prev) => {
+          const next = { ...prev };
+          for (const m of list) {
+            if (m.reactions) next[m.id] = m.reactions;
+          }
+          return next;
+        });
       })
       .catch(() => {
         if (!cancelled) setThreadReplies([]);
@@ -623,15 +669,36 @@ export function App() {
           if (msg.thread_root_id) {
             setMessagesByChannel((prev) => {
               const list = prev[msg.channel_id] ?? [];
-              return {
-                ...prev,
-                [msg.channel_id]: list.map((m) =>
-                  m.id === msg.thread_root_id ? { ...m, reply_count: m.reply_count + 1 } : m,
-                ),
-              };
+              let updated = list.map((m) => {
+                if (m.id !== msg.thread_root_id) return m;
+                const existingParts = m.thread_participant_ids ?? [];
+                const nextParts = existingParts.includes(msg.author_id)
+                  ? existingParts
+                  : [...existingParts, msg.author_id].slice(-4);
+                return {
+                  ...m,
+                  reply_count: m.reply_count + 1,
+                  last_reply_at: msg.created_at,
+                  thread_participant_ids: nextParts,
+                };
+              });
+              if (msg.also_send_to_channel && !updated.some((m) => m.id === msg.id)) {
+                updated = [...updated, msg];
+              }
+              return { ...prev, [msg.channel_id]: updated };
             });
             if (openThreadRef.current === msg.thread_root_id) {
               setThreadReplies((prev) => (prev.some((r) => r.id === msg.id) ? prev : [...prev, msg]));
+            }
+            if (msg.also_send_to_channel) {
+              if (msg.channel_id === activeChannelRef.current && !document.hidden) {
+                void api?.markRead(msg.channel_id, msg.seq).catch(() => {});
+              } else if (msg.author_id !== meRef.current?.id) {
+                setUnreadByChannel((prev) => ({
+                  ...prev,
+                  [msg.channel_id]: (prev[msg.channel_id] ?? 0) + 1,
+                }));
+              }
             }
           } else {
             setMessagesByChannel((prev) => {
@@ -692,15 +759,24 @@ export function App() {
             ...prev,
             [msg.channel_id]: (prev[msg.channel_id] ?? []).map((m) => (m.id === msg.id ? msg : m)),
           }));
+          setThreadReplies((prev) => prev.map((r) => (r.id === msg.id ? msg : r)));
           break;
         }
 
         case "message.deleted": {
-          const del = payload as { message_id: string; channel_id: string };
-          setMessagesByChannel((prev) => ({
-            ...prev,
-            [del.channel_id]: (prev[del.channel_id] ?? []).filter((m) => m.id !== del.message_id),
-          }));
+          const del = payload as { message_id: string; channel_id: string; thread_root_id?: string };
+          setMessagesByChannel((prev) => {
+            const list = prev[del.channel_id] ?? [];
+            const filtered = list
+              .filter((m) => m.id !== del.message_id)
+              .map((m) =>
+                del.thread_root_id && m.id === del.thread_root_id
+                  ? { ...m, reply_count: Math.max(0, m.reply_count - 1) }
+                  : m,
+              );
+            return { ...prev, [del.channel_id]: filtered };
+          });
+          setThreadReplies((prev) => prev.filter((r) => r.id !== del.message_id));
           break;
         }
 
@@ -1293,6 +1369,7 @@ export function App() {
     if (!api || !workspace || targetActor.id === me?.id) return;
     const dm = await api.createOrGetDm(workspace.id, [targetActor.id]);
     setChannels((prev) => (prev.some((c) => c.id === dm.id) ? prev : [...prev, dm]));
+    setShowThreadsView(false);
     setActiveChannelId(dm.id);
     setOpenThreadId(null);
   }
@@ -1483,6 +1560,14 @@ export function App() {
       return;
     }
 
+    // ⌘⇧T / Ctrl+Shift+T -> Open / toggle Threads view
+    if (mod && e.shiftKey && !e.altKey && key === "t") {
+      e.preventDefault();
+      setShowThreadsView((prev) => !prev);
+      setOpenThreadId(null);
+      return;
+    }
+
     // ⌘⇧D / Ctrl+Shift+D -> Toggle Sidebar
     if (mod && e.shiftKey && !e.altKey && key === "d") {
       e.preventDefault();
@@ -1524,6 +1609,7 @@ export function App() {
         for (let step = 1; step <= ordered.length; step++) {
           const cand = ordered[(curIdx + dir * step + ordered.length) % ordered.length];
           if ((unreadByChannel[cand.id] ?? 0) > 0) {
+            setShowThreadsView(false);
             setActiveChannelId(cand.id);
             setOpenThreadId(null);
             return;
@@ -1532,6 +1618,7 @@ export function App() {
         return;
       }
       const next = ordered[(curIdx + dir + ordered.length) % ordered.length];
+      setShowThreadsView(false);
       setActiveChannelId(next.id);
       setOpenThreadId(null);
       return;
@@ -1754,7 +1841,20 @@ export function App() {
         </button>
 
         <div className="sidebar-scroll">
-          <div className="section-header">
+          <button
+            type="button"
+            className={`nav-item threads-nav-btn ${showThreadsView ? "active" : ""}`}
+            onClick={() => {
+              setShowThreadsView(true);
+              setOpenThreadId(null);
+            }}
+            title="All your threads (⌘⇧T)"
+          >
+            <MessageSquare size={14} />
+            <span className="nav-label">Threads</span>
+          </button>
+
+          <div className="section-header" style={{ marginTop: 8 }}>
             <span>Channels</span>
             <button type="button" className="icon-btn" title="New Channel" onClick={() => setShowNewChannel(true)}>
               <Plus size={14} />
@@ -1768,8 +1868,9 @@ export function App() {
               <button
                 key={ch.id}
                 type="button"
-                className={`nav-item ${ch.id === activeChannelId ? "active" : ""} ${isMuted ? "muted" : ""}`}
+                className={`nav-item ${!showThreadsView && ch.id === activeChannelId ? "active" : ""} ${isMuted ? "muted" : ""}`}
                 onClick={() => {
+                  setShowThreadsView(false);
                   setActiveChannelId(ch.id);
                   setOpenThreadId(null);
                 }}
@@ -1910,7 +2011,51 @@ export function App() {
       </aside>
       )}
 
-      {/* Main Channel Stage */}
+      {/* Main Stage: Global Threads View OR Active Channel */}
+      {showThreadsView ? (
+        <ThreadsView
+          threads={threadsList}
+          loading={threadsLoading}
+          actorsById={actorsById}
+          sidebarCollapsed={sidebarCollapsed}
+          onShowSidebar={() => setSidebarCollapsed(false)}
+          onRefresh={() => void refreshThreads()}
+          onOpenChannel={(cid) => {
+            setShowThreadsView(false);
+            setActiveChannelId(cid);
+            setOpenThreadId(null);
+          }}
+          onOpenThread={(cid, rootId) => {
+            setShowThreadsView(false);
+            setActiveChannelId(cid);
+            setJoinedJam(null);
+            setOpenThreadId(rootId);
+          }}
+          onReplyInThread={async (cid, rootId, body, alsoSend) => {
+            if (!api) return;
+            await api.postMessage(cid, body, {
+              thread_root_id: rootId,
+              also_send_to_channel: alsoSend,
+            });
+            await refreshThreads();
+          }}
+          onMentionClick={(handle) => {
+            const target = actors.find((a) => a.handle.toLowerCase() === handle);
+            if (target && target.id !== me?.id) {
+              setShowThreadsView(false);
+              void openDirectMessage(target);
+            }
+          }}
+          onChannelClick={(chName) => {
+            const target = channels.find((c) => c.name.toLowerCase() === chName);
+            if (target) {
+              setShowThreadsView(false);
+              setActiveChannelId(target.id);
+              setOpenThreadId(null);
+            }
+          }}
+        />
+      ) : (
       <main className="main-stage" onDragOver={(e) => e.preventDefault()} onDrop={handleDrop}>
         <header className="channel-header">
           <div className="channel-title-wrap">
@@ -2027,6 +2172,27 @@ export function App() {
                       {isAgent ? <Bot size={16} /> : (author?.display_name ?? "?").slice(0, 1).toUpperCase()}
                     </div>
                     <div className="message-content">
+                      {msg.thread_root_id && msg.also_send_to_channel && (
+                        <button
+                          type="button"
+                          className="broadcast-banner"
+                          onClick={() => {
+                            setJoinedJam(null);
+                            setOpenThreadId(msg.thread_root_id!);
+                          }}
+                        >
+                          <MessageSquare size={12} />
+                          <span>
+                            replied to a thread:{" "}
+                            <strong>
+                              {(activeMessages.find((m) => m.id === msg.thread_root_id)?.body ?? "View thread").slice(
+                                0,
+                                68,
+                              )}
+                            </strong>
+                          </span>
+                        </button>
+                      )}
                       <div className="message-meta">
                         <span className="message-author">{author?.display_name ?? msg.author_id}</span>
                         {isAgent && (
@@ -2112,7 +2278,7 @@ export function App() {
                         </div>
                       )}
 
-                      {(grouped.size > 0 || msg.reply_count > 0) && (
+                      {grouped.size > 0 && (
                         <div className="message-footer">
                           {Array.from(grouped.entries()).map(([emoji, info]) => (
                             <button
@@ -2125,20 +2291,43 @@ export function App() {
                               <span>{info.count}</span>
                             </button>
                           ))}
-                          {msg.reply_count > 0 && (
-                            <button
-                              type="button"
-                              className="thread-link"
-                              onClick={() => {
-                                setJoinedJam(null);
-                                setOpenThreadId(msg.id);
-                              }}
-                            >
-                              <MessageSquare size={12} /> {msg.reply_count}{" "}
-                              {msg.reply_count === 1 ? "reply" : "replies"}
-                            </button>
-                          )}
                         </div>
+                      )}
+                      {msg.reply_count > 0 && !msg.thread_root_id && (
+                        <button
+                          type="button"
+                          className="thread-bar"
+                          onClick={() => {
+                            setJoinedJam(null);
+                            setOpenThreadId(msg.id);
+                          }}
+                        >
+                          <span className="thread-bar-avatars">
+                            {(msg.thread_participant_ids && msg.thread_participant_ids.length > 0
+                              ? msg.thread_participant_ids
+                              : [msg.author_id]
+                            ).map((pid) => {
+                              const p = actorsById[pid];
+                              const pAgent = p?.kind === "agent";
+                              return (
+                                <span
+                                  key={pid}
+                                  className={`thread-mini-av ${pAgent ? "agent" : ""}`}
+                                  title={p?.display_name ?? pid}
+                                >
+                                  {pAgent ? <Bot size={10} /> : (p?.display_name ?? "?").slice(0, 1).toUpperCase()}
+                                </span>
+                              );
+                            })}
+                          </span>
+                          <span className="thread-bar-count">
+                            {msg.reply_count} {msg.reply_count === 1 ? "reply" : "replies"}
+                          </span>
+                          {msg.last_reply_at ? (
+                            <span className="thread-bar-time">Last reply {formatRelativeTime(msg.last_reply_at)}</span>
+                          ) : null}
+                          <span className="thread-bar-cta">View thread →</span>
+                        </button>
                       )}
                     </div>
 
@@ -2455,6 +2644,7 @@ export function App() {
           </div>
         </div>
       </main>
+      )}
 
       {/* Right Context Drawer: LiveKit Jam OR Thread */}
       {joinedJam && api && me ? (
@@ -2471,12 +2661,41 @@ export function App() {
         />
       ) : openThreadRoot && api ? (
         <ThreadPanel
+          api={api}
           root={openThreadRoot}
+          channel={activeChannel ?? undefined}
           replies={threadReplies}
           actorsById={actorsById}
-          onSendReply={async (body) => {
+          reactionsByMsg={reactionsByMsg}
+          meId={me?.id}
+          onMentionClick={(handle) => {
+            const target = actors.find((a) => a.handle.toLowerCase() === handle);
+            if (target && target.id !== me?.id) void openDirectMessage(target);
+          }}
+          onChannelClick={(chName) => {
+            const target = channels.find((c) => c.name.toLowerCase() === chName);
+            if (target) {
+              setActiveChannelId(target.id);
+              setOpenThreadId(null);
+            }
+          }}
+          onToggleReaction={toggleReaction}
+          onEditMessage={async (msgId, body) => {
+            const updated = await api.editMessage(msgId, body);
+            setMessagesByChannel((prev) => ({
+              ...prev,
+              [updated.channel_id]: (prev[updated.channel_id] ?? []).map((m) => (m.id === updated.id ? updated : m)),
+            }));
+            setThreadReplies((prev) => prev.map((r) => (r.id === updated.id ? updated : r)));
+          }}
+          onDeleteMessage={async (msgId) => {
+            await api.deleteMessage(msgId);
+          }}
+          onSendReply={async (body, opts) => {
             const reply = await api.postMessage(openThreadRoot.channel_id, body, {
               thread_root_id: openThreadRoot.id,
+              also_send_to_channel: opts.also_send_to_channel,
+              attachment_ids: opts.attachment_ids,
             });
             setThreadReplies((prev) => (prev.some((r) => r.id === reply.id) ? prev : [...prev, reply]));
           }}
@@ -2525,6 +2744,7 @@ export function App() {
           activeChannelId={activeChannelId}
           unreadByChannel={unreadByChannel}
           onSelectChannel={(cid) => {
+            setShowThreadsView(false);
             setActiveChannelId(cid);
             setOpenThreadId(null);
           }}
@@ -2546,6 +2766,7 @@ export function App() {
           channelsById={channelsById}
           initialQuery={searchInitialQuery}
           onSelectChannel={(cid) => {
+            setShowThreadsView(false);
             setActiveChannelId(cid);
             setOpenThreadId(null);
           }}

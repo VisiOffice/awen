@@ -317,6 +317,62 @@ test_end_to_end_http_ws_agent_and_livekit_jam :: proc(t: ^testing.T) {
 	testing.expect(t, ok)
 	testing.expect_value(t, st, 400)
 
+	// 7d. Slack-style threading: regular reply + broadcast ("Also send to #channel") + GET /v1/workspaces/:id/threads
+	st, body, ok = test_http_call(
+		port,
+		"POST",
+		fmt.tprintf("/v1/channels/%s/messages", boot.channel.id),
+		boot.token,
+		`{"body":"Root thread message for release check"}`,
+	)
+	testing.expect(t, ok)
+	testing.expect_value(t, st, 201)
+	root_msg: protocol.Message
+	testing.expect(t, json.unmarshal(transmute([]byte)body, &root_msg, allocator = context.temp_allocator) == nil)
+	_, _ = protocol.read_ws_frame(ws_sock, context.temp_allocator)
+
+	// Agent posts a normal thread reply (stays in thread only)
+	Reply_Req :: struct {
+		body:                 string `json:"body"`,
+		thread_root_id:       string `json:"thread_root_id"`,
+		also_send_to_channel: bool   `json:"also_send_to_channel"`,
+	}
+	r1_bytes, _ := json.marshal(
+		Reply_Req{body = "Quiet reply inside thread", thread_root_id = root_msg.id, also_send_to_channel = false},
+		allocator = context.temp_allocator,
+	)
+	st, _, ok = test_http_call(port, "POST", fmt.tprintf("/v1/channels/%s/messages", boot.channel.id), agent.token, string(r1_bytes))
+	testing.expect(t, ok)
+	testing.expect_value(t, st, 201)
+	_, _ = protocol.read_ws_frame(ws_sock, context.temp_allocator)
+
+	// Human posts a broadcast thread reply ("Also send to #channel")
+	r2_bytes, _ := json.marshal(
+		Reply_Req{body = "Ship is green — broadcasting to channel!", thread_root_id = root_msg.id, also_send_to_channel = true},
+		allocator = context.temp_allocator,
+	)
+	st, _, ok = test_http_call(port, "POST", fmt.tprintf("/v1/channels/%s/messages", boot.channel.id), boot.token, string(r2_bytes))
+	testing.expect(t, ok)
+	testing.expect_value(t, st, 201)
+	_, _ = protocol.read_ws_frame(ws_sock, context.temp_allocator)
+
+	// Main channel timeline must include broadcast reply, exclude quiet reply, and hydrate thread_participant_ids + last_reply_at
+	st, body, ok = test_http_call(port, "GET", fmt.tprintf("/v1/channels/%s/messages", boot.channel.id), boot.token, "")
+	testing.expect(t, ok)
+	testing.expect_value(t, st, 200)
+	testing.expect(t, !strings.contains(body, "Quiet reply inside thread"), "non-broadcast reply must stay out of main timeline")
+	testing.expect(t, strings.contains(body, "Ship is green"), "broadcast reply must appear in main timeline")
+	testing.expect(t, strings.contains(body, `"also_send_to_channel":true`), "broadcast flag must be returned")
+	testing.expect(t, strings.contains(body, `"thread_participant_ids"`), "root message must include thread_participant_ids")
+	testing.expect(t, strings.contains(body, `"last_reply_at"`), "root message must include last_reply_at")
+
+	// Workspace Threads view returns threads the actor participates in
+	st, body, ok = test_http_call(port, "GET", fmt.tprintf("/v1/workspaces/%s/threads", boot.workspace.id), boot.token, "")
+	testing.expect(t, ok)
+	testing.expect_value(t, st, 200)
+	testing.expect(t, strings.contains(body, "Root thread message"), "threads endpoint must include root message")
+	testing.expect(t, strings.contains(body, "Quiet reply inside thread"), "threads endpoint must include recent_replies")
+
 	// 8. Cascading revocation: revoking human owner immediately invalidates owned agent token!
 	st, _, ok = test_http_call(
 		port,

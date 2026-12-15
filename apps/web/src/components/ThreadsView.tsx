@@ -1,0 +1,240 @@
+import { useState, type KeyboardEvent } from "react";
+import { Bot, Hash, Lock, MessageCircle, MessageSquare, PanelLeft, RefreshCw, Send } from "lucide-react";
+import type { Actor, ThreadSummary } from "../lib/types";
+import { MarkdownBody } from "./MarkdownBody";
+
+interface ThreadsViewProps {
+  threads: ThreadSummary[];
+  loading: boolean;
+  actorsById: Record<string, Actor>;
+  sidebarCollapsed: boolean;
+  onShowSidebar: () => void;
+  onRefresh: () => void;
+  onOpenChannel: (channelId: string) => void;
+  onOpenThread: (channelId: string, rootId: string) => void;
+  onReplyInThread: (channelId: string, rootId: string, body: string, alsoSend: boolean) => Promise<void>;
+  onMentionClick?: (handle: string) => void;
+  onChannelClick?: (channelName: string) => void;
+}
+
+function formatRelative(unixSec: number): string {
+  if (!unixSec) return "";
+  const diff = Math.max(0, Math.floor(Date.now() / 1000) - unixSec);
+  if (diff < 60) return "just now";
+  if (diff < 3600) return `${Math.floor(diff / 60)}m ago`;
+  if (diff < 86400) return `${Math.floor(diff / 3600)}h ago`;
+  return `${Math.floor(diff / 86400)}d ago`;
+}
+
+function formatTime(unixSec: number): string {
+  if (!unixSec) return "";
+  return new Date(unixSec * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+}
+
+export function ThreadsView({
+  threads,
+  loading,
+  actorsById,
+  sidebarCollapsed,
+  onShowSidebar,
+  onRefresh,
+  onOpenChannel,
+  onOpenThread,
+  onReplyInThread,
+  onMentionClick,
+  onChannelClick,
+}: ThreadsViewProps) {
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [broadcastByRoot, setBroadcastByRoot] = useState<Record<string, boolean>>({});
+  const [sendingRoot, setSendingRoot] = useState<string | null>(null);
+
+  async function submitReply(t: ThreadSummary) {
+    const body = (drafts[t.root.id] ?? "").trim();
+    if (!body || sendingRoot === t.root.id) return;
+    setSendingRoot(t.root.id);
+    try {
+      await onReplyInThread(t.channel_id, t.root.id, body, Boolean(broadcastByRoot[t.root.id]));
+      setDrafts((prev) => ({ ...prev, [t.root.id]: "" }));
+      setBroadcastByRoot((prev) => ({ ...prev, [t.root.id]: false }));
+    } finally {
+      setSendingRoot(null);
+    }
+  }
+
+  function onReplyKeyDown(e: KeyboardEvent<HTMLTextAreaElement>, t: ThreadSummary) {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      void submitReply(t);
+    }
+  }
+
+  return (
+    <main className="main-stage">
+      <header className="channel-header">
+        <div className="channel-title-wrap">
+          {sidebarCollapsed && (
+            <button type="button" className="icon-btn" title="Show Sidebar (⌘⇧D)" onClick={onShowSidebar}>
+              <PanelLeft size={16} />
+            </button>
+          )}
+          <MessageSquare size={16} />
+          <span className="channel-name">Threads</span>
+          <span className="channel-topic">— Threads you started or replied to across all channels</span>
+        </div>
+        <div className="header-actions">
+          <button type="button" className="btn btn-sm" onClick={onRefresh} disabled={loading}>
+            <RefreshCw size={13} /> Refresh
+          </button>
+        </div>
+      </header>
+
+      <div className="messages-scroll threads-inbox">
+        {loading && threads.length === 0 ? (
+          <div className="empty-state">
+            <p>Loading your threads...</p>
+          </div>
+        ) : threads.length === 0 ? (
+          <div className="empty-state">
+            <h3>No active threads yet</h3>
+            <p>
+              Hover any message in a channel and click <strong>Reply in Thread</strong> — every thread you start or
+              reply to will show up here.
+            </p>
+          </div>
+        ) : (
+          threads.map((t) => {
+            const rootAuthor = actorsById[t.root.author_id];
+            const isAgent = rootAuthor?.kind === "agent";
+            const hiddenCount = Math.max(0, t.root.reply_count - t.recent_replies.length);
+            const chLabel = t.channel_kind === "dm" || t.channel_kind === "group_dm" ? t.channel_name : `#${t.channel_name}`;
+
+            return (
+              <section key={t.root.id} className={`thread-inbox-card ${t.unread ? "unread" : ""}`}>
+                <div className="thread-inbox-head">
+                  <button
+                    type="button"
+                    className="thread-inbox-channel"
+                    onClick={() => onOpenChannel(t.channel_id)}
+                  >
+                    {t.channel_kind === "dm" || t.channel_kind === "group_dm" ? (
+                      <MessageCircle size={13} />
+                    ) : t.channel_kind === "private" ? (
+                      <Lock size={13} />
+                    ) : (
+                      <Hash size={13} />
+                    )}
+                    <span>{t.channel_name}</span>
+                  </button>
+                  <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                    {t.unread && <span className="unread-pill">New</span>}
+                    <span className="thread-inbox-meta">
+                      {t.root.reply_count} {t.root.reply_count === 1 ? "reply" : "replies"} ·{" "}
+                      {formatRelative(t.root.last_reply_at || t.root.created_at)}
+                    </span>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => onOpenThread(t.channel_id, t.root.id)}
+                    >
+                      View in channel
+                    </button>
+                  </div>
+                </div>
+
+                <div className="thread-inbox-body">
+                  <div className={`message-card ${isAgent ? "from-agent" : ""}`}>
+                    <div className={`avatar lg ${isAgent ? "agent" : ""}`}>
+                      {isAgent ? <Bot size={15} /> : (rootAuthor?.display_name ?? "?").slice(0, 1).toUpperCase()}
+                    </div>
+                    <div className="message-content">
+                      <div className="message-meta">
+                        <span className="message-author">{rootAuthor?.display_name ?? t.root.author_id}</span>
+                        {isAgent && (
+                          <span className="badge badge-agent">
+                            <Bot size={10} /> Agent
+                          </span>
+                        )}
+                        <span className="message-time">{formatTime(t.root.created_at)}</span>
+                      </div>
+                      <MarkdownBody
+                        text={t.root.body}
+                        onMentionClick={onMentionClick}
+                        onChannelClick={onChannelClick}
+                      />
+                    </div>
+                  </div>
+
+                  {hiddenCount > 0 && (
+                    <button
+                      type="button"
+                      className="thread-more-btn"
+                      onClick={() => onOpenThread(t.channel_id, t.root.id)}
+                    >
+                      View {hiddenCount} earlier {hiddenCount === 1 ? "reply" : "replies"} →
+                    </button>
+                  )}
+
+                  <div className="thread-inbox-replies">
+                    {t.recent_replies.map((r) => {
+                      const ra = actorsById[r.author_id];
+                      const rAgent = ra?.kind === "agent";
+                      return (
+                        <div key={r.id} className={`message-card compact ${rAgent ? "from-agent" : ""}`}>
+                          <div className={`avatar ${rAgent ? "agent" : ""}`}>
+                            {rAgent ? <Bot size={13} /> : (ra?.display_name ?? "?").slice(0, 1).toUpperCase()}
+                          </div>
+                          <div className="message-content">
+                            <div className="message-meta">
+                              <span className="message-author">{ra?.display_name ?? r.author_id}</span>
+                              <span className="message-time">{formatTime(r.created_at)}</span>
+                            </div>
+                            <MarkdownBody
+                              text={r.body}
+                              onMentionClick={onMentionClick}
+                              onChannelClick={onChannelClick}
+                            />
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  <div className="thread-inbox-composer">
+                    <div className="composer-box">
+                      <textarea
+                        className="composer-input"
+                        rows={1}
+                        placeholder={`Reply in thread (${chLabel})...`}
+                        value={drafts[t.root.id] ?? ""}
+                        onChange={(e) => setDrafts((prev) => ({ ...prev, [t.root.id]: e.target.value }))}
+                        onKeyDown={(e) => onReplyKeyDown(e, t)}
+                      />
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        disabled={sendingRoot === t.root.id || !(drafts[t.root.id] ?? "").trim()}
+                        onClick={() => void submitReply(t)}
+                      >
+                        <Send size={13} />
+                      </button>
+                    </div>
+                    <label className="thread-broadcast-toggle">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(broadcastByRoot[t.root.id])}
+                        onChange={(e) =>
+                          setBroadcastByRoot((prev) => ({ ...prev, [t.root.id]: e.target.checked }))
+                        }
+                      />
+                      <span>Also send to {chLabel}</span>
+                    </label>
+                  </div>
+                </div>
+              </section>
+            );
+          })
+        )}
+      </div>
+    </main>
+  );
+}

@@ -913,6 +913,7 @@ store_post_message :: proc(
 	client_nonce: string,
 	attachment_ids: []string = nil,
 	s3_cfg := protocol.S3_Config{},
+	also_send_to_channel := false,
 ) -> (
 	msg: protocol.Message,
 	evt: protocol.Event,
@@ -940,27 +941,30 @@ store_post_message :: proc(
 		}
 	}
 
+	now := protocol.now_unix()
+	broadcast := also_send_to_channel && thread_root_id != ""
 	if thread_root_id != "" {
 		root, rok := s.messages[thread_root_id]
 		if !rok || root.channel_id != channel_id || root.deleted_at != 0 {
 			return {}, {}, false, "thread_root_id not found in channel"
 		}
 		root.reply_count += 1
+		root.last_reply_at = now
 		s.messages[thread_root_id] = root
 	}
 
-	now := protocol.now_unix()
 	msg = protocol.Message{
-		id             = protocol.new_id("msg"),
-		seq            = s.next_seq,
-		workspace_id   = strings.clone(ch.workspace_id),
-		channel_id     = strings.clone(ch.id),
-		thread_root_id = strings.clone(thread_root_id),
-		author_id      = strings.clone(actor.id),
-		body           = strings.clone(body),
-		client_nonce   = strings.clone(client_nonce),
-		reply_count    = 0,
-		created_at     = now,
+		id                   = protocol.new_id("msg"),
+		seq                  = s.next_seq,
+		workspace_id         = strings.clone(ch.workspace_id),
+		channel_id           = strings.clone(ch.id),
+		thread_root_id       = strings.clone(thread_root_id),
+		also_send_to_channel = broadcast,
+		author_id            = strings.clone(actor.id),
+		body                 = strings.clone(body),
+		client_nonce         = strings.clone(client_nonce),
+		reply_count          = 0,
+		created_at           = now,
 	}
 	s.messages[msg.id] = msg
 	append(&s.message_order, msg.id)
@@ -973,13 +977,14 @@ store_post_message :: proc(
 	if s.pg != nil {
 		_ = pg_exec_checked(
 			s.pg,
-			"INSERT INTO messages (id, seq, workspace_id, channel_id, thread_root_id, author_id, body, client_nonce, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+			"INSERT INTO messages (id, seq, workspace_id, channel_id, thread_root_id, also_send_to_channel, author_id, body, client_nonce, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
 			{
 				msg.id,
 				fmt.tprintf("%d", msg.seq),
 				msg.workspace_id,
 				msg.channel_id,
 				pq.opt_str(msg.thread_root_id),
+				"true" if broadcast else "false",
 				msg.author_id,
 				msg.body,
 				pq.opt_str(msg.client_nonce),
@@ -1032,6 +1037,34 @@ resolve_message_reactions_locked :: proc(
 	return out[:]
 }
 
+@(private)
+resolve_thread_participants_locked :: proc(
+	s: ^Store,
+	root_id: string,
+	max_count := 4,
+	allocator := context.temp_allocator,
+) -> []string {
+	out := make([dynamic]string, allocator)
+	for i := len(s.message_order) - 1; i >= 0 && len(out) < max_count; i -= 1 {
+		r := s.messages[s.message_order[i]]
+		if r.thread_root_id != root_id || r.deleted_at != 0 {
+			continue
+		}
+		dup := false
+		for existing in out {
+			if existing == r.author_id {
+				dup = true
+				break
+			}
+		}
+		if !dup {
+			append(&out, r.author_id)
+		}
+	}
+	slice.reverse(out[:])
+	return out[:]
+}
+
 store_list_messages :: proc(
 	s: ^Store,
 	actor: protocol.Actor,
@@ -1066,7 +1099,7 @@ store_list_messages :: proc(
 				continue
 			}
 		} else {
-			if m.thread_root_id != "" {
+			if m.thread_root_id != "" && !m.also_send_to_channel {
 				continue
 			}
 		}
@@ -1075,10 +1108,115 @@ store_list_messages :: proc(
 		}
 		m.attachments = resolve_message_attachments_locked(s, m.id, s3_cfg, allocator)
 		m.reactions = resolve_message_reactions_locked(s, m.id, allocator)
+		if m.reply_count > 0 {
+			m.thread_participant_ids = resolve_thread_participants_locked(s, m.id, 4, allocator)
+		}
 		append(&out, m)
 	}
 	slice.reverse(out[:])
 	return out[:], ""
+}
+
+// Lists threads across a workspace that the actor started or replied to, sorted by most recent activity.
+store_list_threads :: proc(
+	s: ^Store,
+	actor: protocol.Actor,
+	workspace_id: string,
+	limit := 30,
+	s3_cfg := protocol.S3_Config{},
+	allocator := context.temp_allocator,
+) -> []protocol.Thread_Summary {
+	sync.mutex_lock(&s.mu)
+	defer sync.mutex_unlock(&s.mu)
+
+	if actor.workspace_id != workspace_id {
+		return nil
+	}
+
+	// Collect replies grouped by thread_root_id for accessible channels in this workspace.
+	replies_by_root := make(map[string][dynamic]protocol.Message, allocator = allocator)
+	participated := make(map[string]bool, allocator = allocator)
+
+	for mid in s.message_order {
+		m := s.messages[mid]
+		if m.workspace_id != workspace_id || m.deleted_at != 0 || m.thread_root_id == "" {
+			continue
+		}
+		ch, cok := s.channels[m.channel_id]
+		if !cok || ch.archived_at != 0 || !can_access_channel_locked(s, actor, ch) {
+			continue
+		}
+		if m.author_id == actor.id {
+			participated[m.thread_root_id] = true
+		}
+		list, exists := replies_by_root[m.thread_root_id]
+		if !exists {
+			list = make([dynamic]protocol.Message, allocator)
+		}
+		append(&list, m)
+		replies_by_root[m.thread_root_id] = list
+	}
+
+	out := make([dynamic]protocol.Thread_Summary, allocator)
+	for root_id, rlist in replies_by_root {
+		root, rok := s.messages[root_id]
+		if !rok || root.deleted_at != 0 || len(rlist) == 0 {
+			continue
+		}
+		if root.author_id != actor.id && !participated[root_id] {
+			continue
+		}
+		ch, cok := s.channels[root.channel_id]
+		if !cok || ch.archived_at != 0 || !can_access_channel_locked(s, actor, ch) {
+			continue
+		}
+
+		root.attachments = resolve_message_attachments_locked(s, root.id, s3_cfg, allocator)
+		root.reactions = resolve_message_reactions_locked(s, root.id, allocator)
+		root.thread_participant_ids = resolve_thread_participants_locked(s, root.id, 4, allocator)
+		if root.last_reply_at == 0 {
+			root.last_reply_at = rlist[len(rlist) - 1].created_at
+		}
+
+		// Hydrate up to the last 3 replies for inline preview.
+		start_idx := len(rlist) - 3 if len(rlist) > 3 else 0
+		recent := make([dynamic]protocol.Message, allocator)
+		for idx := start_idx; idx < len(rlist); idx += 1 {
+			rm := rlist[idx]
+			rm.attachments = resolve_message_attachments_locked(s, rm.id, s3_cfg, allocator)
+			rm.reactions = resolve_message_reactions_locked(s, rm.id, allocator)
+			append(&recent, rm)
+		}
+
+		last_reply := rlist[len(rlist) - 1]
+		ck := fmt.tprintf("%s:%s", actor.id, ch.id)
+		last_read := s.read_cursors[ck].last_read_seq if ck in s.read_cursors else 0
+		is_unread := last_reply.author_id != actor.id && last_reply.seq > last_read
+
+		append(
+			&out,
+			protocol.Thread_Summary{
+				root           = root,
+				channel_id     = ch.id,
+				channel_name   = ch.name,
+				channel_kind   = ch.kind,
+				recent_replies = recent[:],
+				unread         = is_unread,
+			},
+		)
+	}
+
+	slice.sort_by(out[:], proc(a, b: protocol.Thread_Summary) -> bool {
+		ta := a.root.last_reply_at if a.root.last_reply_at > 0 else a.root.created_at
+		tb := b.root.last_reply_at if b.root.last_reply_at > 0 else b.root.created_at
+		return ta > tb
+	})
+
+	max_items := limit if (limit > 0 && limit <= 100) else 30
+	if len(out) > max_items {
+		return out[:max_items]
+	}
+	return out[:]
 }
 
 store_edit_message :: proc(
@@ -1142,6 +1280,12 @@ store_delete_message :: proc(
 	}
 	m.deleted_at = protocol.now_unix()
 	s.messages[message_id] = m
+	if m.thread_root_id != "" {
+		if root, rok := s.messages[m.thread_root_id]; rok && root.reply_count > 0 {
+			root.reply_count -= 1
+			s.messages[m.thread_root_id] = root
+		}
+	}
 
 	if s.pg != nil {
 		if r, _ := pq.exec_params(
@@ -1151,11 +1295,21 @@ store_delete_message :: proc(
 		); r != nil {
 			pq.PQclear(r)
 		}
+		if m.thread_root_id != "" {
+			if r, _ := pq.exec_params(
+				s.pg,
+				"UPDATE messages SET reply_count = GREATEST(reply_count - 1, 0) WHERE id = $1",
+				{m.thread_root_id},
+			); r != nil {
+				pq.PQclear(r)
+			}
+		}
 	}
 
 	Payload :: struct {
-		message_id: string `json:"message_id"`,
-		channel_id: string `json:"channel_id"`,
+		message_id:     string `json:"message_id"`,
+		channel_id:     string `json:"channel_id"`,
+		thread_root_id: string `json:"thread_root_id,omitempty"`,
 	}
 	evt = append_event_locked(
 		s,
@@ -1163,7 +1317,7 @@ store_delete_message :: proc(
 		m.channel_id,
 		actor.id,
 		"message.deleted",
-		Payload{message_id = m.id, channel_id = m.channel_id},
+		Payload{message_id = m.id, channel_id = m.channel_id, thread_root_id = m.thread_root_id},
 	)
 	return evt, ""
 }

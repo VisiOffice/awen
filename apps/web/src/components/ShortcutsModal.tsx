@@ -31,6 +31,7 @@ export function ShortcutsModal({ onClose }: ShortcutsModalProps) {
       items: [
         { label: "Quick Switcher (channels, DMs & people)", keys: [mod, "K"] },
         { label: "Open Direct Messages switcher", keys: [mod, shift, "K"] },
+        { label: "Open Threads inbox", keys: [mod, shift, "T"] },
         { label: "Search messages & Jam transcripts", keys: [mod, "G"] },
         { label: "Previous / Next channel", keys: [alt, "↑ / ↓"] },
         { label: "Previous / Next unread channel", keys: [alt, shift, "↑ / ↓"] },

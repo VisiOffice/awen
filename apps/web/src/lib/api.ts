@@ -11,6 +11,7 @@ import type {
   Message,
   Reaction,
   SearchHit,
+  ThreadSummary,
   UploadResponse,
   Workspace,
 } from "./types";
@@ -140,14 +141,24 @@ export class AwenApi {
     return this.request<{ messages: Message[] }>("GET", `/v1/channels/${channelId}/messages${qs}`);
   }
 
+  listThreads(workspaceId: string, limit = 30) {
+    return this.request<{ threads: ThreadSummary[] }>("GET", `/v1/workspaces/${workspaceId}/threads?limit=${limit}`);
+  }
+
   postMessage(
     channelId: string,
     body: string,
-    opts?: { thread_root_id?: string; client_nonce?: string; attachment_ids?: string[] },
+    opts?: {
+      thread_root_id?: string;
+      also_send_to_channel?: boolean;
+      client_nonce?: string;
+      attachment_ids?: string[];
+    },
   ) {
     return this.request<Message>("POST", `/v1/channels/${channelId}/messages`, {
       body,
       thread_root_id: opts?.thread_root_id ?? "",
+      also_send_to_channel: opts?.also_send_to_channel ?? false,
       client_nonce: opts?.client_nonce ?? `web_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
       attachment_ids: opts?.attachment_ids ?? [],
     });

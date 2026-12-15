@@ -8,12 +8,16 @@ import "awen:protocol"
 
 INITIAL_MIGRATION_SQL :: #load("../schema/migrations/0001_initial.sql", string)
 MIGRATION_0002_SQL :: #load("../schema/migrations/0002_auth_orgs_dms.sql", string)
+MIGRATION_0003_SQL :: #load("../schema/migrations/0003_threads_broadcast.sql", string)
 
 pg_run_migrations :: proc(conn: ^pq.PGconn) -> string {
 	if err := pq.exec_sql(conn, INITIAL_MIGRATION_SQL); err != "" {
 		return err
 	}
-	return pq.exec_sql(conn, MIGRATION_0002_SQL)
+	if err := pq.exec_sql(conn, MIGRATION_0002_SQL); err != "" {
+		return err
+	}
+	return pq.exec_sql(conn, MIGRATION_0003_SQL)
 }
 
 pg_exec_checked :: proc(conn: ^pq.PGconn, sql: string, params: []pq.Param) -> string {
@@ -283,7 +287,7 @@ store_hydrate_from_pg :: proc(s: ^Store) -> string {
 	{
 		res, ok := pq.exec_params(
 			s.pg,
-			"SELECT id, seq, workspace_id, channel_id, thread_root_id, author_id, body, client_nonce, reply_count, edited_at, deleted_at, created_at FROM messages ORDER BY seq ASC, created_at ASC",
+			"SELECT id, seq, workspace_id, channel_id, thread_root_id, also_send_to_channel, author_id, body, client_nonce, reply_count, last_reply_at, edited_at, deleted_at, created_at FROM messages ORDER BY seq ASC, created_at ASC",
 			nil,
 		)
 		if res == nil || !ok {
@@ -293,18 +297,20 @@ store_hydrate_from_pg :: proc(s: ^Store) -> string {
 		defer pq.PQclear(res)
 		for i := 0; i < pq.row_count(res); i += 1 {
 			m := protocol.Message{
-				id             = pq.cell_string(res, i, 0),
-				seq            = pq.cell_i64(res, i, 1),
-				workspace_id   = pq.cell_string(res, i, 2),
-				channel_id     = pq.cell_string(res, i, 3),
-				thread_root_id = pq.cell_string(res, i, 4),
-				author_id      = pq.cell_string(res, i, 5),
-				body           = pq.cell_string(res, i, 6),
-				client_nonce   = pq.cell_string(res, i, 7),
-				reply_count    = pq.cell_i32(res, i, 8),
-				edited_at      = pq.cell_i64(res, i, 9),
-				deleted_at     = pq.cell_i64(res, i, 10),
-				created_at     = pq.cell_i64(res, i, 11),
+				id                   = pq.cell_string(res, i, 0),
+				seq                  = pq.cell_i64(res, i, 1),
+				workspace_id         = pq.cell_string(res, i, 2),
+				channel_id           = pq.cell_string(res, i, 3),
+				thread_root_id       = pq.cell_string(res, i, 4),
+				also_send_to_channel = pq.cell_bool(res, i, 5),
+				author_id            = pq.cell_string(res, i, 6),
+				body                 = pq.cell_string(res, i, 7),
+				client_nonce         = pq.cell_string(res, i, 8),
+				reply_count          = pq.cell_i32(res, i, 9),
+				last_reply_at        = pq.cell_i64(res, i, 10),
+				edited_at            = pq.cell_i64(res, i, 11),
+				deleted_at           = pq.cell_i64(res, i, 12),
+				created_at           = pq.cell_i64(res, i, 13),
 			}
 			if m.seq > max_seq {
 				max_seq = m.seq

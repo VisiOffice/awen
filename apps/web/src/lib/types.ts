@@ -79,15 +79,27 @@ export interface Message {
   workspace_id: string;
   channel_id: string;
   thread_root_id?: string;
+  also_send_to_channel?: boolean;
   author_id: string;
   body: string;
   client_nonce?: string;
   reply_count: number;
+  last_reply_at?: number;
+  thread_participant_ids?: string[];
   attachments?: Attachment[];
   reactions?: Reaction[];
   edited_at?: number;
   deleted_at?: number;
   created_at: number;
+}
+
+export interface ThreadSummary {
+  root: Message;
+  channel_id: string;
+  channel_name: string;
+  channel_kind: Channel["kind"];
+  recent_replies: Message[];
+  unread: boolean;
 }
 
 export interface Reaction {
