@@ -3,5 +3,15 @@
   "compatibility_date": "2026-12-01",
   "assets": {
     "directory": "."
-  }
+  },
+  "routes": [
+    {
+      "pattern": "awenchat.app",
+      "custom_domain": true
+    },
+    {
+      "pattern": "www.awenchat.app",
+      "custom_domain": true
+    }
+  ]
 }
