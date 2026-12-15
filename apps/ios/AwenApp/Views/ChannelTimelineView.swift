@@ -85,6 +85,19 @@ struct ChannelTimelineView: View {
                             messageRow(msg)
                                 .id(msg.id)
                         }
+
+                        if let ch = store.activeChannel,
+                           store.messagesByChannel[ch.id]?.isEmpty == true,
+                           !store.hasMoreMessages {
+                            // Only once the channel has loaded and is truly empty, so it
+                            // doesn't flash while messages are still being fetched.
+                            // Fills the viewport (minus the 14pt padding) and sits at the
+                            // bottom, just above the composer.
+                            ChannelEmptyStateView(channel: ch)
+                                .containerRelativeFrame(.vertical, alignment: .bottom) { length, _ in
+                                    max(length - 28, 0)
+                                }
+                        }
                     }
                     .padding(14)
                 }

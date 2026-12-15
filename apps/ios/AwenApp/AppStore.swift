@@ -83,6 +83,14 @@ final class AppStore {
     var showStatusAndDND = false
     var showRemindersAndScheduled = false
     var sidebarVisibility: NavigationSplitViewVisibility = .automatic
+    /// Which column a compact (iPhone) NavigationSplitView shows. Sidebar rows are
+    /// plain Buttons rather than List(selection:), so the split view never pushes the
+    /// detail column on its own; rows call `showDetail()` to do it.
+    var compactColumn: NavigationSplitViewColumn = .sidebar
+
+    func showDetail() {
+        compactColumn = .detail
+    }
 
     private var client: AwenClient?
     private var socket: AwenSocket?
@@ -460,6 +468,7 @@ final class AppStore {
 
     func selectChannel(_ channelId: String) async {
         detailDestination = .channel
+        showDetail()
         activeChannelId = channelId
         highlightedMessageID = nil
         unreadByChannel.removeValue(forKey: channelId)
@@ -531,6 +540,7 @@ final class AppStore {
 
     func jumpToMessage(channelId: String, seq: Int64?, messageId: String) async {
         detailDestination = .channel
+        showDetail()
         activeChannelId = channelId
         unreadByChannel.removeValue(forKey: channelId)
         guard let client else { return }
@@ -873,6 +883,17 @@ final class AppStore {
                 if activeChannelId == message.channelId { channelPins = list }
                 showNotice("Message pinned.")
             }
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func setChannelTopic(channelId: String, topic: String) async {
+        guard let client else { return }
+        do {
+            let updated = try await client.updateChannel(channelId: channelId, topic: topic)
+            channels = channels.map { $0.id == updated.id ? updated : $0 }
+            showNotice(topic.isEmpty ? "Cleared topic." : "Updated topic.")
         } catch {
             errorMessage = error.localizedDescription
         }

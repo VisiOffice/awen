@@ -6,7 +6,10 @@ struct WorkspaceSplitView: View {
 
     var body: some View {
         @Bindable var bindableStore = store
-        NavigationSplitView(columnVisibility: $bindableStore.sidebarVisibility) {
+        NavigationSplitView(
+            columnVisibility: $bindableStore.sidebarVisibility,
+            preferredCompactColumn: $bindableStore.compactColumn
+        ) {
             List {
                 // Workspace Switcher + Status / DND Header Pill
                 if let ws = store.activeWorkspace {
@@ -80,6 +83,7 @@ struct WorkspaceSplitView: View {
                 Section {
                     Button {
                         store.detailDestination = .threads
+                        store.showDetail()
                         Task { await store.loadThreads() }
                     } label: {
                         HStack {
@@ -99,6 +103,7 @@ struct WorkspaceSplitView: View {
 
                     Button {
                         store.detailDestination = .activity
+                        store.showDetail()
                         Task { await store.loadActivity() }
                     } label: {
                         HStack {
@@ -114,6 +119,7 @@ struct WorkspaceSplitView: View {
 
                     Button {
                         store.detailDestination = .later
+                        store.showDetail()
                         Task { await store.loadBookmarks() }
                     } label: {
                         HStack {
