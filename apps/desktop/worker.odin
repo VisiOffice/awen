@@ -124,7 +124,11 @@ connect_and_load_workspace :: proc(app: ^Desktop_App, server_url, token, workspa
 	tok_copy := strings.clone(token, context.temp_allocator)
 	ws_copy := strings.clone(workspace_id, context.temp_allocator)
 
-	set_status_banner(app, is_switch ? "Switching workspace…" : "Connecting to %s…", srv_copy)
+	if is_switch {
+		set_status_banner(app, "Switching workspace…")
+	} else {
+		set_status_banner(app, "Connecting to %s…", srv_copy)
+	}
 	sync.mutex_lock(&app.job_mu)
 	app.connecting = true
 	sync.mutex_unlock(&app.job_mu)
@@ -134,7 +138,7 @@ connect_and_load_workspace :: proc(app: ^Desktop_App, server_url, token, workspa
 	client.api_client_destroy(&app.api)
 	app.api = client.api_client_init(srv_copy, tok_copy, ws_copy)
 
-	err := client.state_load_workspace(&app.client_state, &app.api, workspace_id = ws_copy)
+	ws_id_loaded, ext_org_id, err := client.state_load_workspace_core(&app.client_state, &app.api, workspace_id = ws_copy)
 	if err != "" {
 		sync.mutex_lock(&app.job_mu)
 		app.connecting = false
@@ -155,10 +159,12 @@ connect_and_load_workspace :: proc(app: ^Desktop_App, server_url, token, workspa
 
 	// Pick default channel ("general" or first channel).
 	first_ch := ""
-	ws_id := ""
+	ws_id := ws_id_loaded
 	ch_ids := make([dynamic]string, 0, 32, context.temp_allocator)
 	sync.mutex_lock(&app.client_state.mu)
-	ws_id = strings.clone(app.client_state.active_workspace_id, context.temp_allocator)
+	if ws_id == "" {
+		ws_id = strings.clone(app.client_state.active_workspace_id, context.temp_allocator)
+	}
 	for ch in app.client_state.channels {
 		append(&ch_ids, strings.clone(ch.id, context.temp_allocator))
 		if first_ch == "" || ch.name == "general" {
@@ -193,6 +199,10 @@ connect_and_load_workspace :: proc(app: ^Desktop_App, server_url, token, workspa
 	sync.mutex_unlock(&app.job_mu)
 	set_status_banner(app, "")
 	_ = sdlhost.request_rebuild(app.rebuild_handle)
+
+	// Hydrate secondary workspace data (stars, presence, bookmarks, reminders, custom emoji,
+	// notification prefs, accounts console URL) in the background after the workspace is live.
+	enqueue_job(app, {kind = .Hydrate_Workspace_Extras, str1 = ws_id, str2 = ext_org_id})
 }
 
 worker_main :: proc(data: rawptr) {
@@ -1139,5 +1149,8 @@ process_net_job :: proc(app: ^Desktop_App, job: ^Net_Job) {
 		worker_cancel_scheduled_message(app, job.str1)
 	case .Forward_Message:
 		worker_forward_message(app, job.str1, job.str2, job.str3)
+	case .Hydrate_Workspace_Extras:
+		client.state_hydrate_workspace_extras(&app.client_state, &app.api, job.str1, job.str2)
+		_ = sdlhost.request_rebuild(app.rebuild_handle)
 	}
 }

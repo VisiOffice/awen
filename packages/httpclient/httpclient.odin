@@ -53,6 +53,20 @@ basic_auth_header :: proc(user, pass: string, allocator := context.temp_allocato
 	return strings.concatenate({"Authorization: Basic ", encoded}, allocator)
 }
 
+@(private = "file")
+@(thread_local)
+tl_curl_handle: ^curl.CURL
+
+@(private = "file")
+acquire_thread_curl :: proc() -> ^curl.CURL {
+	if tl_curl_handle == nil {
+		tl_curl_handle = curl.easy_init()
+	} else {
+		curl.easy_reset(tl_curl_handle)
+	}
+	return tl_curl_handle
+}
+
 do_request :: proc(
 	method: string,
 	url: string,
@@ -62,11 +76,10 @@ do_request :: proc(
 	allocator := context.temp_allocator,
 	max_bytes: int = 4 * 1024 * 1024,
 ) -> Response {
-	handle := curl.easy_init()
+	handle := acquire_thread_curl()
 	if handle == nil {
 		return Response{err = "curl_easy_init failed"}
 	}
-	defer curl.easy_cleanup(handle)
 
 	buf := make([dynamic]byte, 0, 2048, allocator)
 	state := Write_State{buf = &buf, ctx = context, max_bytes = max_bytes}
@@ -77,6 +90,8 @@ do_request :: proc(
 	curl.easy_setopt(handle, .WRITEDATA, &state)
 	curl.easy_setopt(handle, .TIMEOUT, c.long(timeout_secs))
 	curl.easy_setopt(handle, .FOLLOWLOCATION, c.long(0))
+	curl.easy_setopt(handle, .NOSIGNAL, c.long(1))
+	curl.easy_setopt(handle, .TCP_KEEPALIVE, c.long(1))
 
 	if method != "GET" {
 		cmethod := strings.clone_to_cstring(method, context.temp_allocator)

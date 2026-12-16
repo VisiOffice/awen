@@ -465,6 +465,7 @@ Net_Job_Kind :: enum {
 	Schedule_Message,
 	Cancel_Scheduled_Message,
 	Forward_Message,
+	Hydrate_Workspace_Extras,
 }
 
 Net_Job :: struct {

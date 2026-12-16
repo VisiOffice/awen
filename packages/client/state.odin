@@ -253,37 +253,25 @@ state_set_ws_status :: proc(st: ^Client_State, status: WS_Status) {
 	sync.mutex_unlock(&st.mu)
 }
 
-// Loads workspace metadata, actors, channels, and unread counts into Client_State.
-state_load_workspace :: proc(st: ^Client_State, api: ^API_Client, workspace_id := "") -> string {
-	me_res, err := api_get_me(api, workspace_override = workspace_id)
-	if err != "" {
-		return err
+// Loads only the critical workspace data (identity, workspaces, actors, channels) so the UI
+// can render and switch workspaces immediately without waiting on secondary endpoints.
+state_load_workspace_core :: proc(st: ^Client_State, api: ^API_Client, workspace_id := "") -> (ws_id: string, external_org_id: string, err: string) {
+	me_res, merr := api_get_me(api, workspace_override = workspace_id)
+	if merr != "" {
+		return "", "", merr
 	}
-	ws_id := me_res.workspace.id
+	ws_id = me_res.workspace.id
+	external_org_id = me_res.workspace.external_org_id
 	api_client_set_workspace(api, ws_id)
 
 	actors, aerr := api_list_actors(api, ws_id)
 	if aerr != "" {
-		return aerr
+		return "", "", aerr
 	}
 	channels, cerr := api_list_channels(api, ws_id)
 	if cerr != "" {
-		return cerr
+		return "", "", cerr
 	}
-	online_ids, _ := api_get_presence(api, ws_id)
-	starred_ids, _ := api_list_stars(api)
-	notif_prefs, _ := api_get_notification_prefs(api)
-	bookmarks, _ := api_list_bookmarks(api)
-	// #33 Status & Reminders
-	reminders, _ := api_list_reminders(api)
-	custom_emoji, _ := api_list_custom_emoji(api, ws_id)
-	auth_sess, _ := api_auth_session(api, context.temp_allocator)
-	resolved_acc_url := resolve_accounts_console_url(
-		api.base_url,
-		auth_sess,
-		me_res.workspace.external_org_id,
-		context.temp_allocator,
-	)
 
 	sync.mutex_lock(&st.mu)
 	defer sync.mutex_unlock(&st.mu)
@@ -291,15 +279,7 @@ state_load_workspace :: proc(st: ^Client_State, api: ^API_Client, workspace_id :
 	st.me = me_res.actor
 	st.has_me = true
 	st.active_workspace_id = ws_id
-	st.dnd_until = notif_prefs.dnd_until if notif_prefs.dnd_until > 0 else me_res.actor.dnd_until
-	st.visioffice_orgs = auth_sess.visioffice_orgs
-	if st.accounts_console_url != "" {
-		delete(st.accounts_console_url)
-		st.accounts_console_url = ""
-	}
-	if resolved_acc_url != "" {
-		st.accounts_console_url = strings.clone(resolved_acc_url)
-	}
+	st.dnd_until = me_res.actor.dnd_until
 
 	clear(&st.workspaces)
 	if len(me_res.workspaces) > 0 {
@@ -322,6 +302,68 @@ state_load_workspace :: proc(st: ^Client_State, api: ^API_Client, workspace_id :
 		if ch.unread_count > 0 {
 			st.unread_by_channel[ch.id] = int(ch.unread_count)
 		}
+	}
+
+	clear(&st.online_actor_ids)
+	if st.has_me {
+		st.online_actor_ids[st.me.id] = true
+	}
+	clear(&st.starred_channel_ids)
+	clear(&st.notif_level_by_channel)
+	clear(&st.bookmarks)
+	clear(&st.bookmarked_message_ids)
+	clear(&st.reminders)
+	clear(&st.custom_emoji)
+	for _, list in st.typing_by_channel {
+		delete(list)
+	}
+	clear(&st.typing_by_channel)
+	clear(&st.channel_unread_divider_seq)
+	st.pending_actors_refresh = false
+	st.pending_channels_refresh = false
+
+	bump_version_locked(st)
+	return ws_id, external_org_id, ""
+}
+
+// Hydrates secondary workspace data (presence, stars, notification prefs, bookmarks, reminders,
+// custom emoji, and auth console metadata) after core workspace/channel rendering is already live.
+state_hydrate_workspace_extras :: proc(st: ^Client_State, api: ^API_Client, ws_id: string, external_org_id := "") {
+	if ws_id == "" {
+		return
+	}
+	online_ids, _ := api_get_presence(api, ws_id)
+	starred_ids, _ := api_list_stars(api)
+	notif_prefs, _ := api_get_notification_prefs(api)
+	bookmarks, _ := api_list_bookmarks(api)
+	reminders, _ := api_list_reminders(api)
+	custom_emoji, _ := api_list_custom_emoji(api, ws_id)
+	auth_sess, _ := api_auth_session(api, context.temp_allocator)
+	resolved_acc_url := resolve_accounts_console_url(
+		api.base_url,
+		auth_sess,
+		external_org_id,
+		context.temp_allocator,
+	)
+
+	sync.mutex_lock(&st.mu)
+	defer sync.mutex_unlock(&st.mu)
+
+	// Guard against stale hydration if the user already switched workspaces again.
+	if st.active_workspace_id != ws_id {
+		return
+	}
+
+	if notif_prefs.dnd_until > 0 {
+		st.dnd_until = notif_prefs.dnd_until
+	}
+	st.visioffice_orgs = auth_sess.visioffice_orgs
+	if st.accounts_console_url != "" {
+		delete(st.accounts_console_url)
+		st.accounts_console_url = ""
+	}
+	if resolved_acc_url != "" {
+		st.accounts_console_url = strings.clone(resolved_acc_url)
 	}
 
 	clear(&st.online_actor_ids)
@@ -349,7 +391,6 @@ state_load_workspace :: proc(st: ^Client_State, api: ^API_Client, workspace_id :
 		st.bookmarked_message_ids[bm.message_id] = true
 	}
 
-	// #33 Status & Reminders
 	clear(&st.reminders)
 	for rem in reminders {
 		append(&st.reminders, rem)
@@ -361,15 +402,17 @@ state_load_workspace :: proc(st: ^Client_State, api: ^API_Client, workspace_id :
 			st.custom_emoji[ce.shortcode] = ce
 		}
 	}
-	for _, list in st.typing_by_channel {
-		delete(list)
-	}
-	clear(&st.typing_by_channel)
-	clear(&st.channel_unread_divider_seq)
-	st.pending_actors_refresh = false
-	st.pending_channels_refresh = false
 
 	bump_version_locked(st)
+}
+
+// Loads workspace metadata, actors, channels, and unread counts into Client_State.
+state_load_workspace :: proc(st: ^Client_State, api: ^API_Client, workspace_id := "") -> string {
+	ws_id, ext_org_id, err := state_load_workspace_core(st, api, workspace_id)
+	if err != "" {
+		return err
+	}
+	state_hydrate_workspace_extras(st, api, ws_id, ext_org_id)
 	return ""
 }
 
