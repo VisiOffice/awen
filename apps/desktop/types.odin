@@ -1,5 +1,6 @@
 package main
 
+import "core:strings"
 import "core:sync"
 import "core:thread"
 import "dagda:dagda"
@@ -19,25 +20,25 @@ CRED_SERVER_KEY :: "server_url"
 // Default logical window dimensions (HiDPI scaled automatically by Dagda v0.18).
 DEFAULT_WIN_W :: f32(1280)
 DEFAULT_WIN_H :: f32(820)
-SIDEBAR_W     :: f32(252)
-RIGHT_PANEL_W :: f32(336)
-HEADER_H      :: f32(54)
-COMPOSER_H    :: f32(76)
+SIDEBAR_W     :: f32(256)
+RIGHT_PANEL_W :: f32(344)
+HEADER_H      :: f32(58)
+COMPOSER_H    :: f32(84)
 TRAY_ICON_SZ  :: 24
 
 // Fixed capacities for Dagda's borrowed App slices (host-thread refreshed in build_canvas).
 MAX_SIDEBAR_CHANNELS :: 64
 MAX_VISIBLE_MSGS     :: 48
 MAX_RIGHT_ITEMS      :: 40
-MAX_ELEMENTS         :: 480
-MAX_GRAPHICS         :: 160
-MAX_LABEL_STYLES     :: 320
-MAX_BUTTON_STYLES    :: 180
+MAX_ELEMENTS         :: 760
+MAX_GRAPHICS         :: 280
+MAX_LABEL_STYLES     :: 460
+MAX_BUTTON_STYLES    :: 200
 MAX_SELECTABLE       :: 64
-MAX_WRAP             :: 64
+MAX_WRAP             :: 128
 MAX_TEXT_LINKS       :: 256
-MAX_STYLED_TEXTS     :: 64
-MAX_SPANS_PER_MSG    :: 8
+MAX_STYLED_TEXTS     :: 144
+MAX_SPANS_PER_MSG    :: 12
 MAX_POPOVER_ITEMS    :: 8
 MAX_PALETTE_ROWS     :: 64
 MAX_MSG_BODY_BUF     :: 2048
@@ -53,8 +54,11 @@ ID_DIVIDER_LEFT      :: dagda.Object_Id(7)
 ID_DIVIDER_RIGHT     :: dagda.Object_Id(8)
 ID_DIVIDER_HEADER    :: dagda.Object_Id(9)
 ID_DIVIDER_COMPOSER  :: dagda.Object_Id(10)
+ID_COMPOSER_CARD     :: dagda.Object_Id(11)
 
 // Sign-in form IDs.
+ID_SIGNIN_MARK_BG    :: dagda.Object_Id(18)
+ID_SIGNIN_MARK_TXT   :: dagda.Object_Id(19)
 ID_SIGNIN_TITLE      :: dagda.Object_Id(20)
 ID_SIGNIN_SUBTITLE   :: dagda.Object_Id(21)
 ID_SIGNIN_SERVER_LBL :: dagda.Object_Id(22)
@@ -65,9 +69,15 @@ ID_SIGNIN_REVEAL_BTN :: dagda.Object_Id(26)
 ID_SIGNIN_SSO_BTN    :: dagda.Object_Id(27)
 ID_SIGNIN_CONNECT    :: dagda.Object_Id(28)
 ID_SIGNIN_STATUS     :: dagda.Object_Id(29)
+ID_SIGNIN_OR_LINE_L  :: dagda.Object_Id(30)
+ID_SIGNIN_OR_LABEL   :: dagda.Object_Id(31)
+ID_SIGNIN_OR_LINE_R  :: dagda.Object_Id(32)
 
 // Workspace chrome & header IDs.
+ID_WS_MARK_BG        :: dagda.Object_Id(38)
+ID_WS_MARK_TXT       :: dagda.Object_Id(39)
 ID_WS_TITLE          :: dagda.Object_Id(40)
+ID_WS_STATUS_DOT     :: dagda.Object_Id(37)
 ID_WS_STATUS         :: dagda.Object_Id(41)
 ID_WS_SWITCH_BTN     :: dagda.Object_Id(42)
 ID_NAV_THREADS       :: dagda.Object_Id(43)
@@ -77,9 +87,12 @@ ID_SECTION_STARRED   :: dagda.Object_Id(46)
 ID_SECTION_CHANNELS  :: dagda.Object_Id(47)
 ID_SECTION_DMS       :: dagda.Object_Id(48)
 ID_ME_PILL_BG        :: dagda.Object_Id(49)
+ID_ME_AVATAR_BG      :: dagda.Object_Id(53)
+ID_ME_AVATAR_TXT     :: dagda.Object_Id(54)
 ID_ME_DOT            :: dagda.Object_Id(50)
 ID_ME_NAME           :: dagda.Object_Id(51)
 ID_ME_STATUS         :: dagda.Object_Id(52)
+ID_ACTIVE_CH_BAR     :: dagda.Object_Id(55)
 
 ID_CH_TITLE          :: dagda.Object_Id(60)
 ID_CH_TOPIC          :: dagda.Object_Id(61)
@@ -106,6 +119,12 @@ ID_THREAD_FIELD      :: dagda.Object_Id(87)
 ID_THREAD_SEND       :: dagda.Object_Id(88)
 ID_THREAD_BROADCAST  :: dagda.Object_Id(89)
 ID_SCROLL_TIMELINE   :: dagda.Object_Id(90)
+ID_RIGHT_HEADER_DIV  :: dagda.Object_Id(91)
+ID_THREAD_ROOT_CARD  :: dagda.Object_Id(92)
+ID_THREAD_ROOT_AUTH  :: dagda.Object_Id(93)
+ID_THREAD_ROOT_BODY  :: dagda.Object_Id(94)
+ID_THREAD_DIV_LBL    :: dagda.Object_Id(95)
+ID_THREAD_COMP_DIV   :: dagda.Object_Id(96)
 
 // Menu & tray command IDs.
 ID_MENU_SWITCHER     :: dagda.Object_Id(100)
@@ -119,6 +138,7 @@ ID_MENU_SIGNOUT      :: dagda.Object_Id(107)
 ID_MENU_SHORTCUTS    :: dagda.Object_Id(108)
 ID_MENU_OPEN         :: dagda.Object_Id(109)
 ID_MENU_QUIT         :: dagda.Object_Id(110)
+ID_MENU_EDIT_FIND    :: dagda.Object_Id(111)
 
 // Autocomplete popover IDs.
 ID_AUTOCOMPLETE_POP  :: dagda.Object_Id(150)
@@ -128,10 +148,11 @@ ID_POPOVER_ITEM_BASE :: dagda.Object_Id(160) // 160..167
 ID_SIDEBAR_CH_BASE   :: dagda.Object_Id(1_000)      // + slot idx mapped via sidebar_ch_ids
 ID_SIDEBAR_DOT_BASE  :: dagda.Object_Id(1_200)
 ID_RIGHT_ITEM_BASE   :: dagda.Object_Id(2_000)
-ID_RIGHT_SUB_BASE    :: dagda.Object_Id(2_200)
+ID_RIGHT_CARD_BASE   :: dagda.Object_Id(2_200)
+ID_RIGHT_SUB_BASE    :: dagda.Object_Id(2_400)
 ID_INLINE_LINK_BASE  :: dagda.Object_Id(5_000)      // 5000..5255 clickable links/mentions/channels
 ID_MSG_ACTION_BASE   :: dagda.Object_Id(10_000)     // per visible msg actions: reply/pin/save/react
-ID_MSG_CARD_BASE     :: dagda.Object_Id(20_000)     // message card bg/header/meta/body elements
+ID_MSG_CARD_BASE     :: dagda.Object_Id(20_000)     // 12 sub-elements per visible message row
 ID_MSG_ROW_BASE      :: dagda.Object_Id(1_000_000)  // stable virtual-list row IDs (hash of msg.id)
 
 Right_Panel_Mode :: enum {
@@ -179,12 +200,12 @@ Net_Job_Kind :: enum {
 }
 
 Net_Job :: struct {
-	kind:       Net_Job_Kind,
-	str1:       string,
-	str2:       string,
-	str3:       string,
-	flag:       bool,
-	num:        i64,
+	kind: Net_Job_Kind,
+	str1: string,
+	str2: string,
+	str3: string,
+	flag: bool,
+	num:  i64,
 }
 
 Inline_Target_Kind :: enum {
@@ -201,18 +222,22 @@ Inline_Link_Target :: struct {
 
 // A single visible message row's UI backing strings (keeps borrowed slices valid across rebuild).
 Msg_Row_Buf :: struct {
-	msg_id:       string,
-	channel_id:   string,
-	author_buf:   [96]u8,
-	meta_buf:     [64]u8,
-	body_buf:     [MAX_MSG_BODY_BUF]u8,
-	footer_buf:   [160]u8,
-	spans:        [MAX_SPANS_PER_MSG]dagda.Text_Style_Span,
-	span_count:   int,
-	reply_btn_id: dagda.Object_Id,
-	pin_btn_id:   dagda.Object_Id,
-	save_btn_id:  dagda.Object_Id,
-	react_btn_id: dagda.Object_Id,
+	msg_id:        string,
+	channel_id:    string,
+	initials_buf:  [4]u8,
+	author_buf:    [96]u8,
+	author_span:   [1]dagda.Text_Style_Span,
+	meta_buf:      [64]u8,
+	body_buf:      [MAX_MSG_BODY_BUF]u8,
+	footer_buf:    [160]u8,
+	unfurl_site:   [64]u8,
+	unfurl_title:  [140]u8,
+	spans:         [MAX_SPANS_PER_MSG]dagda.Text_Style_Span,
+	span_count:    int,
+	reply_btn_id:  dagda.Object_Id,
+	pin_btn_id:    dagda.Object_Id,
+	save_btn_id:   dagda.Object_Id,
+	react_btn_id:  dagda.Object_Id,
 }
 
 // Snapshot of active channel messages taken on the host thread during build_canvas.
@@ -227,6 +252,7 @@ Timeline_Item :: struct {
 }
 
 Awen_Theme :: struct {
+	is_dark:         bool,
 	bg_main:         dagda.Color,
 	bg_sidebar:      dagda.Color,
 	bg_header:       dagda.Color,
@@ -235,6 +261,7 @@ Awen_Theme :: struct {
 	bg_hover:        dagda.Color,
 	bg_active:       dagda.Color,
 	border:          dagda.Color,
+	border_subtle:   dagda.Color,
 	text_primary:    dagda.Color,
 	text_secondary:  dagda.Color,
 	text_muted:      dagda.Color,
@@ -244,49 +271,77 @@ Awen_Theme :: struct {
 	online_green:    dagda.Color,
 	amber_star:      dagda.Color,
 	danger:          dagda.Color,
+	link_fg:         dagda.Color,
+	link_hover:      dagda.Color,
+	mention_fg:      dagda.Color,
+	mention_bg:      dagda.Color,
+	channel_fg:      dagda.Color,
+	channel_bg:      dagda.Color,
+	code_fg:         dagda.Color,
+	code_bg:         dagda.Color,
 }
 
 awen_dark_theme :: proc() -> Awen_Theme {
 	return {
-		bg_main        = {20, 23, 30, 255},
-		bg_sidebar     = {15, 17, 23, 255},
-		bg_header      = {22, 25, 33, 255},
-		bg_surface     = {28, 32, 42, 255},
-		bg_card        = {25, 29, 38, 255},
-		bg_hover       = {36, 41, 54, 255},
-		bg_active      = {48, 54, 82, 255},
-		border         = {44, 49, 64, 255},
-		text_primary   = {238, 242, 250, 255},
-		text_secondary = {174, 184, 204, 255},
-		text_muted     = {116, 127, 150, 255},
+		is_dark        = true,
+		bg_main        = {19, 22, 29, 255},
+		bg_sidebar     = {13, 15, 21, 255},
+		bg_header      = {21, 24, 32, 255},
+		bg_surface     = {27, 31, 41, 255},
+		bg_card        = {24, 28, 37, 255},
+		bg_hover       = {35, 40, 54, 255},
+		bg_active      = {42, 48, 74, 255},
+		border         = {42, 48, 63, 255},
+		border_subtle  = {30, 34, 46, 255},
+		text_primary   = {239, 243, 251, 255},
+		text_secondary = {172, 182, 202, 255},
+		text_muted     = {114, 125, 148, 255},
 		accent         = {99, 102, 241, 255},
 		accent_hover   = {120, 123, 252, 255},
-		accent_soft    = {41, 45, 86, 255},
+		accent_soft    = {38, 43, 82, 255},
 		online_green   = {34, 197, 94, 255},
 		amber_star     = {245, 158, 11, 255},
 		danger         = {239, 68, 68, 255},
+		link_fg        = {110, 188, 255, 255},
+		link_hover     = {166, 216, 255, 255},
+		mention_fg     = {122, 232, 168, 255},
+		mention_bg     = {26, 60, 46, 255},
+		channel_fg     = {190, 176, 255, 255},
+		channel_bg     = {45, 41, 82, 255},
+		code_fg        = {247, 182, 124, 255},
+		code_bg        = {35, 39, 52, 255},
 	}
 }
 
 awen_light_theme :: proc() -> Awen_Theme {
 	return {
-		bg_main        = {252, 253, 255, 255},
-		bg_sidebar     = {243, 245, 249, 255},
-		bg_header      = {249, 250, 253, 255},
-		bg_surface     = {237, 240, 247, 255},
-		bg_card        = {246, 248, 252, 255},
-		bg_hover       = {229, 234, 245, 255},
-		bg_active      = {224, 228, 255, 255},
-		border         = {215, 221, 234, 255},
-		text_primary   = {20, 24, 34, 255},
-		text_secondary = {72, 82, 104, 255},
-		text_muted     = {120, 131, 154, 255},
+		is_dark        = false,
+		bg_main        = {255, 255, 255, 255},
+		bg_sidebar     = {245, 247, 251, 255},
+		bg_header      = {252, 253, 255, 255},
+		bg_surface     = {241, 244, 249, 255},
+		bg_card        = {248, 250, 253, 255},
+		bg_hover       = {232, 237, 246, 255},
+		bg_active      = {227, 231, 255, 255},
+		border         = {220, 226, 238, 255},
+		border_subtle  = {236, 240, 247, 255},
+		text_primary   = {18, 22, 32, 255},
+		text_secondary = {74, 84, 106, 255},
+		text_muted     = {122, 133, 156, 255},
 		accent         = {79, 70, 229, 255},
 		accent_hover   = {67, 56, 202, 255},
-		accent_soft    = {232, 234, 255, 255},
+		accent_soft    = {232, 235, 255, 255},
 		online_green   = {22, 163, 74, 255},
 		amber_star     = {217, 119, 6, 255},
 		danger         = {220, 38, 38, 255},
+		link_fg        = {29, 104, 216, 255},
+		link_hover     = {18, 78, 178, 255},
+		mention_fg     = {16, 122, 70, 255},
+		mention_bg     = {220, 247, 232, 255},
+		channel_fg     = {88, 66, 206, 255},
+		channel_bg     = {236, 233, 255, 255},
+		code_fg        = {182, 68, 28, 255},
+		code_bg        = {242, 244, 248, 255},
 	}
 }
 
@@ -306,20 +361,21 @@ Desktop_App :: struct {
 	rebuild_handle: sdlhost.Rebuild_Handle,
 
 	// Connection & sign-in state (written on worker under job_mu or host thread).
-	signed_in:       bool,
-	connecting:      bool,
-	server_url:      string,
-	server_buf:      [256]u8,
-	token_input:     string,
-	token_buf:       [256]u8,
-	token_revealed:  bool,
-	initial_ws_id:   string,
-	status_banner:   string,
-	status_buf:      [256]u8,
-	close_to_tray:   bool,
-	muted_global:    bool,
-	sidebar_hidden:  bool,
-	right_panel:     Right_Panel_Mode,
+	signed_in:        bool,
+	connecting:       bool,
+	theme_forced:     bool,
+	server_url:       string,
+	server_buf:       [256]u8,
+	token_input:      string,
+	token_buf:        [256]u8,
+	token_revealed:   bool,
+	initial_ws_id:    string,
+	status_banner:    string,
+	status_buf:       [256]u8,
+	close_to_tray:    bool,
+	muted_global:     bool,
+	sidebar_hidden:   bool,
+	right_panel:      Right_Panel_Mode,
 	thread_broadcast: bool,
 
 	// Search & composer text storage (host-thread owned).
@@ -336,13 +392,13 @@ Desktop_App :: struct {
 	search_mu:         sync.Mutex,
 
 	// Host-thread snapshot of active timeline for O(1) virtual list lookup.
-	timeline_items:    [dynamic]Timeline_Item,
+	timeline_items:     [dynamic]Timeline_Item,
 	timeline_id_to_idx: map[dagda.Object_Id]int,
-	last_notif_seq:    u64,
-	last_badge_count:  int,
-	unread_below:      int,
-	last_msg_count:    int,
-	last_timeline_w:   f32,
+	last_notif_seq:     u64,
+	last_badge_count:   int,
+	unread_below:       int,
+	last_msg_count:     int,
+	last_timeline_w:    f32,
 
 	// Sidebar channel lookup (slot index -> channel ID).
 	sidebar_ch_ids:    [MAX_SIDEBAR_CHANNELS]string,
@@ -350,11 +406,14 @@ Desktop_App :: struct {
 	sidebar_ch_count:  int,
 
 	// Right-panel item lookup & string buffers.
-	right_item_ch:     [MAX_RIGHT_ITEMS]string,
-	right_item_msg:    [MAX_RIGHT_ITEMS]string,
-	right_item_labels: [MAX_RIGHT_ITEMS][140]u8,
-	right_item_subs:   [MAX_RIGHT_ITEMS][160]u8,
-	right_item_count:  int,
+	right_item_ch:       [MAX_RIGHT_ITEMS]string,
+	right_item_msg:      [MAX_RIGHT_ITEMS]string,
+	right_item_labels:   [MAX_RIGHT_ITEMS][140]u8,
+	right_item_subs:     [MAX_RIGHT_ITEMS][160]u8,
+	right_item_count:    int,
+	thread_root_auth:    [96]u8,
+	thread_root_body:    [512]u8,
+	thread_div_buf:      [48]u8,
 
 	// Autocomplete popover state.
 	ac_kind:           Autocomplete_Kind,
@@ -369,15 +428,17 @@ Desktop_App :: struct {
 	inline_target_n:   int,
 
 	// Per-frame formatted string buffers.
+	ws_mark_buf:       [4]u8,
 	ws_title_buf:      [96]u8,
 	ws_status_buf:     [64]u8,
+	me_init_buf:       [4]u8,
 	me_name_buf:       [96]u8,
 	me_status_buf:     [128]u8,
 	ch_title_buf:      [128]u8,
 	ch_topic_buf:      [160]u8,
-	nav_threads_buf:   [32]u8,
-	nav_activity_buf:  [32]u8,
-	nav_later_buf:     [32]u8,
+	nav_threads_buf:   [40]u8,
+	nav_activity_buf:  [40]u8,
+	nav_later_buf:     [40]u8,
 	right_title_buf:   [96]u8,
 	new_msgs_buf:      [48]u8,
 	tray_tooltip_buf:  [128]u8,
@@ -387,6 +448,8 @@ Desktop_App :: struct {
 	theme:             Awen_Theme,
 	tokens:            controls.Tokens,
 	palette:           dagda.Palette,
+	brand_stops:       [2]dagda.Gradient_Stop,
+	gradients:         [2]dagda.Element_Gradient,
 	elements:          [MAX_ELEMENTS]dagda.Canvas_Element,
 	graphics:          [MAX_GRAPHICS]sdlhost.Graphic,
 	label_styles:      [MAX_LABEL_STYLES]dagda.Label_Style_Entry,
@@ -402,14 +465,16 @@ Desktop_App :: struct {
 	styled_texts:      [MAX_STYLED_TEXTS]dagda.Styled_Text_Entry,
 	popovers:          [1]dagda.Popover,
 	scroll_containers: [1]dagda.Scroll_Container,
-	scroll_child_ids:  [MAX_VISIBLE_MSGS * 7]dagda.Object_Id,
+	scroll_child_ids:  [MAX_VISIBLE_MSGS * 14]dagda.Object_Id,
 
 	// Menus, keymap, command palette, tray, URL scheme.
 	app_menu_items:    [4]sdlhost.Menu_Item,
+	edit_menu_items:   [1]sdlhost.Menu_Item,
 	view_menu_items:   [5]sdlhost.Menu_Item,
 	help_menu_items:   [1]sdlhost.Menu_Item,
-	menus:             [3]sdlhost.Menu,
+	menus:             [4]sdlhost.Menu,
 	menu_checks:       [2]dagda.Menu_Check,
+	menu_shortcuts:    [1]sdlhost.Menu_Shortcut,
 	tray_items:        [4]sdlhost.Menu_Item,
 	tray:              sdlhost.Tray_Config,
 	tray_icon_rgba:    [TRAY_ICON_SZ * TRAY_ICON_SZ * 4]u8,
@@ -426,11 +491,52 @@ Desktop_App :: struct {
 }
 
 stable_row_id_for_msg :: proc(msg_id: string) -> dagda.Object_Id {
-	// FNV-1a 64-bit hash into a high non-colliding Object_Id space.
 	h: u64 = 14695981039346656037
 	for i := 0; i < len(msg_id); i += 1 {
 		h ~= u64(msg_id[i])
 		h *= 1099511628211
 	}
 	return ID_MSG_ROW_BASE + dagda.Object_Id(h & 0x0000_FFFF_FFFF_FFFF)
+}
+
+avatar_color_for_name :: proc(name: string) -> dagda.Color {
+	AVATAR_PALETTE := [?]dagda.Color{
+		{99, 102, 241, 255},  // Indigo
+		{14, 165, 233, 255},  // Sky
+		{16, 185, 129, 255},  // Emerald
+		{245, 158, 11, 255},  // Amber
+		{236, 72, 153, 255},  // Rose
+		{139, 92, 246, 255},  // Violet
+		{20, 184, 166, 255},  // Teal
+		{249, 115, 22, 255},  // Orange
+	}
+	h: u32 = 2166136261
+	for i := 0; i < len(name); i += 1 {
+		h ~= u32(name[i])
+		h *= 16777619
+	}
+	return AVATAR_PALETTE[h % u32(len(AVATAR_PALETTE))]
+}
+
+format_initials :: proc(buf: []u8, name: string) -> string {
+	if len(buf) < 2 {
+		return "?"
+	}
+	trimmed := strings.trim_space(name)
+	if len(trimmed) == 0 {
+		buf[0] = '?'
+		return string(buf[:1])
+	}
+	upper_byte :: proc(b: u8) -> u8 {
+		return (b >= 'a' && b <= 'z') ? (b - 32) : b
+	}
+	buf[0] = upper_byte(trimmed[0])
+	if sp := strings.index_byte(trimmed, ' '); sp >= 0 && sp + 1 < len(trimmed) {
+		rest := strings.trim_left_space(trimmed[sp + 1:])
+		if len(rest) > 0 {
+			buf[1] = upper_byte(rest[0])
+			return string(buf[:2])
+		}
+	}
+	return string(buf[:1])
 }

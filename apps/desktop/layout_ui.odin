@@ -41,6 +41,7 @@ add_rect :: proc(
 	stroke: dagda.Color = {},
 	stroke_width: f32 = 0,
 	radius: f32 = 0,
+	shadow: dagda.Shadow = {},
 ) {
 	add_el(app, c, {info = {id = id, role = role}, kind = .Rectangle, bounds = bounds})
 	if c.gr_n < MAX_GRAPHICS {
@@ -50,6 +51,7 @@ add_rect :: proc(
 			stroke        = stroke,
 			stroke_width  = stroke_width,
 			corner_radius = radius,
+			shadow        = shadow,
 		}
 		c.gr_n += 1
 	}
@@ -64,10 +66,22 @@ add_label :: proc(
 	text: string,
 	bounds: dagda.Rect,
 	style: dagda.Label_Style,
+	rich := false,
 ) {
-	add_el(app, c, {info = {id = id, role = role}, kind = .Label, text = text, bounds = bounds})
+	adj_bounds := bounds
+	adj_style := style
+	// Dagda clips styled plain labels to their 1pt interior (bounds.x+1), which shaves
+	// 1px off left stems (L, E, 0, R) at inset=0. Compensate with (-2, +2) and inset=2.
+	if !rich {
+		if ins, ok := style.inset.?; ok && ins == 0 && (style.align.? or_else .Left) == .Left {
+			adj_bounds.x -= 2
+			adj_bounds.width += 2
+			adj_style.inset = 2
+		}
+	}
+	add_el(app, c, {info = {id = id, role = role}, kind = .Label, text = text, bounds = adj_bounds})
 	if c.ls_n < MAX_LABEL_STYLES {
-		app.label_styles[c.ls_n] = {id = id, style = style}
+		app.label_styles[c.ls_n] = {id = id, style = adj_style}
 		c.ls_n += 1
 	}
 }
@@ -97,6 +111,19 @@ format_unix_hhmm :: proc(buf: []u8, ts: i64) -> string {
 	t := time.unix(ts, 0)
 	h, m, _ := time.clock_from_time(t)
 	return fmt.bprintf(buf, "%02d:%02d", h, m)
+}
+
+@(private = "file")
+truncate_preview :: proc(s: string, max_bytes: int, allocator := context.temp_allocator) -> string {
+	clean := strings.trim_space(s)
+	if len(clean) <= max_bytes {
+		return clean
+	}
+	cut := max_bytes
+	for cut > 0 && (clean[cut] & 0xC0) == 0x80 {
+		cut -= 1
+	}
+	return strings.concatenate({clean[:cut], "..."}, allocator)
 }
 
 @(private = "file")
@@ -144,7 +171,6 @@ snapshot_timeline :: proc(app: ^Desktop_App) -> (active_ch: protocol.Channel, ha
 			if author == "" {
 				author = m.author_id
 			}
-			// Build compact reaction summary string (e.g. "👍 2  🚀 1").
 			rx_summary := ""
 			if rlist, rh := app.client_state.reactions_by_msg[m.id]; rh && len(rlist) > 0 {
 				counts := make(map[string]int, 8, context.temp_allocator)
@@ -184,7 +210,6 @@ snapshot_timeline :: proc(app: ^Desktop_App) -> (active_ch: protocol.Channel, ha
 	return active_ch, has_active, has_more
 }
 
-// Virtual-list callbacks (#340) backed by app.timeline_items.
 vlist_row_index :: proc(data: rawptr, id: dagda.Object_Id) -> (int, bool) {
 	app := (^Desktop_App)(data)
 	idx, ok := app.timeline_id_to_idx[id]
@@ -199,20 +224,7 @@ vlist_row_id :: proc(data: rawptr, row_index: int) -> (dagda.Object_Id, bool) {
 	return app.timeline_items[row_index].row_id, true
 }
 
-@(private = "file")
-truncate_preview :: proc(s: string, max_bytes: int, allocator := context.temp_allocator) -> string {
-	clean := strings.trim_space(s)
-	if len(clean) <= max_bytes {
-		return clean
-	}
-	cut := max_bytes
-	for cut > 0 && (clean[cut] & 0xC0) == 0x80 {
-		cut -= 1
-	}
-	return strings.concatenate({clean[:cut], "..."}, allocator)
-}
-
-// Measures exact wrapped message card height using Dagda's public text measurement API (#339).
+// Measures exact wrapped message row height using Dagda's text measurement API (#339).
 vlist_measure_row :: proc(data: rawptr, row_index: int, id: dagda.Object_Id) -> (f32, bool) {
 	_ = id
 	app := (^Desktop_App)(data)
@@ -222,16 +234,23 @@ vlist_measure_row :: proc(data: rawptr, row_index: int, id: dagda.Object_Id) -> 
 	item := app.timeline_items[row_index]
 	vp, has_vp := sdlhost.current_viewport()
 	win_w := has_vp ? vp.width : DEFAULT_WIN_W
-	side_w := app.sidebar_hidden ? f32(0) : SIDEBAR_W
-	right_w := app.right_panel != .None ? RIGHT_PANEL_W : f32(0)
-	text_w := max(win_w - side_w - right_w - 66, 200)
+	compact := win_w < 1040
+	side_w := app.sidebar_hidden ? f32(0) : (compact ? f32(220) : SIDEBAR_W)
+	right_w := app.right_panel != .None ? (compact ? f32(300) : RIGHT_PANEL_W) : f32(0)
+	main_w := max(win_w - side_w - right_w, 340)
+	row_w := max(main_w - 32, 220)
+	content_w := max(row_w - 60 - 16, 160)
 
-	m := sdlhost.measure_text(item.msg.body, 15, max_width = text_w)
-	body_h := max(math.ceil(m.height) + 14, 28)
-	has_footer := item.msg.reply_count > 0 || len(item.reactions) > 0 || len(item.msg.unfurls) > 0
-	extra: f32 = has_footer ? 28 : 0
-	// Card header (26) + body_h + optional footer (28) + card padding/gap (16)
-	return clamp(26 + body_h + extra + 16, 78, 480), true
+	plain := strip_markdown_for_measure(item.msg.body, context.temp_allocator)
+	m := sdlhost.measure_text(plain, 15, max_width = content_w)
+	// Account for Dagda's 1.35x multiline line-height and emoji descenders.
+	lines := max(math.ceil(m.height / 18.0), 1)
+	vis_h := max(math.ceil(m.height) + 6, lines * 22 + 4)
+
+	unfurl_h: f32 = len(item.msg.unfurls) > 0 ? 54 : 0
+	footer_h: f32 = (item.msg.reply_count > 0 || len(item.reactions) > 0) ? 26 : 0
+	// Author header (32) + visible body height + unfurl + footer + bottom breathing room (16)
+	return clamp(32 + vis_h + unfurl_h + footer_h + 16, 74, 560), true
 }
 
 @(private = "file")
@@ -256,7 +275,6 @@ sync_host_notifications_and_tray :: proc(app: ^Desktop_App) {
 	app.menu_checks[0] = {id = ID_MENU_MUTE, checked = app.muted_global}
 	app.menu_checks[1] = {id = ID_MENU_TOGGLE_SIDE, checked = !app.sidebar_hidden}
 
-	// Deliver new desktop OS notifications (#348) if not muted / DND.
 	notif_seq: u64 = 0
 	notif_title := ""
 	notif_body := ""
@@ -292,60 +310,84 @@ build_signin_screen :: proc(app: ^Desktop_App, c: ^Builder_Cursor, win: dagda.Si
 	t := app.theme
 	add_rect(app, c, ID_BG_MAIN, "signin.bg", {0, top_y, win.width, win.height - top_y}, t.bg_main)
 
-	card_w: f32 = min(460, win.width - 48)
-	card_h: f32 = 380
+	card_w: f32 = min(468, win.width - 48)
+	card_h: f32 = 432
 	cx := math.floor((win.width - card_w) / 2)
-	cy := math.floor(top_y + max((win.height - top_y - card_h) / 2, 24))
-	add_rect(app, c, ID_BG_SIGNIN_CARD, "signin.card", {cx, cy, card_w, card_h}, t.bg_card, t.border, 1, 14)
+	cy := math.floor(top_y + max((win.height - top_y - card_h) / 2, 20))
+	card_shadow := dagda.Shadow{
+		offset = {0, 12},
+		blur   = 28,
+		spread = 0,
+		color  = t.is_dark ? dagda.Color{0, 0, 0, 110} : dagda.Color{15, 23, 42, 28},
+	}
+	add_rect(app, c, ID_BG_SIGNIN_CARD, "signin.card", {cx, cy, card_w, card_h}, t.bg_card, t.border, 1, 16, card_shadow)
 
-	pad: f32 = 28
+	pad: f32 = 30
 	fw := card_w - pad * 2
-	y := cy + 26
+	y := cy + 28
 
-	add_label(app, c, ID_SIGNIN_TITLE, "signin.title", "Awen", {cx + pad, y, fw, 32}, {
-		box = .None, color = t.text_primary, font_size = 24, align = .Left, valign = .Middle, inset = 0,
+	// Brand gradient mark + title + subtitle.
+	add_rect(app, c, ID_SIGNIN_MARK_BG, "signin.mark", {cx + pad, y, 44, 44}, t.accent, radius = 12)
+	add_label(app, c, ID_SIGNIN_MARK_TXT, "signin.mark_glyph", "A", {cx + pad, y, 44, 44}, {
+		box = .None, color = {255, 255, 255, 255}, font_size = 24, align = .Center, valign = .Middle, inset = 0,
 	})
-	y += 34
-	add_label(app, c, ID_SIGNIN_SUBTITLE, "signin.subtitle", "Fast, open-source team chat for humans & AI agents", {cx + pad, y, fw, 22}, {
-		box = .None, color = t.text_secondary, font_size = 13, align = .Left, valign = .Middle, inset = 0,
+	add_label(app, c, ID_SIGNIN_TITLE, "signin.title", "Awen", {cx + pad + 56, y, fw - 56, 24}, {
+		box = .None, color = t.text_primary, font_size = 22, align = .Left, valign = .Middle, inset = 0,
 	})
-	y += 34
+	add_label(app, c, ID_SIGNIN_SUBTITLE, "signin.subtitle", "Fast, open-source team chat for humans & AI agents", {cx + pad + 56, y + 24, fw - 56, 20}, {
+		box = .None, color = t.text_secondary, font_size = 12, align = .Left, valign = .Middle, inset = 0,
+	})
+	y += 64
 
-	add_label(app, c, ID_SIGNIN_SERVER_LBL, "signin.server_label", "Server URL", {cx + pad, y, fw, 20}, {
+	// Server URL + Primary Browser SSO CTA.
+	add_label(app, c, ID_SIGNIN_SERVER_LBL, "signin.server_label", "Server URL", {cx + pad, y, fw, 18}, {
 		box = .None, color = t.text_secondary, font_size = 12, align = .Left, valign = .Middle, inset = 0,
 	})
 	y += 22
 	add_el(app, c, {info = {id = ID_SIGNIN_SERVER_FLD, role = "signin.server"}, kind = .Label, text = app.server_url, bounds = {cx + pad, y, fw, 38}})
-	y += 50
+	y += 48
 
-	add_label(app, c, ID_SIGNIN_TOKEN_LBL, "signin.token_label", "Device or Agent Token (optional for Browser SSO)", {cx + pad, y, fw, 20}, {
+	add_button(app, c, ID_SIGNIN_SSO_BTN, "signin.sso", "Sign in via Browser (SSO)", {cx + pad, y, fw, 42}, {
+		fill = t.accent, hover = t.accent_hover, border = t.accent, text = {255, 255, 255, 255}, corner_radius = 9, font_size = 14,
+	})
+	y += 58
+
+	// Subtle horizontal divider.
+	div_txt := "or connect with a token"
+	div_w := math.ceil(sdlhost.measure_text(div_txt, 11).width) + 16
+	line_w := max(math.floor((fw - div_w) / 2), 16)
+	add_rect(app, c, ID_SIGNIN_OR_LINE_L, "signin.div_l", {cx + pad, y + 9, line_w, 1}, t.border)
+	add_label(app, c, ID_SIGNIN_OR_LABEL, "signin.div_lbl", div_txt, {cx + pad + line_w, y, div_w, 18}, {
+		box = .None, color = t.text_muted, font_size = 11, align = .Center, valign = .Middle, inset = 0,
+	})
+	add_rect(app, c, ID_SIGNIN_OR_LINE_R, "signin.div_r", {cx + pad + line_w + div_w, y + 9, fw - line_w - div_w, 1}, t.border)
+	y += 28
+
+	// Token masked field + Reveal + Connect Token.
+	add_label(app, c, ID_SIGNIN_TOKEN_LBL, "signin.token_label", "Device or Agent Token", {cx + pad, y, fw, 18}, {
 		box = .None, color = t.text_secondary, font_size = 12, align = .Left, valign = .Middle, inset = 0,
 	})
 	y += 22
-	tok_w := fw - 84
+	tok_w := fw - 80
 	add_el(app, c, {info = {id = ID_SIGNIN_TOKEN_FLD, role = "signin.token"}, kind = .Label, text = app.token_input, bounds = {cx + pad, y, tok_w, 38}})
-	add_button(app, c, ID_SIGNIN_REVEAL_BTN, "signin.reveal", app.token_revealed ? "Hide" : "Show", {cx + pad + tok_w + 8, y, 76, 38}, {
+	add_button(app, c, ID_SIGNIN_REVEAL_BTN, "signin.reveal", app.token_revealed ? "Hide" : "Show", {cx + pad + tok_w + 8, y, 72, 38}, {
 		fill = t.bg_surface, hover = t.bg_hover, border = t.border, text = t.text_secondary, corner_radius = 8, font_size = 13,
 	})
-	y += 54
+	y += 48
 
-	btn_half := math.floor((fw - 12) / 2)
-	add_button(app, c, ID_SIGNIN_SSO_BTN, "signin.sso", "Sign in via Browser", {cx + pad, y, btn_half, 40}, {
-		fill = t.accent, hover = t.accent_hover, text = {255, 255, 255, 255}, corner_radius = 8, font_size = 14,
+	add_button(app, c, ID_SIGNIN_CONNECT, "signin.connect", app.connecting ? "Connecting..." : "Connect Token", {cx + pad, y, fw, 38}, {
+		fill = t.bg_surface, hover = t.bg_hover, border = t.border, text = t.text_primary, corner_radius = 8, font_size = 13,
 	})
-	add_button(app, c, ID_SIGNIN_CONNECT, "signin.connect", app.connecting ? "Connecting…" : "Connect Token", {cx + pad + btn_half + 12, y, btn_half, 40}, {
-		fill = t.bg_surface, hover = t.bg_hover, border = t.border, text = t.text_primary, corner_radius = 8, font_size = 14,
-	})
-	y += 52
+	y += 46
 
 	sync.mutex_lock(&app.job_mu)
 	status_txt := app.status_banner
 	sync.mutex_unlock(&app.job_mu)
 	if status_txt == "" {
-		status_txt = "Tokens are saved in your OS credential store."
+		status_txt = "Tokens are stored securely in your OS credential store."
 	}
-	add_label(app, c, ID_SIGNIN_STATUS, "signin.status", status_txt, {cx + pad, y, fw, 24}, {
-		box = .None, color = t.text_muted, font_size = 12, align = .Left, valign = .Middle, inset = 0,
+	add_label(app, c, ID_SIGNIN_STATUS, "signin.status", status_txt, {cx + pad, y, fw, 20}, {
+		box = .None, color = t.text_muted, font_size = 11, align = .Left, valign = .Middle, inset = 0,
 	})
 
 	app.masked_fields[0] = {id = ID_SIGNIN_TOKEN_FLD, revealed = app.token_revealed}
@@ -356,6 +398,7 @@ build_right_panel :: proc(app: ^Desktop_App, c: ^Builder_Cursor, x, y, w, h: f32
 	t := app.theme
 	add_rect(app, c, ID_BG_RIGHT, "panel.bg", {x, y, w, h}, t.bg_sidebar)
 	add_rect(app, c, ID_DIVIDER_RIGHT, "panel.divider", {x, y, 1, h}, t.border)
+	add_rect(app, c, ID_RIGHT_HEADER_DIV, "panel.header_div", {x + 1, y + HEADER_H - 1, w - 1, 1}, t.border)
 
 	title := "Panel"
 	switch app.right_panel {
@@ -368,36 +411,36 @@ build_right_panel :: proc(app: ^Desktop_App, c: ^Builder_Cursor, x, y, w, h: f32
 	case .Search:   title = "Search"
 	}
 	title_s := fmt.bprintf(app.right_title_buf[:], "%s", title)
-	add_label(app, c, ID_RIGHT_TITLE, "panel.title", title_s, {x + 14, y + 10, w - 58, 32}, {
+	add_label(app, c, ID_RIGHT_TITLE, "panel.title", title_s, {x + 16, y + 13, w - 60, 32}, {
 		box = .None, color = t.text_primary, font_size = 15, align = .Left, valign = .Middle, inset = 0,
 	})
-	add_button(app, c, ID_RIGHT_CLOSE, "panel.close", "×", {x + w - 40, y + 10, 28, 28}, {
-		fill = t.bg_surface, hover = t.bg_hover, border = t.border, text = t.text_secondary, corner_radius = 6, font_size = 15,
+	add_button(app, c, ID_RIGHT_CLOSE, "panel.close", "×", {x + w - 40, y + 15, 28, 28}, {
+		fill = t.bg_sidebar, hover = t.bg_hover, border = t.bg_sidebar, text = t.text_secondary, corner_radius = 6, font_size = 16,
 	})
 
-	cur_y := y + 52
+	cur_y := y + HEADER_H + 12
 	app.right_item_count = 0
 
 	if app.right_panel == .Search {
-		add_el(app, c, {info = {id = ID_SEARCH_FIELD, role = "search.input"}, kind = .Label, text = app.search_text, bounds = {x + 12, cur_y, w - 82, 34}})
-		add_button(app, c, ID_SEARCH_GO, "search.go", "Find", {x + w - 64, cur_y, 52, 34}, {
-			fill = t.accent, hover = t.accent_hover, text = {255, 255, 255, 255}, corner_radius = 6, font_size = 13,
+		add_el(app, c, {info = {id = ID_SEARCH_FIELD, role = "search.input"}, kind = .Label, text = app.search_text, bounds = {x + 14, cur_y, w - 86, 36}})
+		add_button(app, c, ID_SEARCH_GO, "search.go", "Find", {x + w - 66, cur_y, 52, 36}, {
+			fill = t.accent, hover = t.accent_hover, border = t.accent, text = {255, 255, 255, 255}, corner_radius = 7, font_size = 13,
 		})
-		cur_y += 46
+		cur_y += 48
 
 		sync.mutex_lock(&app.search_mu)
 		for hit in app.search_hits {
-			if app.right_item_count >= MAX_RIGHT_ITEMS || cur_y + 52 > y + h - 12 {
+			if app.right_item_count >= MAX_RIGHT_ITEMS || cur_y + 54 > y + h - 12 {
 				break
 			}
 			idx := app.right_item_count
 			app.right_item_ch[idx] = hit.channel_id
 			app.right_item_msg[idx] = hit.id
-			lbl := fmt.bprintf(app.right_item_labels[idx][:], "%s", truncate_preview(hit.snippet, 38))
-			add_button(app, c, ID_RIGHT_ITEM_BASE + dagda.Object_Id(idx), "search.hit", lbl, {x + 12, cur_y, w - 24, 44}, {
-				fill = t.bg_card, hover = t.bg_hover, border = t.border, text = t.text_primary, corner_radius = 8, font_size = 13, align = .Left, inset = 10,
+			lbl := fmt.bprintf(app.right_item_labels[idx][:], "%s", truncate_preview(strip_markdown_for_measure(hit.snippet), 38))
+			add_button(app, c, ID_RIGHT_ITEM_BASE + dagda.Object_Id(idx), "search.hit", lbl, {x + 14, cur_y, w - 28, 46}, {
+				fill = t.bg_card, hover = t.bg_hover, border = t.border, text = t.text_primary, corner_radius = 8, font_size = 13, align = .Left, inset = 12,
 			})
-			cur_y += 50
+			cur_y += 54
 			app.right_item_count += 1
 		}
 		sync.mutex_unlock(&app.search_mu)
@@ -407,13 +450,69 @@ build_right_panel :: proc(app: ^Desktop_App, c: ^Builder_Cursor, x, y, w, h: f32
 	if app.right_panel == .Thread {
 		sync.mutex_lock(&app.client_state.mu)
 		root_id := app.client_state.active_thread_root_id
+		cid := app.client_state.active_channel_id
 		actor_names := make(map[string]string, len(app.client_state.actors) + 1, context.temp_allocator)
 		for a in app.client_state.actors {
 			actor_names[a.id] = a.display_name if a.display_name != "" else a.handle
 		}
+
+		// Show parent root message context card at top of Thread panel.
+		root_msg: protocol.Message
+		found_root := false
+		if msgs, ok := app.client_state.messages_by_channel[cid]; ok {
+			for m in msgs {
+				if m.id == root_id {
+					root_msg = m
+					found_root = true
+					break
+				}
+			}
+		}
+		reply_count := 0
+		if tlist, ok := app.client_state.thread_messages_by_root[root_id]; ok {
+			reply_count = len(tlist)
+		}
+
+		if found_root {
+			rauth := actor_names[root_msg.author_id]
+			if rauth == "" { rauth = root_msg.author_id }
+			rplain := strip_markdown_for_measure(root_msg.body, context.temp_allocator)
+			rm := sdlhost.measure_text(rplain, 13, max_width = w - 52)
+			rlines := max(math.ceil(rm.height / 16.0), 1)
+			rvis_h := clamp(max(math.ceil(rm.height) + 6, rlines * 19 + 4), 22, 120)
+			rcard_h := 28 + rvis_h + 12
+			add_rect(app, c, ID_THREAD_ROOT_CARD, "thread.root_card", {x + 14, cur_y, w - 28, rcard_h}, t.bg_card, t.border, 1, 9)
+			rauth_s := fmt.bprintf(app.thread_root_auth[:], "%s", rauth)
+			rbody_s := fmt.bprintf(app.thread_root_body[:], "%s", rplain)
+			add_label(app, c, ID_THREAD_ROOT_AUTH, "thread.root_author", rauth_s, {x + 26, cur_y + 8, w - 52, 18}, {
+				box = .None, color = t.accent_hover, font_size = 12, align = .Left, valign = .Middle, inset = 0,
+			})
+			// Wrapped/selectable labels apply 16pt horizontal + 12pt vertical field padding;
+			// offset bounds by (-16, -12, +32, +24) so text aligns flush at (x+26, cur_y+28).
+			add_label(app, c, ID_THREAD_ROOT_BODY, "thread.root_body", rbody_s, {x + 10, cur_y + 16, w - 20, rvis_h + 24}, {
+				box = .None, color = t.text_primary, font_size = 13, align = .Left, valign = .Top, inset = 0,
+			}, rich = true)
+			if c.sel_n < MAX_SELECTABLE {
+				app.selectable_targets[c.sel_n] = ID_THREAD_ROOT_BODY
+				c.sel_n += 1
+			}
+			if c.wrap_n < MAX_WRAP {
+				app.wrap_targets[c.wrap_n] = ID_THREAD_ROOT_BODY
+				c.wrap_n += 1
+			}
+			cur_y += rcard_h + 12
+
+			div_s := fmt.bprintf(app.thread_div_buf[:], "%d %s", reply_count, reply_count == 1 ? "reply" : "replies")
+			add_label(app, c, ID_THREAD_DIV_LBL, "thread.count", div_s, {x + 16, cur_y, w - 32, 18}, {
+				box = .None, color = t.text_muted, font_size = 11, align = .Left, valign = .Middle, inset = 0,
+			})
+			cur_y += 24
+		}
+
+		comp_y := y + h - 108
 		if tlist, ok := app.client_state.thread_messages_by_root[root_id]; ok {
 			for m in tlist {
-				if app.right_item_count >= MAX_RIGHT_ITEMS || cur_y + 54 > y + h - 110 {
+				if app.right_item_count >= MAX_RIGHT_ITEMS {
 					break
 				}
 				idx := app.right_item_count
@@ -421,25 +520,47 @@ build_right_panel :: proc(app: ^Desktop_App, c: ^Builder_Cursor, x, y, w, h: f32
 				if aname == "" {
 					aname = m.author_id
 				}
-				lbl := fmt.bprintf(app.right_item_labels[idx][:], "%s: %s", aname, m.body)
-				add_label(app, c, ID_RIGHT_ITEM_BASE + dagda.Object_Id(idx), "thread.reply", lbl, {x + 12, cur_y, w - 24, 46}, {
-					box = .None, color = t.text_primary, font_size = 13, align = .Left, valign = .Top, inset = 6,
+				plain := strip_markdown_for_measure(m.body, context.temp_allocator)
+				rm := sdlhost.measure_text(plain, 13, max_width = w - 48)
+				rlines := max(math.ceil(rm.height / 16.0), 1)
+				vis_bh := clamp(max(math.ceil(rm.height) + 6, rlines * 19 + 4), 22, 110)
+				ch_h := 26 + vis_bh + 12
+				if cur_y + ch_h > comp_y - 10 {
+					break
+				}
+				sub_s := fmt.bprintf(app.right_item_subs[idx][:], "%s", aname)
+				lbl_s := fmt.bprintf(app.right_item_labels[idx][:], "%s", plain)
+				add_rect(app, c, ID_RIGHT_CARD_BASE + dagda.Object_Id(idx), "thread.reply_card", {x + 14, cur_y, w - 28, ch_h}, t.bg_surface, t.border_subtle, 1, 8)
+				add_label(app, c, ID_RIGHT_SUB_BASE + dagda.Object_Id(idx), "thread.reply_author", sub_s, {x + 24, cur_y + 7, w - 48, 17}, {
+					box = .None, color = t.text_secondary, font_size = 12, align = .Left, valign = .Middle, inset = 0,
 				})
-				cur_y += 50
+				rep_id := ID_RIGHT_ITEM_BASE + dagda.Object_Id(idx)
+				add_label(app, c, rep_id, "thread.reply", lbl_s, {x + 8, cur_y + 14, w - 16, vis_bh + 24}, {
+					box = .None, color = t.text_primary, font_size = 13, align = .Left, valign = .Top, inset = 0,
+				}, rich = true)
+				if c.sel_n < MAX_SELECTABLE {
+					app.selectable_targets[c.sel_n] = rep_id
+					c.sel_n += 1
+				}
+				if c.wrap_n < MAX_WRAP {
+					app.wrap_targets[c.wrap_n] = rep_id
+					c.wrap_n += 1
+				}
+				cur_y += ch_h + 8
 				app.right_item_count += 1
 			}
 		}
 		sync.mutex_unlock(&app.client_state.mu)
 
-		// Thread composer pinned at bottom of right panel.
-		comp_y := y + h - 102
+		// Thread composer pinned cleanly at bottom.
+		add_rect(app, c, ID_THREAD_COMP_DIV, "thread.comp_div", {x + 1, comp_y - 8, w - 1, 1}, t.border)
 		bcast_txt := app.thread_broadcast ? "[x] Also send to channel" : "[ ] Also send to channel"
-		add_button(app, c, ID_THREAD_BROADCAST, "thread.broadcast", bcast_txt, {x + 12, comp_y, w - 24, 24}, {
+		add_button(app, c, ID_THREAD_BROADCAST, "thread.broadcast", bcast_txt, {x + 14, comp_y, w - 28, 24}, {
 			fill = t.bg_sidebar, hover = t.bg_hover, border = t.bg_sidebar, text = t.text_secondary, corner_radius = 6, font_size = 12, align = .Left, inset = 4,
 		})
-		add_el(app, c, {info = {id = ID_THREAD_FIELD, role = "thread.composer"}, kind = .Label, text = app.thread_text, bounds = {x + 12, comp_y + 30, w - 82, 58}})
-		add_button(app, c, ID_THREAD_SEND, "thread.send", "Reply", {x + w - 64, comp_y + 30, 52, 58}, {
-			fill = t.accent, hover = t.accent_hover, text = {255, 255, 255, 255}, corner_radius = 8, font_size = 13,
+		add_el(app, c, {info = {id = ID_THREAD_FIELD, role = "thread.composer"}, kind = .Label, text = app.thread_text, bounds = {x + 14, comp_y + 30, w - 88, 60}})
+		add_button(app, c, ID_THREAD_SEND, "thread.send", "Reply", {x + w - 68, comp_y + 30, 54, 60}, {
+			fill = t.accent, hover = t.accent_hover, border = t.accent, text = {255, 255, 255, 255}, corner_radius = 8, font_size = 13,
 		})
 		return
 	}
@@ -452,63 +573,63 @@ build_right_panel :: proc(app: ^Desktop_App, c: ^Builder_Cursor, x, y, w, h: f32
 		cid := app.client_state.active_channel_id
 		if plist, ok := app.client_state.pins_by_channel[cid]; ok {
 			for p in plist {
-				if app.right_item_count >= MAX_RIGHT_ITEMS || cur_y + 52 > y + h - 12 {
+				if app.right_item_count >= MAX_RIGHT_ITEMS || cur_y + 54 > y + h - 12 {
 					break
 				}
 				idx := app.right_item_count
 				app.right_item_ch[idx] = p.channel_id
 				app.right_item_msg[idx] = p.message_id
-				lbl := fmt.bprintf(app.right_item_labels[idx][:], "📌 %s", truncate_preview(p.message.body, 34))
-				add_button(app, c, ID_RIGHT_ITEM_BASE + dagda.Object_Id(idx), "pins.item", lbl, {x + 12, cur_y, w - 24, 44}, {
-					fill = t.bg_card, hover = t.bg_hover, border = t.border, text = t.text_primary, corner_radius = 8, font_size = 13, align = .Left, inset = 10,
+				lbl := fmt.bprintf(app.right_item_labels[idx][:], "📌  %s", truncate_preview(strip_markdown_for_measure(p.message.body), 34))
+				add_button(app, c, ID_RIGHT_ITEM_BASE + dagda.Object_Id(idx), "pins.item", lbl, {x + 14, cur_y, w - 28, 46}, {
+					fill = t.bg_card, hover = t.bg_hover, border = t.border, text = t.text_primary, corner_radius = 8, font_size = 13, align = .Left, inset = 12,
 				})
-				cur_y += 50
+				cur_y += 54
 				app.right_item_count += 1
 			}
 		}
 	case .Threads:
 		for ts in app.client_state.threads {
-			if app.right_item_count >= MAX_RIGHT_ITEMS || cur_y + 52 > y + h - 12 {
+			if app.right_item_count >= MAX_RIGHT_ITEMS || cur_y + 54 > y + h - 12 {
 				break
 			}
 			idx := app.right_item_count
 			app.right_item_ch[idx] = ts.channel_id
 			app.right_item_msg[idx] = ts.root.id
-			lbl := fmt.bprintf(app.right_item_labels[idx][:], "#%s (%d): %s", ts.channel_name, ts.root.reply_count, truncate_preview(ts.root.body, 26))
-			add_button(app, c, ID_RIGHT_ITEM_BASE + dagda.Object_Id(idx), "threads.item", lbl, {x + 12, cur_y, w - 24, 44}, {
-				fill = t.bg_card, hover = t.bg_hover, border = t.border, text = t.text_primary, corner_radius = 8, font_size = 13, align = .Left, inset = 10,
+			lbl := fmt.bprintf(app.right_item_labels[idx][:], "#%s (%d): %s", ts.channel_name, ts.root.reply_count, truncate_preview(strip_markdown_for_measure(ts.root.body), 24))
+			add_button(app, c, ID_RIGHT_ITEM_BASE + dagda.Object_Id(idx), "threads.item", lbl, {x + 14, cur_y, w - 28, 46}, {
+				fill = t.bg_card, hover = t.bg_hover, border = t.border, text = t.text_primary, corner_radius = 8, font_size = 13, align = .Left, inset = 12,
 			})
-			cur_y += 50
+			cur_y += 54
 			app.right_item_count += 1
 		}
 	case .Activity:
 		for act in app.client_state.activity {
-			if app.right_item_count >= MAX_RIGHT_ITEMS || cur_y + 52 > y + h - 12 {
+			if app.right_item_count >= MAX_RIGHT_ITEMS || cur_y + 54 > y + h - 12 {
 				break
 			}
 			idx := app.right_item_count
 			app.right_item_ch[idx] = act.channel_id
 			app.right_item_msg[idx] = act.message.id
-			lbl := fmt.bprintf(app.right_item_labels[idx][:], "#%s · %s", act.channel_name, truncate_preview(act.message.body, 28))
-			add_button(app, c, ID_RIGHT_ITEM_BASE + dagda.Object_Id(idx), "activity.item", lbl, {x + 12, cur_y, w - 24, 44}, {
-				fill = t.bg_card, hover = t.bg_hover, border = t.border, text = t.text_primary, corner_radius = 8, font_size = 13, align = .Left, inset = 10,
+			lbl := fmt.bprintf(app.right_item_labels[idx][:], "#%s · %s", act.channel_name, truncate_preview(strip_markdown_for_measure(act.message.body), 28))
+			add_button(app, c, ID_RIGHT_ITEM_BASE + dagda.Object_Id(idx), "activity.item", lbl, {x + 14, cur_y, w - 28, 46}, {
+				fill = t.bg_card, hover = t.bg_hover, border = t.border, text = t.text_primary, corner_radius = 8, font_size = 13, align = .Left, inset = 12,
 			})
-			cur_y += 50
+			cur_y += 54
 			app.right_item_count += 1
 		}
 	case .Later:
 		for bm in app.client_state.bookmarks {
-			if app.right_item_count >= MAX_RIGHT_ITEMS || cur_y + 52 > y + h - 12 {
+			if app.right_item_count >= MAX_RIGHT_ITEMS || cur_y + 54 > y + h - 12 {
 				break
 			}
 			idx := app.right_item_count
 			app.right_item_ch[idx] = bm.channel_id
 			app.right_item_msg[idx] = bm.message_id
-			lbl := fmt.bprintf(app.right_item_labels[idx][:], "🔖 #%s · %s", bm.channel_name, truncate_preview(bm.message.body, 26))
-			add_button(app, c, ID_RIGHT_ITEM_BASE + dagda.Object_Id(idx), "later.item", lbl, {x + 12, cur_y, w - 24, 44}, {
-				fill = t.bg_card, hover = t.bg_hover, border = t.border, text = t.text_primary, corner_radius = 8, font_size = 13, align = .Left, inset = 10,
+			lbl := fmt.bprintf(app.right_item_labels[idx][:], "🔖  #%s · %s", bm.channel_name, truncate_preview(strip_markdown_for_measure(bm.message.body), 24))
+			add_button(app, c, ID_RIGHT_ITEM_BASE + dagda.Object_Id(idx), "later.item", lbl, {x + 14, cur_y, w - 28, 46}, {
+				fill = t.bg_card, hover = t.bg_hover, border = t.border, text = t.text_primary, corner_radius = 8, font_size = 13, align = .Left, inset = 12,
 			})
-			cur_y += 50
+			cur_y += 54
 			app.right_item_count += 1
 		}
 	case .None, .Thread, .Search:
@@ -519,7 +640,7 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 	app := (^Desktop_App)(user_data)
 	vp, has_vp := sdlhost.current_viewport()
 	win := has_vp ? vp : dagda.Size{DEFAULT_WIN_W, DEFAULT_WIN_H}
-	// When macOS uses the native system menu bar (#352), reclaim the drawn strip.
+	// On macOS, menu_bar = .Platform uses the native Cocoa bar and reclaims 32pt (#352).
 	top_y := sdlhost.menu_bar_is_native() ? f32(0) : f32(sdlhost.MENU_BAR_HEIGHT)
 
 	sync_host_notifications_and_tray(app)
@@ -528,7 +649,6 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 	app.inline_target_n = 0
 	app.sidebar_ch_count = 0
 
-	// Always clear borrowed slots beyond active counts at the end.
 	defer {
 		for i in c.ls_n ..< MAX_LABEL_STYLES {
 			app.label_styles[i] = {id = max(dagda.Object_Id)}
@@ -553,7 +673,6 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 		}
 	}
 
-	// Keep composer + thread composer wrapped.
 	app.wrap_targets[c.wrap_n] = ID_COMPOSER_FIELD; c.wrap_n += 1
 	app.wrap_targets[c.wrap_n] = ID_THREAD_FIELD;   c.wrap_n += 1
 
@@ -570,13 +689,13 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 	}
 
 	t := app.theme
-	side_w := app.sidebar_hidden ? f32(0) : SIDEBAR_W
-	right_w := app.right_panel != .None ? RIGHT_PANEL_W : f32(0)
+	compact := win.width < 1040
+	side_w := app.sidebar_hidden ? f32(0) : (compact ? f32(220) : SIDEBAR_W)
+	right_w := app.right_panel != .None ? (compact ? f32(300) : RIGHT_PANEL_W) : f32(0)
 	main_x := side_w
-	main_w := max(win.width - side_w - right_w, 360)
+	main_w := max(win.width - side_w - right_w, 340)
 	content_h := max(win.height - top_y, 320)
 
-	// Main background panels.
 	add_rect(app, &c, ID_BG_MAIN, "workspace.bg", {main_x, top_y, main_w, content_h}, t.bg_main)
 
 	// 1. Left Sidebar.
@@ -592,17 +711,20 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 				break
 			}
 		}
+		ws_mark := format_initials(app.ws_mark_buf[:], ws_name)
 		ws_label := fmt.bprintf(app.ws_title_buf[:], "%s", ws_name)
-		ws_conn := "● Live"
+		ws_conn := "Live"
 		ws_col := t.online_green
 		switch app.client_state.ws_status {
-		case .Connected:    ws_conn = "● Live";       ws_col = t.online_green
-		case .Connecting:   ws_conn = "● Syncing…";   ws_col = t.amber_star
-		case .Disconnected: ws_conn = "● Offline";    ws_col = t.danger
+		case .Connected:    ws_conn = "Live";       ws_col = t.online_green
+		case .Connecting:   ws_conn = "Syncing..."; ws_col = t.amber_star
+		case .Disconnected: ws_conn = "Offline";    ws_col = t.danger
 		}
 		ws_stat_s := fmt.bprintf(app.ws_status_buf[:], "%s", ws_conn)
 		has_multi_ws := len(app.client_state.workspaces) > 1
-		me_name_s := fmt.bprintf(app.me_name_buf[:], "%s", app.client_state.me.display_name if app.client_state.me.display_name != "" else app.client_state.me.handle)
+		me_display := app.client_state.me.display_name if app.client_state.me.display_name != "" else app.client_state.me.handle
+		me_init_s := format_initials(app.me_init_buf[:], me_display)
+		me_name_s := fmt.bprintf(app.me_name_buf[:], "%s", me_display)
 		me_stat_s := fmt.bprintf(
 			app.me_status_buf[:],
 			"%s%s",
@@ -613,48 +735,53 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 		th_count := len(app.client_state.threads)
 		act_count := len(app.client_state.activity)
 
-		sy := top_y + 12
-		add_label(app, &c, ID_WS_TITLE, "sidebar.workspace", ws_label, {14, sy, side_w - 64, 24}, {
-			box = .None, color = t.text_primary, font_size = 16, align = .Left, valign = .Middle, inset = 0,
+		// Workspace brand badge + title + crisp Live circle graphic.
+		sy := top_y + 13
+		add_rect(app, &c, ID_WS_MARK_BG, "sidebar.ws_mark", {14, sy, 32, 32}, t.accent, radius = 9)
+		add_label(app, &c, ID_WS_MARK_TXT, "sidebar.ws_mark_txt", ws_mark, {14, sy, 32, 32}, {
+			box = .None, color = {255, 255, 255, 255}, font_size = 14, align = .Center, valign = .Middle, inset = 0,
+		})
+		add_label(app, &c, ID_WS_TITLE, "sidebar.workspace", ws_label, {54, sy - 1, side_w - 94, 20}, {
+			box = .None, color = t.text_primary, font_size = 15, align = .Left, valign = .Middle, inset = 0,
 		})
 		if has_multi_ws {
-			add_button(app, &c, ID_WS_SWITCH_BTN, "sidebar.switch_ws", "⇄", {side_w - 42, sy, 28, 24}, {
-				fill = t.bg_surface, hover = t.bg_hover, text = t.text_secondary, corner_radius = 6, font_size = 13,
+			add_button(app, &c, ID_WS_SWITCH_BTN, "sidebar.switch_ws", "⇄", {side_w - 38, sy + 4, 26, 24}, {
+				fill = t.bg_surface, hover = t.bg_hover, border = t.border, text = t.text_secondary, corner_radius = 6, font_size = 12,
 			})
 		}
-		sy += 24
-		add_label(app, &c, ID_WS_STATUS, "sidebar.ws_status", ws_stat_s, {14, sy, side_w - 28, 18}, {
-			box = .None, color = ws_col, font_size = 11, align = .Left, valign = .Middle, inset = 0,
+		add_rect(app, &c, ID_WS_STATUS_DOT, "sidebar.ws_dot", {55, sy + 23, 7, 7}, ws_col, radius = 4)
+		add_label(app, &c, ID_WS_STATUS, "sidebar.ws_status", ws_stat_s, {66, sy + 17, side_w - 84, 20}, {
+			box = .None, color = t.text_muted, font_size = 11, align = .Left, valign = .Middle, inset = 0,
 		})
-		sy += 26
+		sy += 48
 
 		// Quick navigation rows: Threads, Activity, Later.
-		th_lbl := fmt.bprintf(app.nav_threads_buf[:], "Threads (%d)", th_count) if th_count > 0 else "Threads"
-		act_lbl := fmt.bprintf(app.nav_activity_buf[:], "Activity (%d)", act_count) if act_count > 0 else "Activity"
-		lat_lbl := fmt.bprintf(app.nav_later_buf[:], "Later (%d)", bm_count) if bm_count > 0 else "Later"
+		th_lbl := fmt.bprintf(app.nav_threads_buf[:], "💬  Threads (%d)", th_count) if th_count > 0 else "💬  Threads"
+		act_lbl := fmt.bprintf(app.nav_activity_buf[:], "🔔  Activity (%d)", act_count) if act_count > 0 else "🔔  Activity"
+		lat_lbl := fmt.bprintf(app.nav_later_buf[:], "🔖  Later (%d)", bm_count) if bm_count > 0 else "🔖  Later"
 
 		th_bg := app.right_panel == .Threads ? t.bg_active : t.bg_sidebar
 		act_bg := app.right_panel == .Activity ? t.bg_active : t.bg_sidebar
 		lat_bg := app.right_panel == .Later ? t.bg_active : t.bg_sidebar
 
-		add_button(app, &c, ID_NAV_THREADS, "nav.threads", th_lbl, {10, sy, side_w - 20, 28}, {
+		add_button(app, &c, ID_NAV_THREADS, "nav.threads", th_lbl, {10, sy, side_w - 20, 30}, {
 			fill = th_bg, hover = t.bg_hover, border = th_bg,
-			text = app.right_panel == .Threads ? t.text_primary : t.text_secondary, corner_radius = 6, font_size = 13, align = .Left, inset = 10,
+			text = app.right_panel == .Threads ? t.text_primary : t.text_secondary, corner_radius = 7, font_size = 13, align = .Left, inset = 10,
 		})
-		sy += 30
-		add_button(app, &c, ID_NAV_ACTIVITY, "nav.activity", act_lbl, {10, sy, side_w - 20, 28}, {
+		sy += 32
+		add_button(app, &c, ID_NAV_ACTIVITY, "nav.activity", act_lbl, {10, sy, side_w - 20, 30}, {
 			fill = act_bg, hover = t.bg_hover, border = act_bg,
-			text = app.right_panel == .Activity ? t.text_primary : t.text_secondary, corner_radius = 6, font_size = 13, align = .Left, inset = 10,
+			text = app.right_panel == .Activity ? t.text_primary : t.text_secondary, corner_radius = 7, font_size = 13, align = .Left, inset = 10,
 		})
-		sy += 30
-		add_button(app, &c, ID_NAV_LATER, "nav.later", lat_lbl, {10, sy, side_w - 20, 28}, {
+		sy += 32
+		add_button(app, &c, ID_NAV_LATER, "nav.later", lat_lbl, {10, sy, side_w - 20, 30}, {
 			fill = lat_bg, hover = t.bg_hover, border = lat_bg,
-			text = app.right_panel == .Later ? t.text_primary : t.text_secondary, corner_radius = 6, font_size = 13, align = .Left, inset = 10,
+			text = app.right_panel == .Later ? t.text_primary : t.text_secondary, corner_radius = 7, font_size = 13, align = .Left, inset = 10,
 		})
-		sy += 38
+		sy += 42
 
-		max_sy := win.height - 70
-		// Helper to emit a channel row into the sidebar.
+		max_sy := win.height - 74
+
 		emit_sidebar_ch := proc(
 			app: ^Desktop_App,
 			c: ^Builder_Cursor,
@@ -672,15 +799,16 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 			app.sidebar_ch_count += 1
 
 			is_active := ch.id == app.client_state.active_channel_id
+			is_dm := ch.kind == "dm" || ch.kind == "group_dm"
 			unread := app.client_state.unread_by_channel[ch.id]
 			muted := app.client_state.notif_level_by_channel[ch.id] == "muted"
 			prefix := "# "
 			if ch.kind == "private" {
 				prefix = "🔒 "
-			} else if ch.kind == "dm" || ch.kind == "group_dm" {
-				prefix = "● "
+			} else if is_dm {
+				prefix = "    " // space reserved for crisp presence circle graphic
 			}
-			star_p := "★ " if is_starred else ""
+			star_p := "★ " if (is_starred && !is_dm) else ""
 			mute_s := " (muted)" if muted else ""
 			lbl: string
 			if unread > 0 && !muted {
@@ -690,17 +818,33 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 			}
 			txt_col := t.text_primary if (is_active || unread > 0) else (t.text_muted if muted else t.text_secondary)
 			row_bg := is_active ? t.bg_active : t.bg_sidebar
-			add_button(app, c, ID_SIDEBAR_CH_BASE + dagda.Object_Id(slot), "sidebar.channel", lbl, {10, sy^, side_w - 20, 28}, {
+			add_button(app, c, ID_SIDEBAR_CH_BASE + dagda.Object_Id(slot), "sidebar.channel", lbl, {10, sy^, side_w - 20, 29}, {
 				fill          = row_bg,
 				hover         = t.bg_hover,
 				border        = row_bg,
 				text          = txt_col,
-				corner_radius = 6,
+				corner_radius = 7,
 				font_size     = 13,
 				align         = .Left,
-				inset         = 10,
+				inset         = 12,
 			})
-			sy^ += 30
+			if is_active {
+				// Crisp 3pt left indigo indicator bar.
+				add_rect(app, c, ID_ACTIVE_CH_BAR, "sidebar.active_bar", {10, sy^ + 5, 3, 19}, t.accent, radius = 2)
+			}
+			if is_dm {
+				// Check whether the peer actor is online.
+				peer_on := false
+				for a in app.client_state.actors {
+					if a.id != app.client_state.me.id && (a.display_name == ch.name || a.handle == ch.name) {
+						peer_on = app.client_state.online_actor_ids[a.id]
+						break
+					}
+				}
+				dot_col := t.online_green if peer_on else t.text_muted
+				add_rect(app, c, ID_SIDEBAR_DOT_BASE + dagda.Object_Id(slot), "sidebar.dm_dot", {22, sy^ + 11, 8, 8}, dot_col, radius = 4)
+			}
+			sy^ += 31
 		}
 
 		// Starred section.
@@ -712,7 +856,7 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 			}
 		}
 		if has_starred && sy + 52 < max_sy {
-			add_label(app, &c, ID_SECTION_STARRED, "sidebar.section", "STARRED", {14, sy, side_w - 28, 18}, {
+			add_label(app, &c, ID_SECTION_STARRED, "sidebar.section", "STARRED", {16, sy, side_w - 32, 18}, {
 				box = .None, color = t.text_muted, font_size = 11, align = .Left, valign = .Middle, inset = 0,
 			})
 			sy += 20
@@ -721,12 +865,12 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 					emit_sidebar_ch(app, &c, ch, &sy, side_w, max_sy, true)
 				}
 			}
-			sy += 8
+			sy += 10
 		}
 
 		// Channels section.
 		if sy + 48 < max_sy {
-			add_label(app, &c, ID_SECTION_CHANNELS, "sidebar.section", "CHANNELS", {14, sy, side_w - 28, 18}, {
+			add_label(app, &c, ID_SECTION_CHANNELS, "sidebar.section", "CHANNELS", {16, sy, side_w - 32, 18}, {
 				box = .None, color = t.text_muted, font_size = 11, align = .Left, valign = .Middle, inset = 0,
 			})
 			sy += 20
@@ -735,7 +879,7 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 					emit_sidebar_ch(app, &c, ch, &sy, side_w, max_sy, false)
 				}
 			}
-			sy += 8
+			sy += 10
 		}
 
 		// Direct Messages section.
@@ -747,7 +891,7 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 			}
 		}
 		if has_dms && sy + 48 < max_sy {
-			add_label(app, &c, ID_SECTION_DMS, "sidebar.section", "DIRECT MESSAGES", {14, sy, side_w - 28, 18}, {
+			add_label(app, &c, ID_SECTION_DMS, "sidebar.section", "DIRECT MESSAGES", {16, sy, side_w - 32, 18}, {
 				box = .None, color = t.text_muted, font_size = 11, align = .Left, valign = .Middle, inset = 0,
 			})
 			sy += 20
@@ -759,14 +903,18 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 		}
 		sync.mutex_unlock(&app.client_state.mu)
 
-		// Bottom current-user status card.
-		me_y := win.height - 56
-		add_rect(app, &c, ID_ME_PILL_BG, "sidebar.me_card", {10, me_y, side_w - 20, 46}, t.bg_surface, t.border, 1, 8)
-		add_rect(app, &c, ID_ME_DOT, "sidebar.me_dot", {20, me_y + 18, 10, 10}, t.online_green, radius = 5)
-		add_label(app, &c, ID_ME_NAME, "sidebar.me_name", me_name_s, {38, me_y + 5, side_w - 56, 18}, {
+		// Bottom current-user profile card with circular initials avatar + ringed presence dot.
+		me_y := win.height - 62
+		add_rect(app, &c, ID_ME_PILL_BG, "sidebar.me_card", {10, me_y, side_w - 20, 50}, t.bg_surface, t.border, 1, 10)
+		add_rect(app, &c, ID_ME_AVATAR_BG, "sidebar.me_avatar", {18, me_y + 10, 30, 30}, avatar_color_for_name(me_display), radius = 15)
+		add_label(app, &c, ID_ME_AVATAR_TXT, "sidebar.me_initials", me_init_s, {18, me_y + 10, 30, 30}, {
+			box = .None, color = {255, 255, 255, 255}, font_size = 12, align = .Center, valign = .Middle, inset = 0,
+		})
+		add_rect(app, &c, ID_ME_DOT, "sidebar.me_dot", {39, me_y + 31, 10, 10}, t.online_green, t.bg_surface, 2, 5)
+		add_label(app, &c, ID_ME_NAME, "sidebar.me_name", me_name_s, {56, me_y + 7, side_w - 74, 18}, {
 			box = .None, color = t.text_primary, font_size = 13, align = .Left, valign = .Middle, inset = 0,
 		})
-		add_label(app, &c, ID_ME_STATUS, "sidebar.me_status", me_stat_s, {38, me_y + 23, side_w - 56, 16}, {
+		add_label(app, &c, ID_ME_STATUS, "sidebar.me_status", me_stat_s, {56, me_y + 26, side_w - 74, 16}, {
 			box = .None, color = t.text_muted, font_size = 11, align = .Left, valign = .Middle, inset = 0,
 		})
 	}
@@ -783,51 +931,54 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 	add_rect(app, &c, ID_BG_HEADER, "header.bg", {main_x, top_y, main_w, HEADER_H}, t.bg_header)
 	add_rect(app, &c, ID_DIVIDER_HEADER, "header.divider", {main_x, top_y + HEADER_H - 1, main_w, 1}, t.border)
 
+	// Header action buttons (right-aligned, compact-aware).
+	bx := main_x + main_w - 16
+	bx -= 58
+	add_button(app, &c, ID_BTN_JAM, "header.jam", "Jam", {bx, top_y + 14, 58, 30}, {
+		fill = t.accent, hover = t.accent_hover, border = t.accent, text = {255, 255, 255, 255}, corner_radius = 8, font_size = 13,
+	})
+	bx -= 74
+	add_button(app, &c, ID_BTN_SEARCH, "header.search", "Search", {bx, top_y + 14, 66, 30}, {
+		fill = app.right_panel == .Search ? t.bg_active : t.bg_surface, hover = t.bg_hover, border = t.border,
+		text = t.text_primary, corner_radius = 8, font_size = 13,
+	})
+	bx -= 60
+	add_button(app, &c, ID_BTN_PINS, "header.pins", "Pins", {bx, top_y + 14, 52, 30}, {
+		fill = app.right_panel == .Pins ? t.bg_active : t.bg_surface, hover = t.bg_hover, border = t.border,
+		text = t.text_primary, corner_radius = 8, font_size = 13,
+	})
+	bx -= 44
+	add_button(app, &c, ID_BTN_STAR, "header.star", is_starred ? "★" : "☆", {bx, top_y + 14, 36, 30}, {
+		fill = t.bg_surface, hover = t.bg_hover, border = t.border,
+		text = is_starred ? t.amber_star : t.text_secondary, corner_radius = 8, font_size = 15,
+	})
+	if main_w >= 460 {
+		sw_lbl := "⌘K" when ODIN_OS == .Darwin else "Ctrl+K"
+		sw_w: f32 = 40 when ODIN_OS == .Darwin else 56
+		bx -= sw_w + 8
+		add_button(app, &c, ID_BTN_SWITCHER, "header.switcher", sw_lbl, {bx, top_y + 14, sw_w, 30}, {
+			fill = t.bg_surface, hover = t.bg_hover, border = t.border,
+			text = t.text_secondary, corner_radius = 8, font_size = 12,
+		})
+	}
+
+	hdr_text_w := max(bx - (main_x + 20) - 12, 100)
 	ch_hdr := fmt.bprintf(app.ch_title_buf[:], "# %s", has_active ? active_ch.name : "general")
-	ch_top := fmt.bprintf(app.ch_topic_buf[:], "%s", has_active ? active_ch.topic : "")
-	add_label(app, &c, ID_CH_TITLE, "channel.title", ch_hdr, {main_x + 18, top_y + 7, max(main_w - 310, 120), 22}, {
+	ch_top := fmt.bprintf(app.ch_topic_buf[:], "%s", has_active ? truncate_preview(active_ch.topic, int(hdr_text_w / 7)) : "")
+	add_label(app, &c, ID_CH_TITLE, "channel.title", ch_hdr, {main_x + 20, top_y + 9, hdr_text_w, 22}, {
 		box = .None, color = t.text_primary, font_size = 16, align = .Left, valign = .Middle, inset = 0,
 	})
 	if ch_top != "" {
-		add_label(app, &c, ID_CH_TOPIC, "channel.topic", ch_top, {main_x + 18, top_y + 29, max(main_w - 310, 120), 18}, {
+		add_label(app, &c, ID_CH_TOPIC, "channel.topic", ch_top, {main_x + 20, top_y + 32, hdr_text_w, 18}, {
 			box = .None, color = t.text_muted, font_size = 12, align = .Left, valign = .Middle, inset = 0,
 		})
 	}
 
-	// Header action buttons (right aligned).
-	bx := main_x + main_w - 14
-	bx -= 58
-	add_button(app, &c, ID_BTN_JAM, "header.jam", "Jam", {bx, top_y + 12, 58, 30}, {
-		fill = t.accent, hover = t.accent_hover, text = {255, 255, 255, 255}, corner_radius = 7, font_size = 13,
-	})
-	bx -= 74
-	add_button(app, &c, ID_BTN_SEARCH, "header.search", "Search", {bx, top_y + 12, 66, 30}, {
-		fill = app.right_panel == .Search ? t.bg_active : t.bg_surface, hover = t.bg_hover, border = t.border,
-		text = t.text_primary, corner_radius = 7, font_size = 13,
-	})
-	bx -= 60
-	add_button(app, &c, ID_BTN_PINS, "header.pins", "Pins", {bx, top_y + 12, 52, 30}, {
-		fill = app.right_panel == .Pins ? t.bg_active : t.bg_surface, hover = t.bg_hover, border = t.border,
-		text = t.text_primary, corner_radius = 7, font_size = 13,
-	})
-	bx -= 44
-	add_button(app, &c, ID_BTN_STAR, "header.star", is_starred ? "★" : "☆", {bx, top_y + 12, 36, 30}, {
-		fill = t.bg_surface, hover = t.bg_hover, border = t.border,
-		text = is_starred ? t.amber_star : t.text_secondary, corner_radius = 7, font_size = 15,
-	})
-	sw_lbl := "⌘K" when ODIN_OS == .Darwin else "Ctrl+K"
-	sw_w: f32 = 38 when ODIN_OS == .Darwin else 54
-	bx -= sw_w + 8
-	add_button(app, &c, ID_BTN_SWITCHER, "header.switcher", sw_lbl, {bx, top_y + 12, sw_w, 30}, {
-		fill = t.bg_surface, hover = t.bg_hover, border = t.border,
-		text = t.text_secondary, corner_radius = 7, font_size = 12,
-	})
-
-	// Optional status toast bar directly below header.
+	// Optional status toast bar or Load Older bar.
 	tl_top := top_y + HEADER_H
 	if banner != "" {
-		add_rect(app, &c, ID_TOAST_BAR, "status.bar", {main_x + 16, tl_top + 6, main_w - 32, 26}, t.accent_soft, t.accent, 1, 6)
-		add_label(app, &c, ID_TOAST_LABEL, "status.text", banner, {main_x + 24, tl_top + 6, main_w - 48, 26}, {
+		add_rect(app, &c, ID_TOAST_BAR, "status.bar", {main_x + 16, tl_top + 6, main_w - 32, 26}, t.accent_soft, t.accent, 1, 7)
+		add_label(app, &c, ID_TOAST_LABEL, "status.text", banner, {main_x + 26, tl_top + 6, main_w - 52, 26}, {
 			box = .None, color = t.text_primary, font_size = 12, align = .Left, valign = .Middle, inset = 0,
 		})
 		tl_top += 36
@@ -841,10 +992,10 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 
 	// 3. Variable-Height Virtualized Message Timeline (#340, #339, #341, #342).
 	tl_vp := dagda.Rect{
-		x      = main_x + 12,
+		x      = main_x + 8,
 		y      = tl_top + 4,
-		width  = main_w - 24,
-		height = max(win.height - COMPOSER_H - tl_top - 12, 120),
+		width  = main_w - 16,
+		height = max(win.height - COMPOSER_H - tl_top - 10, 120),
 	}
 
 	vspec := dagda.Virtual_List_Spec{
@@ -859,11 +1010,11 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 		anchor_on_prepend    = true,
 	}
 
-	card_w := max(tl_vp.width - 18, 220)
-	if app.last_timeline_w > 0 && math.abs(card_w - app.last_timeline_w) > 1 {
+	row_w := max(tl_vp.width - 16, 220)
+	if app.last_timeline_w > 0 && math.abs(row_w - app.last_timeline_w) > 1 {
 		sdlhost.scroll_invalidate_all(ID_SCROLL_TIMELINE)
 	}
-	app.last_timeline_w = card_w
+	app.last_timeline_w = row_w
 
 	vis := sdlhost.scroll_virtual_rows(ID_SCROLL_TIMELINE, tl_vp.height, vspec, overscan = 1)
 	vis_n := min(vis.count, MAX_VISIBLE_MSGS)
@@ -884,7 +1035,7 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 	}
 
 	if len(app.timeline_items) == 0 {
-		add_label(app, &c, ID_EMPTY_STATE, "timeline.empty", "No messages in this channel yet. Say hello below!", {tl_vp.x + 16, tl_vp.y + 24, tl_vp.width - 32, 28}, {
+		add_label(app, &c, ID_EMPTY_STATE, "timeline.empty", "No messages in this channel yet. Say hello below!", {tl_vp.x + 20, tl_vp.y + 24, tl_vp.width - 40, 28}, {
 			box = .None, color = t.text_muted, font_size = 14, align = .Left, valign = .Middle, inset = 0,
 		})
 	}
@@ -900,73 +1051,124 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 		rb.msg_id = item.msg.id
 		rb.channel_id = item.msg.channel_id
 
-		card_id := item.row_id
-		dot_id := ID_MSG_CARD_BASE + dagda.Object_Id(i * 6 + 0)
-		author_id := ID_MSG_CARD_BASE + dagda.Object_Id(i * 6 + 1)
-		meta_id := ID_MSG_CARD_BASE + dagda.Object_Id(i * 6 + 2)
-		body_id := ID_MSG_CARD_BASE + dagda.Object_Id(i * 6 + 3)
-		footer_id := ID_MSG_CARD_BASE + dagda.Object_Id(i * 6 + 4)
+		row_id := item.row_id
+		base := ID_MSG_CARD_BASE + dagda.Object_Id(i * 12)
+		pin_stripe_id := base + 0
+		avatar_bg_id  := base + 1
+		avatar_txt_id := base + 2
+		dot_id        := base + 3
+		author_id     := base + 4
+		meta_id       := base + 5
+		body_id       := base + 6
+		unfurl_bg_id  := base + 7
+		unfurl_bar_id := base + 8
+		unfurl_txt_id := base + 9
+		footer_id     := base + 10
+		hairline_id   := base + 11
 
 		rb.reply_btn_id = ID_MSG_ACTION_BASE + dagda.Object_Id(i * 4 + 0)
 		rb.pin_btn_id = ID_MSG_ACTION_BASE + dagda.Object_Id(i * 4 + 1)
 		rb.save_btn_id = ID_MSG_ACTION_BASE + dagda.Object_Id(i * 4 + 2)
 		rb.react_btn_id = ID_MSG_ACTION_BASE + dagda.Object_Id(i * 4 + 3)
 
-		card_h := max(h - 6, 68)
-		add_rect(app, &c, card_id, "message.card", {0, y, card_w, card_h}, t.bg_card, t.border, 1, 8)
-		append_scroll_child(app, &child_n, card_id)
+		// Airy Slack/Ando row background (subtle warm tint for pinned messages, clean bg_main otherwise).
+		row_bg := t.bg_main
+		if item.is_pinned {
+			row_bg = t.is_dark ? dagda.Color{27, 29, 39, 255} : dagda.Color{254, 252, 243, 255}
+		}
+		add_rect(app, &c, row_id, "message.row", {0, y, row_w, max(h - 1, 64)}, row_bg, radius = item.is_pinned ? 8 : 0)
+		append_scroll_child(app, &child_n, row_id)
 
-		// Online presence dot + author + timestamp.
-		dot_col := t.online_green if item.online else t.text_muted
-		add_rect(app, &c, dot_id, "message.presence", {12, y + 11, 8, 8}, dot_col, radius = 4)
-		append_scroll_child(app, &child_n, dot_id)
+		if item.is_pinned {
+			add_rect(app, &c, pin_stripe_id, "message.pin_stripe", {0, y + 6, 3, max(h - 14, 40)}, t.amber_star, radius = 2)
+			append_scroll_child(app, &child_n, pin_stripe_id)
+		}
 
-		author_s := fmt.bprintf(rb.author_buf[:], "%s", item.author)
-		add_label(app, &c, author_id, "message.author", author_s, {26, y + 5, 220, 20}, {
-			box = .None, color = t.text_primary, font_size = 13, align = .Left, valign = .Middle, inset = 0,
+		// 34x34 circular author avatar + overlapping online green dot.
+		av_x: f32 = 14
+		av_y := y + 11
+		init_s := format_initials(rb.initials_buf[:], item.author)
+		add_rect(app, &c, avatar_bg_id, "message.avatar", {av_x, av_y, 34, 34}, avatar_color_for_name(item.author), radius = 17)
+		append_scroll_child(app, &child_n, avatar_bg_id)
+		add_label(app, &c, avatar_txt_id, "message.initials", init_s, {av_x, av_y, 34, 34}, {
+			box = .None, color = {255, 255, 255, 255}, font_size = 13, align = .Center, valign = .Middle, inset = 0,
 		})
+		append_scroll_child(app, &child_n, avatar_txt_id)
+		if item.online {
+			add_rect(app, &c, dot_id, "message.presence", {av_x + 24, av_y + 24, 10, 10}, t.online_green, row_bg, 2, 5)
+			append_scroll_child(app, &child_n, dot_id)
+		}
+
+		// Bold author name + dynamically positioned timestamp right next to it.
+		// Styled labels apply 16pt horizontal field padding on each side, so expand by (-16, +32)
+		// to keep the author text dead-flush at content_x with zero right-edge clipping.
+		content_x: f32 = 60
+		content_w := max(row_w - content_x - 16, 160)
+		author_s := fmt.bprintf(rb.author_buf[:], "%s", item.author)
+		bold_w := math.ceil(sdlhost.measure_text(author_s, 14).width * 1.12) + 8
+		author_w := min(bold_w, max(content_w - 220, 110))
+		add_label(app, &c, author_id, "message.author", author_s, {content_x - 16, y + 7, author_w + 32, 24}, {
+			box = .None, color = t.text_primary, font_size = 14, align = .Left, valign = .Middle, inset = 0,
+		}, rich = true)
 		append_scroll_child(app, &child_n, author_id)
+		if len(author_s) > 0 && c.styled_n < MAX_STYLED_TEXTS {
+			rb.author_span[0] = {start = 0, end = len(author_s), style = {bold = true, color = t.text_primary}}
+			app.styled_texts[c.styled_n] = {id = author_id, spans = rb.author_span[:]}
+			c.styled_n += 1
+		}
 
 		ts_tmp: [16]u8
 		ts_str := format_unix_hhmm(ts_tmp[:], item.msg.created_at)
-		edited_s := " (edited)" if item.msg.edited_at > 0 else ""
+		edited_s := " · edited" if item.msg.edited_at > 0 else ""
+		pin_s := " · 📌 Pinned" if item.is_pinned else ""
 		bcast_s := " · also in thread" if item.msg.also_send_to_channel else ""
-		meta_s := fmt.bprintf(rb.meta_buf[:], "%s%s%s", ts_str, edited_s, bcast_s)
-		add_label(app, &c, meta_id, "message.meta", meta_s, {250, y + 5, max(card_w - 430, 80), 20}, {
+		meta_s := fmt.bprintf(rb.meta_buf[:], "%s%s%s%s", ts_str, edited_s, pin_s, bcast_s)
+		meta_x := content_x + author_w + 2
+		meta_w := max(row_w - meta_x - 188, 60)
+		add_label(app, &c, meta_id, "message.meta", meta_s, {meta_x, y + 10, meta_w, 20}, {
 			box = .None, color = t.text_muted, font_size = 11, align = .Left, valign = .Middle, inset = 0,
 		})
 		append_scroll_child(app, &child_n, meta_id)
 
-		// Compact hover/quick action buttons at top-right of message card.
-		ax := card_w - 8
-		ax -= 34
-		add_button(app, &c, rb.react_btn_id, "message.react", "👍", {ax, y + 4, 30, 20}, {
-			fill = t.bg_surface, hover = t.bg_hover, text = t.text_secondary, corner_radius = 4, font_size = 11,
+		// Quiet borderless message action pills at top-right.
+		ax := row_w - 10
+		ax -= 30
+		add_button(app, &c, rb.react_btn_id, "message.react", "👍", {ax, y + 8, 28, 22}, {
+			fill = row_bg, hover = t.bg_hover, border = row_bg, text = t.text_secondary, corner_radius = 6, font_size = 12,
 		})
 		append_scroll_child(app, &child_n, rb.react_btn_id)
 		ax -= 46
-		add_button(app, &c, rb.save_btn_id, "message.save", item.is_saved ? "Saved" : "Save", {ax, y + 4, 42, 20}, {
-			fill = item.is_saved ? t.accent_soft : t.bg_surface, hover = t.bg_hover, text = t.text_secondary, corner_radius = 4, font_size = 11,
+		save_bg := item.is_saved ? t.accent_soft : row_bg
+		add_button(app, &c, rb.save_btn_id, "message.save", item.is_saved ? "Saved" : "Save", {ax, y + 8, 44, 22}, {
+			fill = save_bg, hover = t.bg_hover, border = save_bg, text = item.is_saved ? t.accent_hover : t.text_muted, corner_radius = 6, font_size = 11,
 		})
 		append_scroll_child(app, &child_n, rb.save_btn_id)
-		ax -= 40
-		add_button(app, &c, rb.pin_btn_id, "message.pin", item.is_pinned ? "Pinned" : "Pin", {ax, y + 4, 36, 20}, {
-			fill = item.is_pinned ? t.accent_soft : t.bg_surface, hover = t.bg_hover, text = t.text_secondary, corner_radius = 4, font_size = 11,
+		ax -= 44
+		pin_bg := item.is_pinned ? t.accent_soft : row_bg
+		add_button(app, &c, rb.pin_btn_id, "message.pin", item.is_pinned ? "Pinned" : "Pin", {ax, y + 8, 42, 22}, {
+			fill = pin_bg, hover = t.bg_hover, border = pin_bg, text = item.is_pinned ? t.amber_star : t.text_muted, corner_radius = 6, font_size = 11,
 		})
 		append_scroll_child(app, &child_n, rb.pin_btn_id)
 		ax -= 52
-		add_button(app, &c, rb.reply_btn_id, "message.reply", "Thread", {ax, y + 4, 48, 20}, {
-			fill = t.bg_surface, hover = t.bg_hover, text = t.text_secondary, corner_radius = 4, font_size = 11,
+		add_button(app, &c, rb.reply_btn_id, "message.reply", "Thread", {ax, y + 8, 50, 22}, {
+			fill = row_bg, hover = t.bg_hover, border = row_bg, text = t.text_muted, corner_radius = 6, font_size = 11,
 		})
 		append_scroll_child(app, &child_n, rb.reply_btn_id)
 
-		// Selectable, copyable message body (#341) with inline links/mentions/formatting (#342).
-		body_s := fmt.bprintf(rb.body_buf[:], "%s", item.msg.body)
-		has_footer := item.msg.reply_count > 0 || len(item.reactions) > 0 || len(item.msg.unfurls) > 0
-		body_h := max(card_h - (has_footer ? 50 : 30), 22)
-		add_label(app, &c, body_id, "message.body", body_s, {12, y + 26, card_w - 24, body_h}, {
+		// Rich Markdown-stripped selectable message body (#341, #342).
+		// Selectable/rich labels apply 16pt horizontal + 12pt vertical field padding,
+		// so offset bounds by (-16, -12, +32, +24) so line 1 starts flush at (content_x, y+32).
+		body_s := format_and_parse_message_body(app, body_id, item.msg.body, rb, &c.link_n)
+		has_unfurl := len(item.msg.unfurls) > 0
+		has_footer := item.msg.reply_count > 0 || len(item.reactions) > 0
+		unfurl_h: f32 = has_unfurl ? 54 : 0
+		footer_h: f32 = has_footer ? 26 : 0
+		vis_h := max(h - 32 - unfurl_h - footer_h - 16, 24)
+		body_h := vis_h + 24
+
+		add_label(app, &c, body_id, "message.body", body_s, {content_x - 16, y + 20, content_w + 32, body_h}, {
 			box = .None, color = t.text_primary, font_size = 15, align = .Left, valign = .Top, inset = 0,
-		})
+		}, rich = true)
 		append_scroll_child(app, &child_n, body_id)
 		if c.sel_n < MAX_SELECTABLE {
 			app.selectable_targets[c.sel_n] = body_id
@@ -976,30 +1178,45 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 			app.wrap_targets[c.wrap_n] = body_id
 			c.wrap_n += 1
 		}
-		parse_message_inline_runs(app, body_id, body_s, rb, &c.link_n)
 		if rb.span_count > 0 && c.styled_n < MAX_STYLED_TEXTS {
 			app.styled_texts[c.styled_n] = {id = body_id, spans = rb.spans[:rb.span_count]}
 			c.styled_n += 1
 		}
 
-		// Footer strip: reactions, reply count, unfurl title.
+		cur_sub_y := y + 32 + vis_h + 4
+
+		// Open Graph Link Unfurl Card with 3pt indigo left quote bar.
+		if has_unfurl {
+			u := item.msg.unfurls[0]
+			uw := min(content_w, 460)
+			add_rect(app, &c, unfurl_bg_id, "message.unfurl_card", {content_x, cur_sub_y + 2, uw, 44}, t.bg_card, t.border, 1, 8)
+			append_scroll_child(app, &child_n, unfurl_bg_id)
+			add_rect(app, &c, unfurl_bar_id, "message.unfurl_bar", {content_x, cur_sub_y + 2, 3, 44}, t.accent, radius = 2)
+			append_scroll_child(app, &child_n, unfurl_bar_id)
+			utitle := fmt.bprintf(rb.unfurl_title[:], "🔗  %s", truncate_preview(u.title != "" ? u.title : u.url, 56))
+			add_label(app, &c, unfurl_txt_id, "message.unfurl_title", utitle, {content_x + 12, cur_sub_y + 4, uw - 20, 40}, {
+				box = .None, color = t.link_fg, font_size = 13, align = .Left, valign = .Middle, inset = 0,
+			})
+			append_scroll_child(app, &child_n, unfurl_txt_id)
+			cur_sub_y += 54
+		}
+
+		// Reaction & reply summary strip.
 		if has_footer {
-			unfurl_s := ""
-			if len(item.msg.unfurls) > 0 {
-				u := item.msg.unfurls[0]
-				unfurl_s = fmt.tprintf("🔗 %s", u.title != "" ? u.title : u.url)
-			}
 			rep_s := item.msg.reply_count > 0 ? fmt.tprintf("💬 %d %s", item.msg.reply_count, item.msg.reply_count == 1 ? "reply" : "replies") : ""
-			parts := make([dynamic]string, 0, 3, context.temp_allocator)
+			parts := make([dynamic]string, 0, 2, context.temp_allocator)
 			if len(item.reactions) > 0 { append(&parts, item.reactions) }
 			if rep_s != "" { append(&parts, rep_s) }
-			if unfurl_s != "" { append(&parts, unfurl_s) }
-			ft := fmt.bprintf(rb.footer_buf[:], "%s", strings.join(parts[:], "   ·   ", context.temp_allocator))
-			add_label(app, &c, footer_id, "message.footer", ft, {12, y + card_h - 22, card_w - 24, 18}, {
+			ft := fmt.bprintf(rb.footer_buf[:], "%s", strings.join(parts[:], "    ·    ", context.temp_allocator))
+			add_label(app, &c, footer_id, "message.footer", ft, {content_x, cur_sub_y + 2, content_w, 20}, {
 				box = .None, color = t.accent_hover, font_size = 12, align = .Left, valign = .Middle, inset = 0,
 			})
 			append_scroll_child(app, &child_n, footer_id)
 		}
+
+		// Subtle 1px row hairline separator.
+		add_rect(app, &c, hairline_id, "message.hairline", {content_x, y + h - 1, max(row_w - content_x - 12, 80), 1}, t.border_subtle)
+		append_scroll_child(app, &child_n, hairline_id)
 	}
 
 	app.scroll_containers[0] = {
@@ -1014,40 +1231,40 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 	if !pinned && app.unread_below > 0 {
 		badge := fmt.bprintf(app.new_msgs_buf[:], "New messages (%d) ↓", app.unread_below)
 		add_button(app, &c, ID_BTN_NEW_MSGS, "timeline.new_messages", badge, {tl_vp.x + tl_vp.width - 176, tl_vp.y + tl_vp.height - 38, 160, 30}, {
-			fill = t.accent, hover = t.accent_hover, text = {255, 255, 255, 255}, corner_radius = 15, font_size = 12,
+			fill = t.accent, hover = t.accent_hover, border = t.accent, text = {255, 255, 255, 255}, corner_radius = 15, font_size = 12,
 		})
 	}
 
-	// 4. Composer Bar.
+	// 4. Clean Framed Composer Bar (single crisp border on editable field, matching Sign-In).
 	comp_y := win.height - COMPOSER_H
 	add_rect(app, &c, ID_BG_COMPOSER, "composer.bg", {main_x, comp_y, main_w, COMPOSER_H}, t.bg_header)
 	add_rect(app, &c, ID_DIVIDER_COMPOSER, "composer.divider", {main_x, comp_y, main_w, 1}, t.border)
 
-	add_el(app, &c, {info = {id = ID_COMPOSER_FIELD, role = "composer.input"}, kind = .Label, text = app.composer_text, bounds = {main_x + 16, comp_y + 9, main_w - 114, 42}})
-	add_button(app, &c, ID_COMPOSER_SEND, "composer.send", "Send", {main_x + main_w - 88, comp_y + 9, 72, 42}, {
-		fill = t.accent, hover = t.accent_hover, border = t.accent, text = {255, 255, 255, 255}, corner_radius = 8, font_size = 14,
+	add_el(app, &c, {info = {id = ID_COMPOSER_FIELD, role = "composer.input"}, kind = .Label, text = app.composer_text, bounds = {main_x + 16, comp_y + 12, main_w - 114, 44}})
+	add_button(app, &c, ID_COMPOSER_SEND, "composer.send", "Send", {main_x + main_w - 88, comp_y + 12, 72, 44}, {
+		fill = t.accent, hover = t.accent_hover, border = t.accent, text = {255, 255, 255, 255}, corner_radius = 8, font_size = 13,
 	})
 	hint_txt := "Enter to send · / commands · @ mentions · # channels · ⌘K switch · ⌘/ shortcuts" when ODIN_OS == .Darwin else "Enter to send · / commands · @ mentions · # channels · Ctrl+K switch · Ctrl+/ shortcuts"
-	add_label(app, &c, ID_COMPOSER_HINT, "composer.hint", hint_txt, {main_x + 18, comp_y + 54, main_w - 36, 18}, {
+	add_label(app, &c, ID_COMPOSER_HINT, "composer.hint", hint_txt, {main_x + 18, comp_y + 62, main_w - 36, 18}, {
 		box = .None, color = t.text_muted, font_size = 11, align = .Left, valign = .Middle, inset = 0,
 	})
 
 	// 5. Caret-anchored /, @, # Autocomplete Popover (#346).
 	refresh_composer_autocomplete(app)
 	if app.ac_count > 0 {
-		row_h: f32 = 28
-		row_pad: f32 = 4
-		pop_w: f32 = 220
+		row_h: f32 = 30
+		row_pad: f32 = 6
+		pop_w: f32 = 240
 		for k in 0 ..< app.ac_count {
 			lbl := strings.trim_right(string(app.ac_labels[k][:]), "\x00")
-			pop_w = max(pop_w, math.ceil(sdlhost.measure_text(lbl, 13).width) + 28)
+			pop_w = max(pop_w, math.ceil(sdlhost.measure_text(lbl, 13).width) + 32)
 		}
 		pop_w = min(pop_w, 420)
 		for k in 0 ..< app.ac_count {
 			pid := ID_POPOVER_ITEM_BASE + dagda.Object_Id(k)
 			lbl := strings.trim_right(string(app.ac_labels[k][:]), "\x00")
 			add_label(app, &c, pid, "autocomplete.option", lbl, {row_pad, row_pad + f32(k) * row_h, pop_w - 2 * row_pad, row_h}, {
-				box = .None, color = t.text_primary, font_size = 13, align = .Left, valign = .Middle, inset = 8,
+				box = .None, color = t.text_primary, font_size = 13, align = .Left, valign = .Middle, inset = 10,
 			})
 			app.ac_content[k] = pid
 		}
@@ -1064,7 +1281,7 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 		app.popovers[0] = {}
 	}
 
-	// 6. Optional Right Panel (Thread / Pins / Threads / Activity / Later / Search).
+	// 6. Optional Right Panel.
 	if app.right_panel != .None {
 		build_right_panel(app, &c, main_x + main_w, top_y, right_w, content_h)
 	}

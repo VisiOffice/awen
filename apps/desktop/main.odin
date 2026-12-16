@@ -292,7 +292,7 @@ on_handle :: proc(ud: rawptr, id: dagda.Object_Id, action: dagda.Action) -> bool
 	case ID_BTN_PINS:
 		app.right_panel = app.right_panel == .Pins ? .None : .Pins
 		return true
-	case ID_BTN_SEARCH, ID_MENU_SEARCH:
+	case ID_BTN_SEARCH, ID_MENU_SEARCH, ID_MENU_EDIT_FIND:
 		app.right_panel = app.right_panel == .Search ? .None : .Search
 		return true
 	case ID_BTN_JAM:
@@ -667,6 +667,9 @@ on_notification :: proc(ud: rawptr, ev: sdlhost.Notification_Event) -> bool {
 
 on_appearance :: proc(ud: rawptr, ap: dagda.System_Appearance) {
 	app := (^Desktop_App)(ud)
+	if app.theme_forced {
+		return
+	}
 	scheme := controls.Scheme.Dark
 	if ap.color_scheme == .Light {
 		scheme = .Light
@@ -681,6 +684,13 @@ keep_text_focus :: proc(_: rawptr, hit: sdlhost.Hover_Event) -> bool {
 on_ready :: proc(ud: rawptr, handle: sdlhost.Rebuild_Handle) {
 	app := (^Desktop_App)(ud)
 	app.rebuild_handle = handle
+	if !app.theme_forced {
+		ap := sdlhost.system_appearance()
+		if ap.color_scheme == .Light {
+			apply_scheme(app, .Light)
+			_ = sdlhost.request_rebuild(handle)
+		}
+	}
 	app.worker_thr = thread.create_and_start_with_data(app, worker_main)
 
 	// Auto-connect when CLI/env token was provided, else try OS credential store (#351).
@@ -704,6 +714,11 @@ init_menus_and_actions :: proc(app: ^Desktop_App) {
 		{info = {id = ID_MENU_SIGNOUT, role = "menu.signout"}, text = "&Sign Out", enabled = true},
 		{info = {id = ID_MENU_QUIT, role = "menu.quit"}, text = "&Quit Awen", enabled = true},
 	}
+	// On macOS (menu_bar = .Platform), Dagda merges standard Cut/Copy/Paste/Select All
+	// into the Edit menu alongside Find (#352).
+	app.edit_menu_items = {
+		{info = {id = ID_MENU_EDIT_FIND, role = "menu.find"}, text = "&Find in Workspace...", enabled = true},
+	}
 	app.view_menu_items = {
 		{info = {id = ID_MENU_SEARCH, role = "menu.search"}, text = "&Search Messages", enabled = true},
 		{info = {id = ID_MENU_THREADS, role = "menu.threads"}, text = "&Threads", enabled = true},
@@ -716,8 +731,25 @@ init_menus_and_actions :: proc(app: ^Desktop_App) {
 	}
 	app.menus = {
 		{text = "&Awen", items = app.app_menu_items[:]},
+		{text = "&Edit", items = app.edit_menu_items[:]},
 		{text = "&View", items = app.view_menu_items[:]},
 		{text = "&Help", items = app.help_menu_items[:]},
+	}
+	app.menu_shortcuts = {
+		{item_id = ID_MENU_EDIT_FIND, shortcut = .Find},
+	}
+	app.brand_stops = {
+		{position = 0.0, color = {99, 102, 241, 255}},  // Indigo #6366F1
+		{position = 1.0, color = {56, 189, 248, 255}},  // Sky    #38BDF8
+	}
+	brand_grad := dagda.Gradient{
+		kind          = .Linear,
+		angle_degrees = 135,
+		stops         = app.brand_stops[:],
+	}
+	app.gradients = {
+		{id = ID_SIGNIN_MARK_BG, gradient = brand_grad},
+		{id = ID_WS_MARK_BG,     gradient = brand_grad},
 	}
 
 	app.actions = {
@@ -836,8 +868,11 @@ main :: proc() {
 			app.initial_ws_id = app_argv[i]
 		} else if arg == "--theme" && i + 1 < len(app_argv) {
 			i += 1
+			app.theme_forced = true
 			if app_argv[i] == "light" {
 				scheme = .Light
+			} else {
+				scheme = .Dark
 			}
 		} else if arg == "--no-close-to-tray" {
 			app.close_to_tray = false
@@ -906,6 +941,7 @@ main :: proc() {
 		text_links               = app.text_links[:],
 		styled_texts             = app.styled_texts[:],
 		graphics                 = app.graphics[:],
+		gradients                = app.gradients[:],
 		label_styles             = app.label_styles[:],
 		button_styles            = app.button_styles[:],
 		scroll_containers        = app.scroll_containers[:],
@@ -914,6 +950,7 @@ main :: proc() {
 		menus                    = app.menus[:],
 		menu_bar                 = .Platform,
 		menu_checks              = app.menu_checks[:],
+		menu_shortcuts           = app.menu_shortcuts[:],
 		actions                  = app.actions[:],
 		on_action                = on_action,
 		action_controls          = app.action_controls[:],

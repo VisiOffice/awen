@@ -15,166 +15,259 @@ is_url_char :: proc(c: byte) -> bool {
 	return c > ' ' && c != '<' && c != '>' && c != '"' && c != '\'' && c != ')' && c != ']'
 }
 
-// Parses inline https:// links, @mentions, #channels (into Dagda Text_Link runs)
-// and ~~strikethrough~~ / *bold* / `code` (into Dagda Text_Style_Span runs).
-parse_message_inline_runs :: proc(
+// Strips inline Markdown delimiters (**bold**, ~~strike~~, _italic_, `code`) into
+// clean display text stored in dst_buf, records rich Text_Style_Span ranges, and
+// emits theme-aware clickable Text_Link runs for URLs, @mentions, and #channels.
+format_and_parse_message_body :: proc(
 	app: ^Desktop_App,
 	elem_id: dagda.Object_Id,
-	text: string,
+	raw: string,
 	row_buf: ^Msg_Row_Buf,
 	link_count: ^int,
-) {
+) -> string {
+	t := app.theme
 	row_buf.span_count = 0
-	n := len(text)
+
+	// Pass 1: strip Markdown syntax into row_buf.body_buf while recording style spans.
+	out_len := 0
+	write_slice :: proc(dst: []u8, out_len: ^int, src: string) -> (start, end: int) {
+		start = out_len^
+		avail := len(dst) - out_len^
+		n := min(len(src), avail)
+		if n > 0 {
+			copy(dst[out_len^:out_len^ + n], src[:n])
+			out_len^ += n
+		}
+		return start, out_len^
+	}
+
+	n := len(raw)
 	i := 0
-	for i < n {
-		// 1. https:// or http:// URLs
-		if (strings.has_prefix(text[i:], "https://") || strings.has_prefix(text[i:], "http://")) &&
-		   (i == 0 || text[i - 1] == ' ' || text[i - 1] == '\n' || text[i - 1] == '(') {
-			j := i
-			for j < n && is_url_char(text[j]) {
+	for i < n && out_len < len(row_buf.body_buf) {
+		// **bold**
+		if i + 4 < n && raw[i] == '*' && raw[i + 1] == '*' {
+			if end_rel := strings.index(raw[i + 2:], "**"); end_rel > 0 {
+				inner := raw[i + 2:i + 2 + end_rel]
+				s, e := write_slice(row_buf.body_buf[:], &out_len, inner)
+				if e > s && row_buf.span_count < MAX_SPANS_PER_MSG {
+					row_buf.spans[row_buf.span_count] = {
+						start = s,
+						end   = e,
+						style = {bold = true, color = t.text_primary},
+					}
+					row_buf.span_count += 1
+				}
+				i += 2 + end_rel + 2
+				continue
+			}
+		}
+
+		// ~~strikethrough~~
+		if i + 4 < n && raw[i] == '~' && raw[i + 1] == '~' {
+			if end_rel := strings.index(raw[i + 2:], "~~"); end_rel > 0 {
+				inner := raw[i + 2:i + 2 + end_rel]
+				s, e := write_slice(row_buf.body_buf[:], &out_len, inner)
+				if e > s && row_buf.span_count < MAX_SPANS_PER_MSG {
+					row_buf.spans[row_buf.span_count] = {
+						start = s,
+						end   = e,
+						style = {strikethrough = true, color = t.text_muted},
+					}
+					row_buf.span_count += 1
+				}
+				i += 2 + end_rel + 2
+				continue
+			}
+		}
+
+		// `inline code`
+		if raw[i] == '`' && i + 2 < n {
+			if end_rel := strings.index_byte(raw[i + 1:], '`'); end_rel > 0 {
+				inner := raw[i + 1:i + 1 + end_rel]
+				s, e := write_slice(row_buf.body_buf[:], &out_len, inner)
+				if e > s && row_buf.span_count < MAX_SPANS_PER_MSG {
+					row_buf.spans[row_buf.span_count] = {
+						start = s,
+						end   = e,
+						style = {
+							color       = t.code_fg,
+							background  = t.code_bg,
+							font_family = "monospace",
+						},
+					}
+					row_buf.span_count += 1
+				}
+				i += 1 + end_rel + 1
+				continue
+			}
+		}
+
+		// _italic_ (bounded by whitespace or start/end so snake_case isn't touched)
+		if raw[i] == '_' && i + 2 < n && (i == 0 || raw[i - 1] == ' ' || raw[i - 1] == '\n') {
+			if end_rel := strings.index_byte(raw[i + 1:], '_'); end_rel > 0 {
+				after := i + 1 + end_rel + 1
+				if after == n || raw[after] == ' ' || raw[after] == '\n' || raw[after] == '.' || raw[after] == ',' || raw[after] == '!' {
+					inner := raw[i + 1:i + 1 + end_rel]
+					s, e := write_slice(row_buf.body_buf[:], &out_len, inner)
+					if e > s && row_buf.span_count < MAX_SPANS_PER_MSG {
+						row_buf.spans[row_buf.span_count] = {
+							start = s,
+							end   = e,
+							style = {italic = true, color = t.text_secondary},
+						}
+						row_buf.span_count += 1
+					}
+					i = after
+					continue
+				}
+			}
+		}
+
+		row_buf.body_buf[out_len] = raw[i]
+		out_len += 1
+		i += 1
+	}
+
+	text := string(row_buf.body_buf[:out_len])
+
+	// Pass 2: detect clickable URLs, @mentions, and #channels on the clean display string.
+	m := len(text)
+	p := 0
+	for p < m {
+		if (strings.has_prefix(text[p:], "https://") || strings.has_prefix(text[p:], "http://")) &&
+		   (p == 0 || text[p - 1] == ' ' || text[p - 1] == '\n' || text[p - 1] == '(') {
+			j := p
+			for j < m && is_url_char(text[j]) {
 				j += 1
 			}
-			for j > i && (text[j - 1] == '.' || text[j - 1] == ',' || text[j - 1] == ';' || text[j - 1] == '!') {
+			for j > p && (text[j - 1] == '.' || text[j - 1] == ',' || text[j - 1] == ';' || text[j - 1] == '!') {
 				j -= 1
 			}
-			if j > i + 8 && link_count^ < MAX_TEXT_LINKS && app.inline_target_n < MAX_TEXT_LINKS {
+			if j > p + 8 && link_count^ < MAX_TEXT_LINKS && app.inline_target_n < MAX_TEXT_LINKS {
 				aid := ID_INLINE_LINK_BASE + dagda.Object_Id(app.inline_target_n)
 				app.inline_targets[app.inline_target_n] = {
 					action_id = aid,
 					kind      = .Url,
-					value     = text[i:j],
+					value     = text[p:j],
 				}
 				app.inline_target_n += 1
 				app.text_links[link_count^] = {
 					id          = elem_id,
-					start       = i,
+					start       = p,
 					end         = j,
 					action_id   = aid,
 					role        = "msg.link",
 					kind        = .Link,
-					style       = {color = dagda.Color{104, 184, 255, 255}, underline = true},
-					hover_style = {color = dagda.Color{165, 214, 255, 255}, underline = true},
+					style       = {color = t.link_fg, underline = true},
+					hover_style = {color = t.link_hover, underline = true},
 				}
 				link_count^ += 1
 			}
-			i = j
+			p = j
 			continue
 		}
 
-		// 2. @mentions
-		if text[i] == '@' && (i == 0 || text[i - 1] == ' ' || text[i - 1] == '\n' || text[i - 1] == '(') {
-			j := i + 1
-			for j < n && is_ident_char(text[j]) {
+		if text[p] == '@' && (p == 0 || text[p - 1] == ' ' || text[p - 1] == '\n' || text[p - 1] == '(') {
+			j := p + 1
+			for j < m && is_ident_char(text[j]) {
 				j += 1
 			}
-			for j > i + 1 && (text[j - 1] == '.' || text[j - 1] == '-') {
+			for j > p + 1 && (text[j - 1] == '.' || text[j - 1] == '-') {
 				j -= 1
 			}
-			if j > i + 1 && link_count^ < MAX_TEXT_LINKS && app.inline_target_n < MAX_TEXT_LINKS {
+			if j > p + 1 && link_count^ < MAX_TEXT_LINKS && app.inline_target_n < MAX_TEXT_LINKS {
 				aid := ID_INLINE_LINK_BASE + dagda.Object_Id(app.inline_target_n)
 				app.inline_targets[app.inline_target_n] = {
 					action_id = aid,
 					kind      = .Mention,
-					value     = text[i + 1:j],
+					value     = text[p + 1:j],
 				}
 				app.inline_target_n += 1
 				app.text_links[link_count^] = {
 					id          = elem_id,
-					start       = i,
+					start       = p,
 					end         = j,
 					action_id   = aid,
 					role        = "msg.mention",
 					kind        = .Entity,
-					style       = {color = dagda.Color{130, 232, 168, 255}, bold = true, background = dagda.Color{28, 62, 48, 255}},
-					hover_style = {underline = true, background = dagda.Color{38, 84, 65, 255}},
+					style       = {color = t.mention_fg, bold = true, background = t.mention_bg},
+					hover_style = {underline = true, background = t.mention_bg},
 				}
 				link_count^ += 1
 			}
-			i = j
+			p = j
 			continue
 		}
 
-		// 3. #channels
-		if text[i] == '#' && (i == 0 || text[i - 1] == ' ' || text[i - 1] == '\n' || text[i - 1] == '(') {
-			j := i + 1
-			for j < n && is_ident_char(text[j]) {
+		if text[p] == '#' && (p == 0 || text[p - 1] == ' ' || text[p - 1] == '\n' || text[p - 1] == '(') {
+			j := p + 1
+			for j < m && is_ident_char(text[j]) {
 				j += 1
 			}
-			for j > i + 1 && (text[j - 1] == '.' || text[j - 1] == '-') {
+			for j > p + 1 && (text[j - 1] == '.' || text[j - 1] == '-') {
 				j -= 1
 			}
-			if j > i + 1 && link_count^ < MAX_TEXT_LINKS && app.inline_target_n < MAX_TEXT_LINKS {
+			if j > p + 1 && link_count^ < MAX_TEXT_LINKS && app.inline_target_n < MAX_TEXT_LINKS {
 				aid := ID_INLINE_LINK_BASE + dagda.Object_Id(app.inline_target_n)
 				app.inline_targets[app.inline_target_n] = {
 					action_id = aid,
 					kind      = .Channel,
-					value     = text[i + 1:j],
+					value     = text[p + 1:j],
 				}
 				app.inline_target_n += 1
 				app.text_links[link_count^] = {
 					id          = elem_id,
-					start       = i,
+					start       = p,
 					end         = j,
 					action_id   = aid,
 					role        = "msg.channel",
 					kind        = .Entity,
-					style       = {color = dagda.Color{186, 174, 255, 255}, bold = true, background = dagda.Color{46, 42, 84, 255}},
-					hover_style = {underline = true, background = dagda.Color{64, 58, 112, 255}},
+					style       = {color = t.channel_fg, bold = true, background = t.channel_bg},
+					hover_style = {underline = true, background = t.channel_bg},
 				}
 				link_count^ += 1
 			}
-			i = j
+			p = j
 			continue
 		}
 
-		// 4. ~~strikethrough~~
-		if i + 4 < n && text[i] == '~' && text[i + 1] == '~' {
-			if end_rel := strings.index(text[i + 2:], "~~"); end_rel > 0 && row_buf.span_count < MAX_SPANS_PER_MSG {
-				end_idx := i + 2 + end_rel + 2
-				row_buf.spans[row_buf.span_count] = {
-					start = i,
-					end   = end_idx,
-					style = {strikethrough = true, color = app.theme.text_muted},
-				}
-				row_buf.span_count += 1
-				i = end_idx
+		p += 1
+	}
+
+	return text
+}
+
+// Computes plain-text length after stripping Markdown syntax for accurate virtual-list height estimation.
+strip_markdown_for_measure :: proc(raw: string, allocator := context.temp_allocator) -> string {
+	b := strings.builder_make(0, len(raw), allocator)
+	n := len(raw)
+	i := 0
+	for i < n {
+		if i + 4 < n && raw[i] == '*' && raw[i + 1] == '*' {
+			if rel := strings.index(raw[i + 2:], "**"); rel > 0 {
+				strings.write_string(&b, raw[i + 2:i + 2 + rel])
+				i += 2 + rel + 2
 				continue
 			}
 		}
-
-		// 5. **bold**
-		if i + 4 < n && text[i] == '*' && text[i + 1] == '*' {
-			if end_rel := strings.index(text[i + 2:], "**"); end_rel > 0 && row_buf.span_count < MAX_SPANS_PER_MSG {
-				end_idx := i + 2 + end_rel + 2
-				row_buf.spans[row_buf.span_count] = {
-					start = i,
-					end   = end_idx,
-					style = {bold = true, color = app.theme.text_primary},
-				}
-				row_buf.span_count += 1
-				i = end_idx
+		if i + 4 < n && raw[i] == '~' && raw[i + 1] == '~' {
+			if rel := strings.index(raw[i + 2:], "~~"); rel > 0 {
+				strings.write_string(&b, raw[i + 2:i + 2 + rel])
+				i += 2 + rel + 2
 				continue
 			}
 		}
-
-		// 6. `inline code`
-		if text[i] == '`' && i + 2 < n {
-			if end_rel := strings.index_byte(text[i + 1:], '`'); end_rel > 0 && row_buf.span_count < MAX_SPANS_PER_MSG {
-				end_idx := i + 1 + end_rel + 1
-				row_buf.spans[row_buf.span_count] = {
-					start = i,
-					end   = end_idx,
-					style = {color = dagda.Color{244, 180, 124, 255}},
-				}
-				row_buf.span_count += 1
-				i = end_idx
+		if raw[i] == '`' && i + 2 < n {
+			if rel := strings.index_byte(raw[i + 1:], '`'); rel > 0 {
+				strings.write_string(&b, raw[i + 1:i + 1 + rel])
+				i += 1 + rel + 1
 				continue
 			}
 		}
-
+		strings.write_byte(&b, raw[i])
 		i += 1
 	}
+	return strings.to_string(b)
 }
 
 // Detects active /, @, or # autocomplete token right before the composer caret.
@@ -183,7 +276,6 @@ detect_composer_token :: proc(text: string, caret: int) -> (kind: Autocomplete_K
 	if c == 0 {
 		return .None, -1, ""
 	}
-	// Leading /slash command (only at start of message with no whitespace yet).
 	if text[0] == '/' && strings.index_any(text[:c], " \t\n\r") < 0 {
 		return .Slash, 0, text[1:c]
 	}
