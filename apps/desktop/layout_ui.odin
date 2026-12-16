@@ -494,9 +494,11 @@ build_right_panel :: proc(app: ^Desktop_App, c: ^Builder_Cursor, x, y, w, h: f32
 	case .Activity:    title = "Activity"
 	case .Later:       title = "Saved for Later"
 	case .Search:      title = "Search"
-	case .Admin:       title = "Workspace & Agents"
-	case .New_Channel: title = "Create Channel"
-	case .New_DM:      title = "New Direct Message"
+	case .Admin:           title = "Workspace & Agents"
+	case .New_Channel:     title = "Create Channel"
+	case .New_DM:          title = "New Direct Message"
+	// #32 Channel Details
+	case .Channel_Details: title = "Channel Details"
 	}
 	title_s := fmt.bprintf(app.right_title_buf[:], "%s", title)
 	add_label(app, c, ID_RIGHT_TITLE, "panel.title", title_s, {x + 16, y + 13, w - 60, 32}, {
@@ -516,6 +518,11 @@ build_right_panel :: proc(app: ^Desktop_App, c: ^Builder_Cursor, x, y, w, h: f32
 	}
 	if app.right_panel == .New_DM {
 		build_new_dm_panel(app, c, x, y, w, h)
+		return
+	}
+	// #32 Channel Details
+	if app.right_panel == .Channel_Details {
+		build_channel_details_panel(app, c, x, y, w, h)
 		return
 	}
 
@@ -733,7 +740,7 @@ build_right_panel :: proc(app: ^Desktop_App, c: ^Builder_Cursor, x, y, w, h: f32
 			cur_y += 54
 			app.right_item_count += 1
 		}
-	case .None, .Thread, .Search, .Admin, .New_Channel, .New_DM:
+	case .None, .Thread, .Search, .Admin, .New_Channel, .New_DM, .Channel_Details:
 	}
 }
 
@@ -796,6 +803,9 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 		app.popovers[0] = {}
 		app.popovers[1] = {}
 		app.popovers[2] = {}
+		// #32 Channel Details
+		app.ch_det.notif_menu_open = false
+		app.popovers[3] = {}
 		app.scroll_containers[0] = {}
 		build_signin_screen(app, &c, win, top_y)
 		return {size = win, elements = app.elements[:c.el_n]}
@@ -1010,15 +1020,16 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 
 			lbl: string
 			btn_inset: f32 = 12
+			mute_sfx := " · muted" if muted else ""
 			if is_dm {
-				lbl = fmt.bprintf(app.sidebar_ch_labels[slot][:], "%s", ch.name)
+				lbl = fmt.bprintf(app.sidebar_ch_labels[slot][:], "%s%s", ch.name, mute_sfx)
 				btn_inset = 38
 			} else if is_private {
-				lbl = fmt.bprintf(app.sidebar_ch_labels[slot][:], "%s", ch.name)
+				lbl = fmt.bprintf(app.sidebar_ch_labels[slot][:], "%s%s", ch.name, mute_sfx)
 				btn_inset = 32
 			} else {
 				star_p := "★ " if is_starred else ""
-				lbl = fmt.bprintf(app.sidebar_ch_labels[slot][:], "%s#  %s", star_p, ch.name)
+				lbl = fmt.bprintf(app.sidebar_ch_labels[slot][:], "%s#  %s%s", star_p, ch.name, mute_sfx)
 			}
 
 			add_button(app, c, ID_SIDEBAR_CH_BASE + dagda.Object_Id(slot), "sidebar.channel", lbl, {side_x + 10, sy^, side_w - 20, 30}, {
@@ -1206,33 +1217,38 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 	add_rect(app, &c, ID_BG_HEADER, "header.bg", {main_x, top_y, main_w, HEADER_H}, t.bg_header)
 	add_rect(app, &c, ID_DIVIDER_HEADER, "header.divider", {main_x, top_y + HEADER_H - 1, main_w, 1}, t.border)
 
-	// Header action buttons (clean right-aligned Pins / Search / Jam; Star lives left next to channel title like Slack).
+	// Header action buttons (clean right-aligned Notifs / Details / Pins / Search / Jam; Star lives left next to channel title like Slack).
 	bx := main_x + main_w - 16
-	bx -= 58
-	add_button(app, &c, ID_BTN_JAM, "header.jam", "Jam", {bx, top_y + 14, 58, 30}, {
+	bx -= 54
+	add_button(app, &c, ID_BTN_JAM, "header.jam", "Jam", {bx, top_y + 14, 54, 30}, {
 		fill = t.accent, hover = t.accent_hover, border = t.accent, text = {255, 255, 255, 255}, corner_radius = 8, font_size = 13,
 	})
-	bx -= 74
-	add_button(app, &c, ID_BTN_SEARCH, "header.search", "Search", {bx, top_y + 14, 66, 30}, {
+	bx -= 68
+	add_button(app, &c, ID_BTN_SEARCH, "header.search", "Search", {bx, top_y + 14, 62, 30}, {
 		fill = app.right_panel == .Search ? t.bg_active : t.bg_surface, hover = t.bg_hover, border = t.border,
 		text = t.text_primary, corner_radius = 8, font_size = 13,
 	})
-	bx -= 60
-	add_button(app, &c, ID_BTN_PINS, "header.pins", "Pins", {bx, top_y + 14, 52, 30}, {
+	bx -= 54
+	add_button(app, &c, ID_BTN_PINS, "header.pins", "Pins", {bx, top_y + 14, 48, 30}, {
 		fill = app.right_panel == .Pins ? t.bg_active : t.bg_surface, hover = t.bg_hover, border = t.border,
 		text = t.text_primary, corner_radius = 8, font_size = 13,
 	})
+	// #32 Channel Details
+	bx = build_channel_header_extras(app, &c, bx, top_y, active_ch, has_active, &tip_n)
 
-	add_button(app, &c, ID_BTN_STAR, "header.star", is_starred ? "★" : "☆", {main_x + 14, top_y + 7, 26, 26}, {
+	add_button(app, &c, ID_BTN_STAR, "header.star", is_starred ? "★" : "☆", {main_x + 12, top_y + 7, 26, 26}, {
 		fill = t.bg_header, hover = t.bg_hover, border = t.bg_header,
 		text = is_starred ? t.amber_star : t.text_muted, corner_radius = 6, font_size = 15,
 	})
-	hdr_text_x := main_x + 46
-	hdr_text_w := max(bx - hdr_text_x - 12, 100)
-	ch_hdr := fmt.bprintf(app.ch_title_buf[:], "# %s", has_active ? active_ch.name : "general")
+	hdr_text_x := main_x + 42
+	hdr_text_w := max(bx - hdr_text_x - 10, 96)
+	is_active_dm := has_active && (active_ch.kind == "dm" || active_ch.kind == "group_dm")
+	ch_hdr := fmt.bprintf(app.ch_title_buf[:], is_active_dm ? "%s" : "# %s", has_active ? active_ch.name : "general")
 	ch_top := fmt.bprintf(app.ch_topic_buf[:], "%s", has_active ? truncate_preview(active_ch.topic, int(hdr_text_w / 7)) : "")
-	add_label(app, &c, ID_CH_TITLE, "channel.title", ch_hdr, {hdr_text_x, top_y + 7, hdr_text_w, 26}, {
-		box = .None, color = t.text_primary, font_size = 16, align = .Left, valign = .Middle, inset = 0,
+	title_w := clamp(math.ceil(sdlhost.measure_text(ch_hdr, 16).width) + 16, 72, hdr_text_w)
+	add_button(app, &c, ID_CH_TITLE, "channel.title", ch_hdr, {hdr_text_x - 4, top_y + 6, title_w, 26}, {
+		fill = t.bg_header, hover = t.bg_hover, border = t.bg_header,
+		text = t.text_primary, corner_radius = 6, font_size = 16, align = .Left, inset = 4,
 	})
 	if ch_top != "" {
 		add_label(app, &c, ID_CH_TOPIC, "channel.topic", ch_top, {hdr_text_x, top_y + 33, hdr_text_w, 20}, {
@@ -1865,6 +1881,9 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 	} else {
 		app.popovers[2] = {}
 	}
+
+	// #32 Channel Details — 5d. Per-channel Notification Menu popover (anchored to header Notifs button).
+	build_channel_notif_popover(app, &c, active_ch, has_active)
 
 	// 6. Optional Right Panel.
 	if app.right_panel != .None {

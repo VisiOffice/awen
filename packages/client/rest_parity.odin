@@ -580,3 +580,57 @@ api_rename_workspace :: proc(
 	}
 	return ws, ""
 }
+
+// #32 Channel Details
+api_list_channel_members :: proc(
+	c: ^API_Client,
+	channel_id: string,
+	allocator := context.allocator,
+) -> (
+	members: []protocol.Channel_Member_Info,
+	err: string,
+) {
+	url := fmt.tprintf("%s/v1/channels/%s/members", c.base_url, channel_id)
+	resp := httpclient.get(url, api_headers(c), 10, context.temp_allocator)
+	if resp.err != "" || resp.status != 200 {
+		return nil, api_error_message(resp, context.temp_allocator)
+	}
+	Wrap :: struct {
+		members: []protocol.Channel_Member_Info `json:"members"`,
+	}
+	w: Wrap
+	if uerr := json.unmarshal(transmute([]byte)resp.body, &w, allocator = allocator); uerr != nil {
+		return nil, "failed to decode channel members"
+	}
+	return w.members, ""
+}
+
+api_add_channel_member :: proc(
+	c: ^API_Client,
+	channel_id, actor_id: string,
+	role := "member",
+) -> string {
+	Body :: struct {
+		actor_id: string `json:"actor_id"`,
+		role:     string `json:"role"`,
+	}
+	payload, _ := json.marshal(Body{actor_id = actor_id, role = role}, allocator = context.temp_allocator)
+	url := fmt.tprintf("%s/v1/channels/%s/members", c.base_url, channel_id)
+	resp := httpclient.post(url, string(payload), api_headers(c, has_body = true), 10, context.temp_allocator)
+	if resp.err != "" || (resp.status != 200 && resp.status != 201) {
+		return api_error_message(resp, context.temp_allocator)
+	}
+	return ""
+}
+
+api_remove_channel_member :: proc(
+	c: ^API_Client,
+	channel_id, actor_id: string,
+) -> string {
+	url := fmt.tprintf("%s/v1/channels/%s/members/%s", c.base_url, channel_id, actor_id)
+	resp := httpclient.del(url, api_headers(c), 10, context.temp_allocator)
+	if resp.err != "" || resp.status != 200 {
+		return api_error_message(resp, context.temp_allocator)
+	}
+	return ""
+}

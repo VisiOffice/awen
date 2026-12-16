@@ -326,6 +326,8 @@ Right_Panel_Mode :: enum {
 	Admin,
 	New_Channel,
 	New_DM,
+	// #32 Channel Details
+	Channel_Details,
 }
 
 Admin_Tab :: enum {
@@ -372,6 +374,12 @@ Net_Job_Kind :: enum {
 	Update_Channel_Topic,
 	Rename_Channel,
 	Archive_Channel,
+	// #32 Channel Details
+	Update_Channel_Details,
+	Unarchive_Channel,
+	Load_Channel_Members,
+	Add_Channel_Member,
+	Remove_Channel_Member,
 	Create_Reminder,
 	Create_Agent,
 	Revoke_Actor,
@@ -686,6 +694,9 @@ Desktop_App :: struct {
 	new_dm_sel_buf:            [64]u8,
 	new_dm_start_buf:          [48]u8,
 
+	// #32 Channel Details
+	ch_det:                    Channel_Details_State,
+
 	// Sidebar channel lookup (slot index -> channel ID).
 	sidebar_ch_ids:         [MAX_SIDEBAR_CHANNELS]string,
 	sidebar_ch_labels:      [MAX_SIDEBAR_CHANNELS][96]u8,
@@ -765,16 +776,17 @@ Desktop_App :: struct {
 	graphics:          [MAX_GRAPHICS]sdlhost.Graphic,
 	label_styles:      [MAX_LABEL_STYLES]dagda.Label_Style_Entry,
 	button_styles:     [MAX_BUTTON_STYLES]dagda.Button_Style_Entry,
-	editable_targets:  [11]dagda.Object_Id,
+	// #32 Channel Details (+2 editable fields, +1 notif popover, +1 palette action)
+	editable_targets:  [13]dagda.Object_Id,
 	multiline_targets: [2]dagda.Object_Id,
 	wrap_targets:      [MAX_WRAP]dagda.Object_Id,
 	selectable_targets:[MAX_SELECTABLE]dagda.Object_Id,
-	field_styles:      [11]dagda.Field_Style,
+	field_styles:      [13]dagda.Field_Style,
 	masked_fields:     [1]dagda.Masked_Field,
-	placeholders:      [11]sdlhost.Text_Placeholder,
+	placeholders:      [13]sdlhost.Text_Placeholder,
 	text_links:        [MAX_TEXT_LINKS]dagda.Text_Link,
 	styled_texts:      [MAX_STYLED_TEXTS]dagda.Styled_Text_Entry,
-	popovers:          [3]dagda.Popover,
+	popovers:          [4]dagda.Popover,
 	scroll_containers: [1]dagda.Scroll_Container,
 	scroll_child_ids:  [MAX_VISIBLE_MSGS * 36 + 8]dagda.Object_Id,
 
@@ -792,8 +804,9 @@ Desktop_App :: struct {
 	tray_unread_rgba:  [TRAY_ICON_SZ * TRAY_ICON_SZ * 4]u8,
 	url_schemes:       [1]string,
 	menus_hidden:      bool,
-	actions:           [28]dagda.Named_Action,
-	palette_info:      [28]sdlhost.Palette_Action_Info,
+	// #32 Channel Details (+1 awen.channel_details action)
+	actions:           [29]dagda.Named_Action,
+	palette_info:      [29]sdlhost.Palette_Action_Info,
 	key_contexts:      [1]sdlhost.Key_Context,
 	palette_modes:     [3]sdlhost.Palette_Mode,
 	palette_rows:      [MAX_PALETTE_ROWS]sdlhost.Palette_Row,

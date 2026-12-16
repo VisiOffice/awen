@@ -315,6 +315,8 @@ process_net_job :: proc(app: ^Desktop_App, job: ^Net_Job) {
 		if job.str1 != "" {
 			clear_all_pending_attachments(app)
 			clear_minted_agent_token(app)
+			// #32 Channel Details
+			ch_det_clear_state(app)
 			connect_and_load_workspace(app, app.api.base_url, app.api.token, job.str1, save_creds = false, is_switch = true)
 		}
 
@@ -639,7 +641,11 @@ process_net_job :: proc(app: ^Desktop_App, job: ^Net_Job) {
 	case .Set_Notif_Level:
 		if err := client.api_set_channel_notification_level(&app.api, job.str1, job.str2); err == "" {
 			sync.mutex_lock(&app.client_state.mu)
-			app.client_state.notif_level_by_channel[strings.clone(job.str1)] = strings.clone(job.str2)
+			if job.str1 in app.client_state.notif_level_by_channel {
+				app.client_state.notif_level_by_channel[job.str1] = strings.clone(job.str2)
+			} else {
+				app.client_state.notif_level_by_channel[strings.clone(job.str1)] = strings.clone(job.str2)
+			}
 			sync.mutex_unlock(&app.client_state.mu)
 			set_status_banner(app, "Channel notifications: %s", job.str2)
 		} else {
@@ -877,9 +883,27 @@ process_net_job :: proc(app: ^Desktop_App, job: ^Net_Job) {
 			if fallback_id != "" {
 				_ = client.state_select_channel(&app.client_state, &app.api, fallback_id)
 			}
+			// #32 Channel Details
+			ch_det_record_archived(app, ch.id, ch.name)
 			set_status_banner(app, "Archived #%s", ch.name)
 		}
 		_ = sdlhost.request_rebuild(app.rebuild_handle)
+
+	// #32 Channel Details
+	case .Update_Channel_Details:
+		worker_update_channel_details(app, job)
+
+	case .Unarchive_Channel:
+		worker_unarchive_channel(app, job.str1)
+
+	case .Load_Channel_Members:
+		worker_load_channel_members(app, job.str1)
+
+	case .Add_Channel_Member:
+		worker_add_channel_member(app, job.str1, job.str2, job.str3)
+
+	case .Remove_Channel_Member:
+		worker_remove_channel_member(app, job.str1, job.str2, job.str3)
 
 	case .Create_Reminder:
 		remind_at := protocol.now_unix() + job.num
@@ -1032,6 +1056,8 @@ process_net_job :: proc(app: ^Desktop_App, job: ^Net_Job) {
 	case .Sign_Out:
 		clear_all_pending_attachments(app)
 		clear_minted_agent_token(app)
+		// #32 Channel Details
+		ch_det_clear_state(app)
 		stop_ws_if_running(app)
 		_ = sdlhost.credential_delete(CRED_SERVICE, CRED_ACCOUNT)
 		client.api_client_destroy(&app.api)
