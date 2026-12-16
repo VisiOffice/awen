@@ -169,6 +169,7 @@ ID_MENU_SHORTCUTS    :: dagda.Object_Id(108)
 ID_MENU_OPEN         :: dagda.Object_Id(109)
 ID_MENU_QUIT         :: dagda.Object_Id(110)
 ID_MENU_EDIT_FIND    :: dagda.Object_Id(111)
+ID_MENU_ACCOUNT      :: dagda.Object_Id(112)
 
 // Autocomplete popover IDs.
 ID_AUTOCOMPLETE_POP  :: dagda.Object_Id(150)
@@ -514,7 +515,7 @@ Msg_Row_Buf :: struct {
 	initials_buf:   [4]u8,
 	author_buf:     [96]u8,
 	author_span:    [1]dagda.Text_Style_Span,
-	meta_buf:       [64]u8,
+	meta_buf:       [96]u8,
 	body_buf:       [MAX_MSG_BODY_BUF]u8,
 	unfurl_site:    [64]u8,
 	unfurl_title:   [140]u8,
@@ -667,6 +668,7 @@ Desktop_App :: struct {
 
 	// Connection & sign-in state (written on worker under job_mu or host thread).
 	signed_in:        bool,
+	signed_out_notice: bool, // session ended under us: sign-in screen says "You've been signed out"
 	connecting:       bool,
 	theme_forced:     bool,
 	server_url:       string,
@@ -799,6 +801,8 @@ Desktop_App :: struct {
 	prefs:                     Prefs_State,
 	// #41/#42 Header & Responsive
 	hdr:                       Header_Responsive_State,
+	// Final P2 UI Polish
+	polish:                    Polish_P2_State,
 	// #34 Search, Schedule, Forward & Drafts
 	search_chip_in_buf:        [48]u8,
 	scheduled_messages:        [dynamic]protocol.Scheduled_Message,
@@ -935,8 +939,8 @@ Desktop_App :: struct {
 	wrap_targets:      [MAX_WRAP]dagda.Object_Id,
 	selectable_targets:[MAX_SELECTABLE]dagda.Object_Id,
 	field_styles:      [21]dagda.Field_Style,
-	// #40 Unified Composer: per-field seamless transparent styling for ID_COMPOSER_FIELD
-	composer_field_colors: [1]sdlhost.Field_Editing_Colors,
+	// #40 Unified Composer + P2 Thread Composer: per-field seamless transparent styling
+	composer_field_colors: [2]sdlhost.Field_Editing_Colors,
 	masked_fields:     [1]dagda.Masked_Field,
 	placeholders:      [21]sdlhost.Text_Placeholder,
 	text_links:        [MAX_TEXT_LINKS]dagda.Text_Link,
@@ -948,7 +952,7 @@ Desktop_App :: struct {
 
 	// Menus, keymap, command palette, tray, URL scheme.
 	// Preferences Modal (+1 app menu item, +1 action, +1 action control)
-	app_menu_items:    [5]sdlhost.Menu_Item,
+	app_menu_items:    [6]sdlhost.Menu_Item,
 	edit_menu_items:   [1]sdlhost.Menu_Item,
 	view_menu_items:   [5]sdlhost.Menu_Item,
 	help_menu_items:   [1]sdlhost.Menu_Item,
@@ -962,8 +966,8 @@ Desktop_App :: struct {
 	url_schemes:       [1]string,
 	menus_hidden:      bool,
 	// #36 (+3) + #32 (+1) + #33 (+2) + #35 (+11) + #34 (+1) + Preferences (+1) palette actions
-	actions:           [47]dagda.Named_Action,
-	palette_info:      [47]sdlhost.Palette_Action_Info,
+	actions:           [48]dagda.Named_Action,
+	palette_info:      [48]sdlhost.Palette_Action_Info,
 	key_contexts:      [2]sdlhost.Key_Context,
 	palette_modes:     [3]sdlhost.Palette_Mode,
 	palette_rows:      [MAX_PALETTE_ROWS]sdlhost.Palette_Row,

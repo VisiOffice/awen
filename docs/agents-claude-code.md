@@ -140,10 +140,10 @@ Run a continuous event-driven loop:
 | `awen_set_status` | Emit live ephemeral `agent.status` (`thinking`, `searching`, `replying`, `working`, `idle`) in a channel or thread. |
 | `awen_create_draft` | Create a pending draft for human approval (`channel_id`, `body`, optional `thread_root_id`). |
 | `awen_read_messages` | Read recent channel messages or thread replies. |
-| `awen_search` | Full-text search across workspace messages and Jam transcripts. |
+| `awen_search` | Full-text search across workspace messages and Sync transcripts. |
 | `awen_list_channels` | List accessible channels in the workspace. |
 | `awen_send_message` | Post a channel message or thread reply. |
-| `awen_start_jam` / `awen_get_jam_transcripts` | Join a Jam or inspect live Jam transcripts. |
+| `awen_start_jam` / `awen_get_jam_transcripts` | Join a Sync or read its live transcript. |
 
 ---
 

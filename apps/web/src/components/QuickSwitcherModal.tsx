@@ -128,7 +128,7 @@ export function QuickSwitcherModal({
         kind: "search",
         query: query.trim(),
         label: `Search messages for "${query.trim()}"`,
-        sub: "Full-text search across channels & Jam transcripts",
+        sub: "Full-text search across channels & Sync transcripts",
       });
     }
 

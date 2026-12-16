@@ -7,7 +7,7 @@ Native Android client built directly against the Awen v1 API (`https://chat.visi
 - `data/BlindWakeHandler.kt`, `data/AwenPushReceiver.kt`: Zero-Google blind-wake push pipeline supporting UnifiedPush distributors (`ntfy`, `NextPush`, `Sunup`) and generic `app.visioffice.awen.ACTION_BLIND_WAKE` broadcasts. Push payloads never carry message plaintext — on wake, the app fetches the latest message over authenticated HTTPS and displays a local notification.
 - `ui/`: Jetpack Compose Material 3 dark-first UI supporting:
   - VisiOffice OIDC sign-in via Chrome Custom Tabs (`/auth/login?client=native` → `awen://auth/callback?code=...` → `POST /auth/native/exchange`), plus Bearer token mode for OSS self-hosters.
-  - Organisation/workspace switcher, `#channels`, Direct Messages, AI Agents, People, threads, reactions, unified search, LiveKit Jams + live transcripts, R2 presigned uploads, and blind-wake push registration (`POST /v1/me/push-devices`).
+  - Organisation/workspace switcher, `#channels`, Direct Messages, AI Agents, People, threads, reactions, unified search, LiveKit Syncs + live transcripts, R2 presigned uploads, and blind-wake push registration (`POST /v1/me/push-devices`).
 
 ## Push Notifications
 

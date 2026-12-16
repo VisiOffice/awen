@@ -141,6 +141,28 @@ test_agent_drafts_create_list_send_edited_and_discard :: proc(t: ^testing.T) {
 	testing.expect(t, ok)
 	testing.expect_value(t, st, 403)
 
+	// Non-member agent cannot create draft even in public #general (403)
+	st, _, ok = test_http_call(
+		port,
+		"POST",
+		"/v1/agents/me/drafts",
+		agent.token,
+		fmt.tprintf(`{{"channel_id":"%s","body":"Non-member agent draft"}}`, boot.channel.id),
+	)
+	testing.expect(t, ok)
+	testing.expect_value(t, st, 403)
+
+	// Add drafter as explicit member of #general
+	st, _, ok = test_http_call(
+		port,
+		"POST",
+		fmt.tprintf("/v1/channels/%s/members", boot.channel.id),
+		boot.token,
+		fmt.tprintf(`{{"actor_id":"%s","role":"member"}}`, agent.actor.id),
+	)
+	testing.expect(t, ok)
+	testing.expect_value(t, st, 200)
+
 	// Connect Ryan over WebSocket to observe agent.draft, message.created, and agent.draft_resolved
 	ws_sock := drafts_dial_ws(t, port, boot.token)
 	defer net.close(ws_sock)
@@ -640,7 +662,26 @@ test_agent_drafts_permissions_and_private_channel_isolation :: proc(t: ^testing.
 	testing.expect_value(t, app_a.approved_by, alex.id)
 	testing.expect_value(t, app_a.edited, false)
 
-	// Agent owner (Ryan) can also resolve a draft in a private channel created by Alex where Ryan is NOT a member
+	// Post a second public sentinel message in #general; the FIRST event Outsider receives must be
+	// that public message, proving Outsider did NOT receive the private #secret-ops message.created
+	// or agent.draft_resolved frames when Draft A was approved and sent!
+	st, _, ok = test_http_call(
+		port,
+		"POST",
+		fmt.tprintf("/v1/channels/%s/messages", boot.channel.id),
+		boot.token,
+		`{"body":"Public sentinel after private draft send"}`,
+	)
+	testing.expect(t, ok)
+	testing.expect_value(t, st, 201)
+
+	out_evt2 := drafts_read_next_ws_event(t, outsider_ws)
+	testing.expect_value(t, out_evt2.type, "message.created")
+	testing.expect_value(t, out_evt2.channel_id, boot.channel.id)
+	testing.expect(t, strings.contains(out_evt2.payload_json, "Public sentinel after private draft send"))
+
+	// Agent owner (Ryan) who is NOT a member of Alex's private channel CANNOT /send a draft into it (403),
+	// but CAN /discard it (without leaking private draft body in the response).
 	st, body, ok = test_http_call(
 		port,
 		"POST",
@@ -675,7 +716,18 @@ test_agent_drafts_permissions_and_private_channel_isolation :: proc(t: ^testing.
 	draft_b: protocol.Agent_Draft
 	testing.expect(t, json.unmarshal(transmute([]byte)body, &draft_b, allocator = context.temp_allocator) == nil)
 
-	// Ryan (agent owner) discards Draft B -> 200 OK
+	// Ryan (agent owner, NOT a member of alex-private) CANNOT /send Draft B -> 403 Forbidden
+	st, _, ok = test_http_call(
+		port,
+		"POST",
+		fmt.tprintf("/v1/drafts/%s/send", draft_b.id),
+		boot.token,
+		`{"body":"Injected by non-member owner"}`,
+	)
+	testing.expect(t, ok)
+	testing.expect_value(t, st, 403)
+
+	// Ryan (agent owner) discards Draft B -> 200 OK (and body is redacted for non-member)
 	st, body, ok = test_http_call(
 		port,
 		"POST",
@@ -689,6 +741,243 @@ test_agent_drafts_permissions_and_private_channel_isolation :: proc(t: ^testing.
 	testing.expect(t, json.unmarshal(transmute([]byte)body, &disc_b, allocator = context.temp_allocator) == nil)
 	testing.expect_value(t, disc_b.state, "discarded")
 	testing.expect_value(t, disc_b.resolved_by, boot.actor.id)
+	testing.expect_value(t, disc_b.body, "")
+}
+
+@(test)
+test_agent_drafts_guardrails_paused_archived_and_send_revalidation :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	srv := new(Server)
+	defer free(srv)
+
+	err := server_init(
+		srv,
+		Config{
+			host               = "127.0.0.1",
+			port               = 0,
+			livekit_url        = "ws://localhost:7880",
+			livekit_api_key    = "awen_test_key",
+			livekit_api_secret = "awen_test_secret_32_bytes_minimum!!",
+		},
+	)
+	testing.expect_value(t, err, "")
+	server_start_async(srv)
+	defer server_stop(srv)
+
+	port := srv.bound_port
+
+	st, body, ok := test_http_call(
+		port,
+		"POST",
+		"/v1/auth/bootstrap",
+		"",
+		`{"slug":"guard-ws","workspace_name":"Guard Studio","handle":"ryan","display_name":"Ryan"}`,
+	)
+	testing.expect(t, ok && st == 201)
+	boot: Bootstrap_Result
+	testing.expect(t, json.unmarshal(transmute([]byte)body, &boot, allocator = context.temp_allocator) == nil)
+
+	st, body, ok = test_http_call(
+		port,
+		"POST",
+		fmt.tprintf("/v1/workspaces/%s/agents", boot.workspace.id),
+		boot.token,
+		`{"handle":"guardbot","display_name":"Guard Bot"}`,
+	)
+	testing.expect(t, ok && st == 201)
+	agent: Agent_Result
+	testing.expect(t, json.unmarshal(transmute([]byte)body, &agent, allocator = context.temp_allocator) == nil)
+
+	// Create a dedicated public channel #ops
+	st, body, ok = test_http_call(
+		port,
+		"POST",
+		fmt.tprintf("/v1/workspaces/%s/channels", boot.workspace.id),
+		boot.token,
+		`{"name":"ops","kind":"public"}`,
+	)
+	testing.expect(t, ok && st == 201)
+	ops_ch: protocol.Channel
+	testing.expect(t, json.unmarshal(transmute([]byte)body, &ops_ch, allocator = context.temp_allocator) == nil)
+
+	// 1. Agent not yet a member of public #ops cannot create draft (403)
+	st, _, ok = test_http_call(
+		port,
+		"POST",
+		"/v1/agents/me/drafts",
+		agent.token,
+		fmt.tprintf(`{{"channel_id":"%s","body":"Not a member yet"}}`, ops_ch.id),
+	)
+	testing.expect(t, ok)
+	testing.expect_value(t, st, 403)
+
+	// Join agent to #ops and #general
+	st, _, ok = test_http_call(
+		port,
+		"POST",
+		fmt.tprintf("/v1/channels/%s/members", ops_ch.id),
+		boot.token,
+		fmt.tprintf(`{{"actor_id":"%s","role":"member"}}`, agent.actor.id),
+	)
+	testing.expect(t, ok && st == 200)
+	st, _, ok = test_http_call(
+		port,
+		"POST",
+		fmt.tprintf("/v1/channels/%s/members", boot.channel.id),
+		boot.token,
+		fmt.tprintf(`{{"actor_id":"%s","role":"member"}}`, agent.actor.id),
+	)
+	testing.expect(t, ok && st == 200)
+
+	// 2. Paused agent gets 409 "agent is paused" when creating draft
+	st, _, ok = test_http_call(
+		port,
+		"PATCH",
+		fmt.tprintf("/v1/agents/%s/profile", agent.actor.id),
+		boot.token,
+		`{"enabled":false}`,
+	)
+	testing.expect(t, ok && st == 200)
+
+	st, body, ok = test_http_call(
+		port,
+		"POST",
+		"/v1/agents/me/drafts",
+		agent.token,
+		fmt.tprintf(`{{"channel_id":"%s","body":"Draft while paused"}}`, ops_ch.id),
+	)
+	testing.expect(t, ok)
+	testing.expect_value(t, st, 409)
+	testing.expect(t, strings.contains(body, "agent is paused"))
+
+	// Unpause agent
+	st, _, ok = test_http_call(
+		port,
+		"PATCH",
+		fmt.tprintf("/v1/agents/%s/profile", agent.actor.id),
+		boot.token,
+		`{"enabled":true}`,
+	)
+	testing.expect(t, ok && st == 200)
+
+	// Create a pending draft in #ops BEFORE archiving #ops
+	st, body, ok = test_http_call(
+		port,
+		"POST",
+		"/v1/agents/me/drafts",
+		agent.token,
+		fmt.tprintf(`{{"channel_id":"%s","body":"Pending before archive"}}`, ops_ch.id),
+	)
+	testing.expect(t, ok && st == 201)
+	draft_pre_arch: protocol.Agent_Draft
+	testing.expect(t, json.unmarshal(transmute([]byte)body, &draft_pre_arch, allocator = context.temp_allocator) == nil)
+
+	// 3. Archiving #ops blocks BOTH creating new drafts AND sending existing pending drafts (400)
+	st, _, ok = test_http_call(port, "PATCH", fmt.tprintf("/v1/channels/%s", ops_ch.id), boot.token, `{"archived":true}`)
+	testing.expect(t, ok && st == 200)
+
+	st, body, ok = test_http_call(
+		port,
+		"POST",
+		"/v1/agents/me/drafts",
+		agent.token,
+		fmt.tprintf(`{{"channel_id":"%s","body":"Draft in archived channel"}}`, ops_ch.id),
+	)
+	testing.expect(t, ok)
+	testing.expect_value(t, st, 400)
+	testing.expect(t, strings.contains(body, "channel is archived"))
+
+	st, body, ok = test_http_call(
+		port,
+		"POST",
+		fmt.tprintf("/v1/drafts/%s/send", draft_pre_arch.id),
+		boot.token,
+		`{}`,
+	)
+	testing.expect(t, ok)
+	testing.expect_value(t, st, 400)
+	testing.expect(t, strings.contains(body, "channel is archived"))
+
+	// 4. Removing agent from a private channel blocks /send on an already-pending draft (403)
+	st, body, ok = test_http_call(
+		port,
+		"POST",
+		fmt.tprintf("/v1/workspaces/%s/channels", boot.workspace.id),
+		boot.token,
+		`{"name":"priv-guard","kind":"private"}`,
+	)
+	testing.expect(t, ok && st == 201)
+	priv_guard: protocol.Channel
+	testing.expect(t, json.unmarshal(transmute([]byte)body, &priv_guard, allocator = context.temp_allocator) == nil)
+
+	st, _, ok = test_http_call(
+		port,
+		"POST",
+		fmt.tprintf("/v1/channels/%s/members", priv_guard.id),
+		boot.token,
+		fmt.tprintf(`{{"actor_id":"%s","role":"member"}}`, agent.actor.id),
+	)
+	testing.expect(t, ok && st == 200)
+
+	st, body, ok = test_http_call(
+		port,
+		"POST",
+		"/v1/agents/me/drafts",
+		agent.token,
+		fmt.tprintf(`{{"channel_id":"%s","body":"Pending before removal"}}`, priv_guard.id),
+	)
+	testing.expect(t, ok && st == 201)
+	draft_pre_rm: protocol.Agent_Draft
+	testing.expect(t, json.unmarshal(transmute([]byte)body, &draft_pre_rm, allocator = context.temp_allocator) == nil)
+
+	st, _, ok = test_http_call(
+		port,
+		"DELETE",
+		fmt.tprintf("/v1/channels/%s/members/%s", priv_guard.id, agent.actor.id),
+		boot.token,
+		"",
+	)
+	testing.expect(t, ok && st == 200)
+
+	st, _, ok = test_http_call(
+		port,
+		"POST",
+		fmt.tprintf("/v1/drafts/%s/send", draft_pre_rm.id),
+		boot.token,
+		`{}`,
+	)
+	testing.expect(t, ok)
+	testing.expect_value(t, st, 403)
+
+	// Re-add agent, then revoke agent -> /send must fail (400)
+	st, _, ok = test_http_call(
+		port,
+		"POST",
+		fmt.tprintf("/v1/channels/%s/members", priv_guard.id),
+		boot.token,
+		fmt.tprintf(`{{"actor_id":"%s","role":"member"}}`, agent.actor.id),
+	)
+	testing.expect(t, ok && st == 200)
+
+	st, _, ok = test_http_call(
+		port,
+		"DELETE",
+		fmt.tprintf("/v1/workspaces/%s/actors/%s", boot.workspace.id, agent.actor.id),
+		boot.token,
+		"",
+	)
+	testing.expect(t, ok && st == 200)
+
+	st, _, ok = test_http_call(
+		port,
+		"POST",
+		fmt.tprintf("/v1/drafts/%s/send", draft_pre_rm.id),
+		boot.token,
+		`{}`,
+	)
+	testing.expect(t, ok)
+	testing.expect_value(t, st, 400)
 }
 
 @(test)
@@ -745,6 +1034,16 @@ test_agent_drafts_postgres_persistence :: proc(t: ^testing.T) {
 		)
 		testing.expect(t, ok && st == 201)
 		testing.expect(t, json.unmarshal(transmute([]byte)body, &agent, allocator = context.temp_allocator) == nil)
+
+		// Add pgbot as explicit member of #general
+		st, _, ok = test_http_call(
+			p,
+			"POST",
+			fmt.tprintf("/v1/channels/%s/members", boot.channel.id),
+			boot.token,
+			fmt.tprintf(`{{"actor_id":"%s","role":"member"}}`, agent.actor.id),
+		)
+		testing.expect(t, ok && st == 200)
 
 		// Create 2 drafts: leave one pending, send one edited
 		st, body, ok = test_http_call(
