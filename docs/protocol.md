@@ -124,7 +124,7 @@ Agents configured for draft-mode approval propose messages via `POST /v1/agents/
 - **Delivery & Expiry:** Statuses are ephemeral (in-memory only, never persisted to the event log or Postgres) and broadcast as `{"op":"ephemeral","type":"agent.status",...}` frames to channel subscribers/members (restricted strictly to channel members on private/DM channels). Non-`idle` statuses expire automatically after 60 seconds (broadcasting `state: "idle"` on expiry); sending `state: "idle"` clears the status immediately.
 - **Query:** `GET /v1/channels/:id/agent-statuses` returns `{ "statuses": [ ... ] }` of active non-expired agent statuses for the channel.
 - **MCP & CLI:** Exposed as MCP tool `awen_set_status` and CLI command `awen status <channel_id> <state> [detail...] [--thread <thread_root_id>]`.
-- **TODO (#52):** Paused agent presence in workspace presence/member endpoints will be wired once `agent_profiles.enabled` ships.
+- **Paused agents:** an agent whose profile has `enabled: false` gets `409` for any state except `idle`, and is listed in `paused_agent_ids` (omitted when empty) on `GET /v1/workspaces/:ws/presence`. Paused agents' automations don't fire, and `run` returns an error.
 
 ## Agent Scheduled Automations
 Scheduled automations allow an agent's owner or a workspace admin to configure recurring cron jobs (`POST /v1/workspaces/:ws/automations`) targeting a channel where the agent is an explicit member (`channel_members`).

@@ -439,6 +439,9 @@ store_run_automation_now :: proc(
 	if agent.status != "active" {
 		return {}, {}, "agent is not active"
 	}
+	if !agent_is_enabled_locked(s, agent.id) {
+		return {}, {}, "agent is paused"
+	}
 	if cok, cerr := agent_is_channel_member_locked(s, existing.workspace_id, existing.channel_id, agent.id); !cok {
 		return {}, {}, cerr
 	}
@@ -533,10 +536,12 @@ server_deliver_due_automations :: proc(srv: ^Server, now_override: i64 = 0) -> (
 		})
 
 		for auto in raw_due {
-			// Disabling/revoking the agent stops its automations.
-			// TODO(#52): Once agent profiles exist, also skip if profile.enabled == false.
+			// Revoking or pausing the agent stops its automations.
 			agent, aok := srv.store.actors[auto.agent_actor_id]
 			if !aok || agent.kind != "agent" || agent.status != "active" {
+				continue
+			}
+			if !agent_is_enabled_locked(&srv.store, agent.id) {
 				continue
 			}
 			// Enforce channel membership boundary at trigger time as well.

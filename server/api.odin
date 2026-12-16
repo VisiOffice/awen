@@ -654,11 +654,21 @@ handle_workspaces_route :: proc(srv: ^Server, req: Http_Request, actor: protocol
 			if actor.workspace_id != ws_id {
 				return json_error(403, "forbidden")
 			}
-			// TODO(#52): Include "paused" agent presence once agent_profiles.enabled lands.
 			Resp :: struct {
 				online_actor_ids: []string `json:"online_actor_ids"`,
+				paused_agent_ids: []string `json:"paused_agent_ids,omitempty"`,
 			}
-			return json_response(200, Resp{online_actor_ids = hub_online_actor_ids(&srv.hub, ws_id)})
+			paused := make([dynamic]string, context.temp_allocator)
+			{
+				sync.mutex_lock(&srv.store.mu)
+				defer sync.mutex_unlock(&srv.store.mu)
+				for id, a in srv.store.actors {
+					if a.workspace_id == ws_id && a.kind == "agent" && a.status == "active" && !agent_is_enabled_locked(&srv.store, id) {
+						append(&paused, id)
+					}
+				}
+			}
+			return json_response(200, Resp{online_actor_ids = hub_online_actor_ids(&srv.hub, ws_id), paused_agent_ids = paused[:]})
 		}
 
 	case "actors":

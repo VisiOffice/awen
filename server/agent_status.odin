@@ -13,8 +13,8 @@ import "awen:protocol"
 // Statuses are held strictly in memory (never persisted to Postgres) and expire automatically
 // after DEFAULT_AGENT_STATUS_TTL_SECS unless refreshed or cleared via state="idle".
 //
-// TODO(#52): Once agent profiles land with an `enabled` flag, surface paused presence
-// (e.g. "paused" status in workspace presence/member endpoints when an agent is disabled).
+// Paused agents (profile.enabled == false) can't set a working status and are listed
+// separately in workspace presence.
 
 DEFAULT_AGENT_STATUS_TTL_SECS :: i64(60)
 MAX_AGENT_STATUS_DETAIL_CHARS :: 200
@@ -224,6 +224,9 @@ server_set_agent_status :: proc(
 		existing, aok := srv.store.actors[actor.id]
 		if !aok || existing.status != "active" || existing.kind != "agent" {
 			return {}, 403, "forbidden: active agent actor required"
+		}
+		if clean_state != "idle" && !agent_is_enabled_locked(&srv.store, actor.id) {
+			return {}, 409, "agent is paused"
 		}
 
 		ch, cok := srv.store.channels[clean_ch]

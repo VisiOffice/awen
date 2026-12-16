@@ -140,6 +140,12 @@ agent_profile_get :: proc(
 	return agent_profile_get_locked(s, actor_id, allocator)
 }
 
+// True when the actor is an agent whose profile is not paused. Caller holds `s.mu`.
+agent_is_enabled_locked :: proc(s: ^Store, actor_id: string) -> bool {
+	prof, ok := agent_profile_get_locked(s, actor_id)
+	return ok && prof.enabled
+}
+
 // Returns the effective allowed tool list for a profile (resolving nil to DEFAULT_AGENT_ALLOWED_TOOLS).
 agent_profile_effective_allowed_tools :: proc(
 	profile: protocol.Agent_Profile,
