@@ -1,84 +1,174 @@
 import AwenKit
 import SwiftUI
 
+/// Root of the signed-in app: a tab bar on iPhone (compact width), the sidebar +
+/// detail split view everywhere else.
 struct WorkspaceSplitView: View {
     @Environment(AppStore.self) private var store
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+
+    private var usesTabBar: Bool {
+        #if os(iOS)
+        horizontalSizeClass == .compact
+        #else
+        false
+        #endif
+    }
 
     var body: some View {
+        Group {
+            if usesTabBar {
+                PhoneTabView()
+            } else {
+                splitView.jamCallBar()
+            }
+        }
+        .onAppear { store.usesTabBar = usesTabBar }
+        .onChange(of: usesTabBar) { _, newValue in store.usesTabBar = newValue }
+        .modifier(WorkspaceSheets())
+    }
+
+    private var splitView: some View {
         @Bindable var bindableStore = store
-        NavigationSplitView(
+        return NavigationSplitView(
             columnVisibility: $bindableStore.sidebarVisibility,
             preferredCompactColumn: $bindableStore.compactColumn
         ) {
-            List {
-                // Workspace Switcher + Status / DND Header Pill
-                if let ws = store.activeWorkspace {
-                    Section {
-                        Menu {
-                            ForEach(store.workspaces) { item in
-                                Button {
-                                    Task { await store.switchWorkspace(item) }
-                                } label: {
-                                    Label(item.name, systemImage: item.id == ws.id ? "checkmark" : "building.2")
-                                }
-                            }
-                            Divider()
-                            Button(role: .destructive) {
-                                Task { await store.signOut() }
+            SidebarList(scope: .all)
+        } detail: {
+            switch store.detailDestination {
+            case .channel:
+                ChannelTimelineView()
+            case .threads:
+                ThreadsView()
+            case .activity:
+                ActivityView()
+            case .later:
+                LaterView()
+            }
+        }
+    }
+}
+
+/// App-wide sheets, shared by the split view and the iPhone tab bar.
+struct WorkspaceSheets: ViewModifier {
+    @Environment(AppStore.self) private var store
+
+    func body(content: Content) -> some View {
+        @Bindable var bindableStore = store
+        return content
+        .sheet(isPresented: $bindableStore.showJamSheet) { JamSheetView() }
+        .sheet(isPresented: $bindableStore.showQuickSwitcher) {
+            QuickSwitcherSheetView(dmsOnly: store.quickSwitcherDMsOnly)
+        }
+        .sheet(isPresented: $bindableStore.showSearch) { SearchSheetView() }
+        .sheet(isPresented: $bindableStore.showNewChannel) { NewChannelSheetView() }
+        .sheet(isPresented: $bindableStore.showShortcuts) { ShortcutsSheetView() }
+        .sheet(isPresented: $bindableStore.showGroupDMPicker) { GroupDMPickerSheetView() }
+        .sheet(isPresented: $bindableStore.showStatusAndDND) { StatusAndDNDSheetView() }
+        .sheet(isPresented: $bindableStore.showRemindersAndScheduled) { RemindersAndScheduledSheetView() }
+        .sheet(item: $bindableStore.openThreadRoot) { root in
+            ThreadSheetView(root: root)
+        }
+        .sheet(item: $bindableStore.forwardingMessage) { msg in
+            ForwardMessageSheetView(message: msg)
+        }
+        .sheet(item: $bindableStore.editingMessage) { msg in
+            EditMessageSheetView(message: msg)
+        }
+        #if os(iOS)
+        .fullScreenCover(item: $bindableStore.lightboxAttachment) { att in
+            ImageLightboxView(attachment: att)
+        }
+        #else
+        .sheet(item: $bindableStore.lightboxAttachment) { att in
+            ImageLightboxView(attachment: att)
+                .frame(minWidth: 640, minHeight: 480)
+        }
+        #endif
+    }
+}
+
+/// The channel / DM / navigation list. `.all` is the full sidebar (iPad, Mac);
+/// on iPhone the Home and DMs tabs each show part of it.
+struct SidebarList: View {
+    enum Scope { case all, dms }
+
+    @Environment(AppStore.self) private var store
+    let scope: Scope
+
+    var body: some View {
+        List {
+            // Workspace Switcher + Status / DND Header Pill
+            // On iPhone the workspace + status live in the avatar menu (ProfileMenuButton).
+            if scope == .all, let ws = store.activeWorkspace {
+                Section {
+                    Menu {
+                        ForEach(store.workspaces) { item in
+                            Button {
+                                Task { await store.switchWorkspace(item) }
                             } label: {
-                                Label("Sign Out", systemImage: "rectangle.portrait.and.arrow.right")
+                                Label(item.name, systemImage: item.id == ws.id ? "checkmark" : "building.2")
                             }
+                        }
+                        Divider()
+                        Button(role: .destructive) {
+                            Task { await store.signOut() }
                         } label: {
-                            HStack(spacing: 10) {
-                                Text(String(ws.name.prefix(1)).uppercased())
-                                    .font(.headline)
-                                    .foregroundStyle(.white)
-                                    .frame(width: 30, height: 30)
-                                    .background(Color.indigo, in: RoundedRectangle(cornerRadius: 8))
-                                VStack(alignment: .leading, spacing: 1) {
-                                    Text(ws.name).font(.headline).foregroundStyle(.primary)
-                                    Text(ws.role?.capitalized ?? "Workspace").font(.caption).foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                                Image(systemName: "chevron.up.chevron.down")
+                            Label("Sign Out", systemImage: "rectangle.portrait.and.arrow.right")
+                        }
+                    } label: {
+                        HStack(spacing: 10) {
+                            Text(String(ws.name.prefix(1)).uppercased())
+                                .font(.headline)
+                                .foregroundStyle(.white)
+                                .frame(width: 30, height: 30)
+                                .background(Color.indigo, in: RoundedRectangle(cornerRadius: 8))
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(ws.name).font(.headline).foregroundStyle(.primary)
+                                Text(ws.role?.capitalized ?? "Workspace").font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.up.chevron.down")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
+                    // Status & DND Pill
+                    Button {
+                        store.showStatusAndDND = true
+                    } label: {
+                        HStack(spacing: 8) {
+                            Circle()
+                                .fill(store.isDndActive ? Color.orange : Color.green)
+                                .frame(width: 8, height: 8)
+                            if let status = store.me?.formattedStatus, !status.isEmpty {
+                                Text(status)
+                                    .font(.caption)
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+                            } else {
+                                Text(store.isDndActive ? "Do Not Disturb" : "Set status or DND…")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                             }
-                        }
-
-                        // Status & DND Pill
-                        Button {
-                            store.showStatusAndDND = true
-                        } label: {
-                            HStack(spacing: 8) {
-                                Circle()
-                                    .fill(store.isDndActive ? Color.orange : Color.green)
-                                    .frame(width: 8, height: 8)
-                                if let status = store.me?.formattedStatus, !status.isEmpty {
-                                    Text(status)
-                                        .font(.caption)
-                                        .foregroundStyle(.primary)
-                                        .lineLimit(1)
-                                } else {
-                                    Text(store.isDndActive ? "Do Not Disturb" : "Set status or DND…")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                                if store.isDndActive {
-                                    Image(systemName: "moon.zzz.fill")
-                                        .font(.caption)
-                                        .foregroundStyle(.orange)
-                                }
+                            Spacer()
+                            if store.isDndActive {
+                                Image(systemName: "moon.zzz.fill")
+                                    .font(.caption)
+                                    .foregroundStyle(.orange)
                             }
-                            .padding(.vertical, 4)
-                            .padding(.horizontal, 8)
-                            .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
                         }
-                        .buttonStyle(.plain)
+                        .padding(.vertical, 4)
+                        .padding(.horizontal, 8)
+                        .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
                     }
+                    .buttonStyle(.plain)
                 }
+            }
 
+            if scope != .dms {
                 // Top Navigation: Threads, Activity, Later, Reminders & Scheduled
                 Section {
                     Button {
@@ -151,11 +241,14 @@ struct WorkspaceSplitView: View {
                     }
                 }
 
+            }
+
+            if scope != .dms {
                 // Starred Channels & DMs
                 if !store.starredChannels.isEmpty {
                     Section("Starred") {
                         ForEach(store.starredChannels) { ch in
-                            channelRow(ch)
+                            ChannelRow(channel: ch, showsSelection: scope == .all)
                         }
                     }
                 }
@@ -163,30 +256,33 @@ struct WorkspaceSplitView: View {
                 // Channels
                 Section("Channels") {
                     ForEach(store.nonStarredPublicPrivateChannels) { ch in
-                        channelRow(ch)
+                        ChannelRow(channel: ch, showsSelection: scope == .all)
                     }
                 }
 
-                // Direct Messages
-                Section {
-                    ForEach(store.nonStarredDMChannels) { ch in
-                        channelRow(ch)
-                    }
-                } header: {
-                    HStack {
-                        Text("Direct Messages")
-                        Spacer()
-                        Button {
-                            store.showGroupDMPicker = true
-                        } label: {
-                            Image(systemName: "plus.circle")
-                                .font(.caption)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("New Direct Message or Group DM")
-                    }
-                }
+            }
 
+            // Direct Messages
+            Section {
+                ForEach(scope == .dms ? store.dmChannels : store.nonStarredDMChannels) { ch in
+                    ChannelRow(channel: ch, showsSelection: scope == .all)
+                }
+            } header: {
+                HStack {
+                    Text("Direct Messages")
+                    Spacer()
+                    Button {
+                        store.showGroupDMPicker = true
+                    } label: {
+                        Image(systemName: "plus.circle")
+                            .font(.caption)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("New Direct Message or Group DM")
+                }
+            }
+
+            Group {
                 // AI Agents
                 let agents = store.actors.filter { $0.isAgent && !$0.isRevoked }
                 if !agents.isEmpty {
@@ -215,70 +311,46 @@ struct WorkspaceSplitView: View {
                     }
                 }
             }
-            .navigationTitle("Awen")
-            .toolbar {
-                #if os(iOS)
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                    sidebarToolbarButtons
-                }
-                #else
-                ToolbarItemGroup(placement: .automatic) {
-                    sidebarToolbarButtons
-                }
-                #endif
+        }
+        // List buttons otherwise take the accent color, so every row looks like a link.
+        .tint(.primary)
+        .navigationTitle(title)
+        .toolbar {
+            #if os(iOS)
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                sidebarToolbarButtons
             }
-        } detail: {
-            switch store.detailDestination {
-            case .channel:
-                ChannelTimelineView()
-            case .threads:
-                ThreadsView()
-            case .activity:
-                ActivityView()
-            case .later:
-                LaterView()
+            #else
+            ToolbarItemGroup(placement: .automatic) {
+                sidebarToolbarButtons
             }
+            #endif
         }
-        .sheet(isPresented: $bindableStore.showQuickSwitcher) {
-            QuickSwitcherSheetView(dmsOnly: store.quickSwitcherDMsOnly)
+    }
+
+    private var title: String {
+        switch scope {
+        case .all: return "Awen"
+        case .dms: return "Direct Messages"
         }
-        .sheet(isPresented: $bindableStore.showSearch) { SearchSheetView() }
-        .sheet(isPresented: $bindableStore.showNewChannel) { NewChannelSheetView() }
-        .sheet(isPresented: $bindableStore.showShortcuts) { ShortcutsSheetView() }
-        .sheet(isPresented: $bindableStore.showGroupDMPicker) { GroupDMPickerSheetView() }
-        .sheet(isPresented: $bindableStore.showStatusAndDND) { StatusAndDNDSheetView() }
-        .sheet(isPresented: $bindableStore.showRemindersAndScheduled) { RemindersAndScheduledSheetView() }
-        .sheet(item: $bindableStore.openThreadRoot) { root in
-            ThreadSheetView(root: root)
-        }
-        .sheet(item: $bindableStore.forwardingMessage) { msg in
-            ForwardMessageSheetView(message: msg)
-        }
-        .sheet(item: $bindableStore.editingMessage) { msg in
-            EditMessageSheetView(message: msg)
-        }
-        #if os(iOS)
-        .fullScreenCover(item: $bindableStore.lightboxAttachment) { att in
-            ImageLightboxView(attachment: att)
-        }
-        #else
-        .sheet(item: $bindableStore.lightboxAttachment) { att in
-            ImageLightboxView(attachment: att)
-                .frame(minWidth: 640, minHeight: 480)
-        }
-        #endif
     }
 
     @ViewBuilder
     private var sidebarToolbarButtons: some View {
-        Button {
-            store.quickSwitcherDMsOnly = false
-            store.showQuickSwitcher = true
-        } label: {
-            Image(systemName: "magnifyingglass")
+        switch scope {
+        case .all:
+            Button {
+                store.quickSwitcherDMsOnly = false
+                store.showQuickSwitcher = true
+            } label: {
+                Image(systemName: "magnifyingglass")
+            }
+            Button { store.showNewChannel = true } label: { Image(systemName: "plus") }
+            Button { store.showShortcuts = true } label: { Image(systemName: "keyboard") }
+        case .dms:
+            Button { store.showGroupDMPicker = true } label: { Image(systemName: "square.and.pencil") }
+                .accessibilityLabel("New Direct Message")
         }
-        Button { store.showNewChannel = true } label: { Image(systemName: "plus") }
-        Button { store.showShortcuts = true } label: { Image(systemName: "keyboard") }
     }
 
     @ViewBuilder
@@ -324,14 +396,24 @@ struct WorkspaceSplitView: View {
                 .lineLimit(1)
         }
     }
+}
 
-    @ViewBuilder
-    private func channelRow(_ ch: Channel) -> some View {
+/// One channel or DM in a list: icon / presence, name (bold when unread), mute and
+/// live-Jam indicators, unread count, and a star / notifications context menu.
+struct ChannelRow: View {
+    @Environment(AppStore.self) private var store
+    let channel: Channel
+    /// Highlight the open channel. Only meaningful beside a detail column (iPad);
+    /// on iPhone the list is never visible next to the open channel.
+    var showsSelection = false
+
+    var body: some View {
+        let ch = channel
         let unread = store.unreadByChannel[ch.id] ?? 0
         let hasJam = store.activeJamByChannel[ch.id] != nil
         let notifLevel = store.notificationLevel(for: ch.id)
         let isStarred = store.isChannelStarred(ch.id)
-        let isSelected = store.detailDestination == .channel && ch.id == store.activeChannelId
+        let isSelected = showsSelection && store.detailDestination == .channel && ch.id == store.activeChannelId
         let dmPeer = store.dmPeerActor(for: ch)
 
         Button {
@@ -356,7 +438,12 @@ struct WorkspaceSplitView: View {
 
                 Text(ch.name)
                     .fontWeight(isSelected || unread > 0 ? .semibold : .regular)
-                    .foregroundStyle(notifLevel == .muted ? .secondary : .primary)
+                    // Unread reads as bright + bold; everything else slightly dimmed,
+                    // so unread channels stand out when scanning.
+                    .foregroundStyle(
+                        notifLevel == .muted ? AnyShapeStyle(.tertiary)
+                            : (unread > 0 ? AnyShapeStyle(.primary) : AnyShapeStyle(Color.primary.opacity(0.75)))
+                    )
                     .lineLimit(1)
 
                 if let peerEmoji = dmPeer?.statusEmoji, !peerEmoji.isEmpty {
@@ -383,7 +470,7 @@ struct WorkspaceSplitView: View {
                 }
 
                 if unread > 0 {
-                    badgeView(unread, tint: notifLevel == .muted ? .gray : .indigo)
+                    CountBadge(count: unread, tint: notifLevel == .muted ? .gray : .indigo)
                 }
             }
         }
@@ -410,5 +497,20 @@ struct WorkspaceSplitView: View {
                 Label("Notifications", systemImage: "bell")
             }
         }
+    }
+}
+
+/// Small filled capsule with a count.
+struct CountBadge: View {
+    let count: Int
+    let tint: Color
+
+    var body: some View {
+        Text("\(count)")
+            .font(.caption2.bold())
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(tint, in: Capsule())
+            .foregroundStyle(.white)
     }
 }

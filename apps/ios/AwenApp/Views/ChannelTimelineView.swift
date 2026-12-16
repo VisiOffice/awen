@@ -248,9 +248,6 @@ struct ChannelTimelineView: View {
                 ChannelDetailsSheetView(channel: ch)
             }
         }
-        .sheet(isPresented: $bindableStore.showJamSheet) {
-            JamSheetView()
-        }
         .sheet(isPresented: $showCustomSchedulePicker) {
             NavigationStack {
                 Form {

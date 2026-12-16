@@ -98,168 +98,16 @@ struct ThreadSheetView: View {
     }
 }
 
-struct JamSheetView: View {
-    @Environment(AppStore.self) private var store
-    @Environment(\.dismiss) private var dismiss
-    @State private var jamController = LiveKitJamController()
-
-    private let gridColumns = [
-        GridItem(.adaptive(minimum: 150), spacing: 10),
-    ]
-
-    var body: some View {
-        NavigationStack {
-            VStack(spacing: 12) {
-                if let jam = store.joinedJam {
-                    VStack(spacing: 8) {
-                        HStack(spacing: 8) {
-                            Circle()
-                                .fill(jamController.isConnected ? Color.green : (jamController.isConnecting ? Color.orange : Color.gray))
-                                .frame(width: 9, height: 9)
-                            Text(jam.jam.title).font(.headline)
-                        }
-                        Text(
-                            jamController.isConnected
-                                ? "Connected · \(jamController.participants.count) in Sync"
-                                : (jamController.isConnecting ? "Connecting to LiveKit..." : "Audio/Video disconnected")
-                        )
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-
-                        // Video / Screen Share Grid (or fallback participant tiles)
-                        if !jamController.videoTiles.isEmpty {
-                            ScrollView {
-                                LazyVGrid(columns: gridColumns, spacing: 10) {
-                                    ForEach(jamController.videoTiles) { tile in
-                                        JamVideoTileView(tile: tile)
-                                    }
-                                }
-                                .padding(.horizontal, 14)
-                            }
-                            .frame(maxHeight: 240)
-                        } else if !jamController.participants.isEmpty {
-                            ScrollView(.horizontal, showsIndicators: false) {
-                                HStack(spacing: 6) {
-                                    ForEach(jamController.participants, id: \.self) { name in
-                                        Label(name, systemImage: "person.wave.2")
-                                            .font(.caption)
-                                            .padding(.horizontal, 9)
-                                            .padding(.vertical, 4)
-                                            .background(Color.green.opacity(0.16), in: Capsule())
-                                            .foregroundStyle(.green)
-                                    }
-                                }
-                                .padding(.horizontal, 14)
-                            }
-                        }
-
-                        if let err = jamController.errorMessage {
-                            Text(err).font(.caption).foregroundStyle(.red).padding(.horizontal)
-                        }
-                    }
-                    .padding(.top, 10)
-
-                    List {
-                        Section("Live Transcript") {
-                            if store.jamTranscripts.isEmpty {
-                                Text("Waiting for transcript segments...")
-                                    .font(.footnote)
-                                    .foregroundStyle(.secondary)
-                            } else {
-                                ForEach(store.jamTranscripts) { tr in
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(tr.speakerLabel).font(.caption.bold()).foregroundStyle(.secondary)
-                                        Text(tr.text).font(.subheadline)
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    VStack(spacing: 10) {
-                        HStack(spacing: 8) {
-                            Button {
-                                Task { await jamController.toggleMicrophone() }
-                            } label: {
-                                Label(
-                                    jamController.isMicEnabled ? "Mute" : "Unmute",
-                                    systemImage: jamController.isMicEnabled ? "mic.fill" : "mic.slash.fill"
-                                )
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .tint(jamController.isMicEnabled ? .indigo : .gray)
-                            .disabled(!jamController.isConnected)
-                            .keyboardShortcut(.space, modifiers: [.command, .shift])
-
-                            Button {
-                                Task { await jamController.toggleCamera() }
-                            } label: {
-                                Label(
-                                    jamController.isCameraEnabled ? "Cam On" : "Camera",
-                                    systemImage: jamController.isCameraEnabled ? "video.fill" : "video.slash.fill"
-                                )
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .tint(jamController.isCameraEnabled ? .indigo : .gray)
-                            .disabled(!jamController.isConnected)
-
-                            Button {
-                                Task { await jamController.toggleScreenShare() }
-                            } label: {
-                                Label(
-                                    jamController.isScreenShareEnabled ? "Sharing" : "Screen",
-                                    systemImage: "rectangle.inset.filled.and.person.filled"
-                                )
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .tint(jamController.isScreenShareEnabled ? .cyan : .gray)
-                            .disabled(!jamController.isConnected)
-                        }
-
-                        HStack(spacing: 10) {
-                            Button("Leave") {
-                                Task {
-                                    await jamController.disconnect()
-                                    store.joinedJam = nil
-                                    dismiss()
-                                }
-                            }
-                            .buttonStyle(.bordered)
-
-                            Button("End Sync", role: .destructive) {
-                                Task {
-                                    await jamController.disconnect()
-                                    await store.endJoinedJam()
-                                    dismiss()
-                                }
-                            }
-                            .buttonStyle(.borderedProminent)
-                        }
-                    }
-                    .padding()
-                    .task(id: jam.jam.id) {
-                        await jamController.connect(url: jam.livekitUrl, token: jam.token)
-                    }
-                    .onDisappear {
-                        Task { await jamController.disconnect() }
-                    }
-                } else {
-                    ContentUnavailableView("No Active Sync", systemImage: "waveform.slash")
-                }
-            }
-            .navigationTitle("Live Sync")
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("Close") { dismiss() } }
-            }
-        }
-    }
-}
-
 struct SearchSheetView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.dismiss) private var dismiss
+    /// False when shown as the iPhone Search tab rather than a sheet.
+    var showsDoneButton = true
     @State private var query = ""
     @State private var hits: [SearchHit] = []
+    @State private var isSearching = false
+
+    private var trimmedQuery: String { query.trimmingCharacters(in: .whitespaces) }
 
     private let filterChips: [(String, String)] = [
         ("from:@", "person"),
@@ -291,6 +139,17 @@ struct SearchSheetView: View {
                     .padding(.vertical, 8)
                 }
 
+                if trimmedQuery.isEmpty {
+                    ContentUnavailableView(
+                        "Search Awen",
+                        systemImage: "magnifyingglass",
+                        description: Text("Find messages and things said in Syncs. Use the filters above to narrow it down.")
+                    )
+                    .frame(maxHeight: .infinity)
+                } else if !isSearching && hits.isEmpty {
+                    ContentUnavailableView.search(text: trimmedQuery)
+                        .frame(maxHeight: .infinity)
+                } else {
                 List(hits) { hit in
                     Button {
                         Task {
@@ -320,16 +179,50 @@ struct SearchSheetView: View {
                         }
                     }
                 }
+                .overlay {
+                    if isSearching && hits.isEmpty { ProgressView() }
+                }
+                }
             }
-            .searchable(text: $query, prompt: "Search messages & Sync transcripts")
-            .onChange(of: query) { _, val in
-                let q = val.trimmingCharacters(in: .whitespaces)
-                guard !q.isEmpty else { hits = []; return }
-                Task { hits = await store.search(query: q) }
+            // Always show the field: with the filter chips above the list, the default
+            // (hide-until-scrolled) drawer never appears, especially as a tab.
+            #if os(iOS)
+            .searchable(
+                text: $query,
+                placement: .navigationBarDrawer(displayMode: .always),
+                prompt: "Search messages & Sync transcripts"
+            )
+            #else
+            .searchable(
+                text: $query,
+                prompt: "Search messages & Sync transcripts"
+            )
+            #endif
+            .task(id: trimmedQuery) {
+                // Debounced; a newer query cancels this task, so a slow earlier
+                // response can't overwrite newer results.
+                let q = trimmedQuery
+                guard !q.isEmpty else { hits = []; isSearching = false; return }
+                isSearching = true
+                try? await Task.sleep(for: .milliseconds(250))
+                guard !Task.isCancelled else { return }
+                let results = await store.search(query: q)
+                guard !Task.isCancelled else { return }
+                hits = results
+                isSearching = false
             }
             .navigationTitle("Search")
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+                if showsDoneButton {
+                    ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+                } else {
+                    // Shown as the iPhone Search tab: same avatar menu as the other tabs.
+                    #if os(iOS)
+                    ToolbarItem(placement: .topBarTrailing) { ProfileMenuButton() }
+                    #else
+                    ToolbarItem(placement: .automatic) { ProfileMenuButton() }
+                    #endif
+                }
             }
         }
     }

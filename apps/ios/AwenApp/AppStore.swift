@@ -40,7 +40,17 @@ final class AppStore {
     var reactionsByMessage: [String: [Reaction]] = [:]
     var unreadByChannel: [String: Int] = [:]
     var activeJamByChannel: [String: Jam] = [:]
-    var joinedJam: JamJoinResponse?
+    /// The Jam this device is in. Setting it connects or hangs up the call, so the
+    /// audio keeps running while you browse the app with the Jam sheet closed.
+    var joinedJam: JamJoinResponse? {
+        didSet {
+            guard oldValue?.jam.id != joinedJam?.jam.id else { return }
+            syncJamCall()
+        }
+    }
+    /// The live audio/video connection, owned app-wide rather than by the sheet.
+    let jamCall = LiveKitJamController()
+    @ObservationIgnored private var jamCallTask: Task<Void, Never>?
     var jamTranscripts: [JamTranscript] = []
     var wsStatus: AwenSocketStatus = .disconnected
     var typingByChannel: [String: Set<String>] = [:]
@@ -88,8 +98,55 @@ final class AppStore {
     /// detail column on its own; rows call `showDetail()` to do it.
     var compactColumn: NavigationSplitViewColumn = .sidebar
 
+    // iPhone tab bar navigation (see PhoneTabView). Each tab keeps its own stack.
+    var usesTabBar = false
+    var phoneTab: PhoneTab = .home
+    var homePath: [PhoneRoute] = []
+    var dmsPath: [PhoneRoute] = []
+    var activityPath: [PhoneRoute] = []
+
+    /// Show the current `detailDestination` / `activeChannelId`: the detail column of
+    /// the split view, or, on iPhone, a push onto the selected tab's stack.
     func showDetail() {
         compactColumn = .detail
+        guard usesTabBar else { return }
+
+        let route: PhoneRoute
+        switch detailDestination {
+        case .channel:
+            guard let id = activeChannelId else { return }
+            route = .channel(id)
+        case .threads: route = .threads
+        case .activity: route = .activity
+        case .later: route = .later
+        }
+
+        if phoneTab == .search {
+            // Search results open where that conversation lives.
+            let isDM = channels.first(where: { $0.id == activeChannelId })?.isDM ?? false
+            phoneTab = (detailDestination == .channel && isDM) ? .dms : .home
+        }
+        switch phoneTab {
+        case .home: push(route, onto: &homePath)
+        case .dms: push(route, onto: &dmsPath)
+        case .activity: push(route, onto: &activityPath)
+        case .search: break
+        }
+    }
+
+    private func push(_ route: PhoneRoute, onto path: inout [PhoneRoute]) {
+        if path.last != route { path.append(route) }
+    }
+
+    func resetPhoneNavigation() {
+        homePath = []
+        dmsPath = []
+        activityPath = []
+        phoneTab = .home
+    }
+
+    var unreadDMCount: Int {
+        channels.filter(\.isDM).reduce(0) { $0 + (unreadByChannel[$1.id] ?? 0) }
     }
 
     private var client: AwenClient?
@@ -126,6 +183,12 @@ final class AppStore {
 
     var nonStarredDMChannels: [Channel] {
         channels.filter { $0.isDM && !starredChannelIDs.contains($0.id) }
+    }
+
+    var dmChannels: [Channel] {
+        let starred = channels.filter { $0.isDM && starredChannelIDs.contains($0.id) }
+        let rest = channels.filter { $0.isDM && !starredChannelIDs.contains($0.id) }
+        return starred + rest
     }
 
     var orderedChannels: [Channel] {
@@ -371,6 +434,7 @@ final class AppStore {
         joinedJam = nil
         activeChannelId = nil
         detailDestination = .channel
+        resetPhoneNavigation()
         pinsByChannel = [:]
         channelPins = []
         channelMembers = []
@@ -455,7 +519,7 @@ final class AppStore {
             self.unreadByChannel = unread
 
             if let first = loadedChannels.first(where: { $0.name == "general" }) ?? loadedChannels.first {
-                await selectChannel(first.id)
+                await selectChannel(first.id, navigate: !usesTabBar)
             }
 
             await connectSocket(workspaceId: wsId, channelIds: loadedChannels.map(\.id))
@@ -466,14 +530,16 @@ final class AppStore {
 
     // MARK: - Channel Selection, Scrollback & Jump-to-Message
 
-    func selectChannel(_ channelId: String) async {
+    /// - Parameter navigate: false when the channel's screen is already on screen
+    ///   (e.g. a tab re-selecting the channel it shows), so nothing is pushed.
+    func selectChannel(_ channelId: String, navigate: Bool = true) async {
         detailDestination = .channel
-        showDetail()
         if activeChannelId != channelId {
             channelMembers = []
             channelFiles = []
         }
         activeChannelId = channelId
+        if navigate { showDetail() }
         highlightedMessageID = nil
         unreadByChannel.removeValue(forKey: channelId)
         channelPins = pinsByChannel[channelId] ?? []
@@ -544,12 +610,12 @@ final class AppStore {
 
     func jumpToMessage(channelId: String, seq: Int64?, messageId: String) async {
         detailDestination = .channel
-        showDetail()
         if activeChannelId != channelId {
             channelMembers = []
             channelFiles = []
         }
         activeChannelId = channelId
+        showDetail()
         unreadByChannel.removeValue(forKey: channelId)
         guard let client else { return }
 
@@ -896,6 +962,41 @@ final class AppStore {
         }
     }
 
+    /// Live Syncs arrive over the socket once connected, but Syncs that were already
+    /// running at launch are only known for channels that have been opened. Check
+    /// channels (including DMs) with bounded concurrency so Home's "Syncs live" count is accurate.
+    func refreshActiveJams() async {
+        guard let client else { return }
+        let wsId = activeWorkspace?.id
+        let ids = channels.filter { $0.archivedAt == nil }.prefix(60).map(\.id)
+        let maxConcurrent = 6
+        await withTaskGroup(of: (String, ActiveJamResponse?).self) { group in
+            var iterator = ids.makeIterator()
+            for _ in 0 ..< maxConcurrent {
+                guard let id = iterator.next() else { break }
+                group.addTask {
+                    let res = try? await client.getActiveJam(channelId: id)
+                    return (id, res)
+                }
+            }
+            for await (id, res) in group {
+                if activeWorkspace?.id == wsId, let res {
+                    activeJamByChannel[id] = res.active ? res.jam : nil
+                }
+                if let nextId = iterator.next() {
+                    group.addTask {
+                        let nextRes = try? await client.getActiveJam(channelId: nextId)
+                        return (nextId, nextRes)
+                    }
+                }
+            }
+        }
+    }
+
+    var liveJams: [(channel: Channel, jam: Jam)] {
+        channels.compactMap { ch in activeJamByChannel[ch.id].map { (ch, $0) } }
+    }
+
     func setChannelTopic(channelId: String, topic: String) async {
         guard let client else { return }
         do {
@@ -1166,6 +1267,30 @@ final class AppStore {
         }
     }
 
+    private func syncJamCall() {
+        jamCallTask?.cancel()
+        let target = joinedJam
+        let call = jamCall
+        jamCallTask = Task {
+            if let target {
+                await call.connect(url: target.livekitUrl, token: target.token)
+            } else {
+                await call.disconnect()
+            }
+        }
+    }
+
+    /// Hang up without ending the Jam for everyone else.
+    func leaveJam() {
+        joinedJam = nil
+        showJamSheet = false
+    }
+
+    var joinedJamChannel: Channel? {
+        guard let id = joinedJam?.jam.channelId else { return nil }
+        return channels.first { $0.id == id }
+    }
+
     func endJoinedJam() async {
         guard let client, let jam = joinedJam?.jam else { return }
         _ = try? await client.endJam(jamId: jam.id)
@@ -1187,6 +1312,7 @@ final class AppStore {
         channels = []
         activeChannelId = nil
         detailDestination = .channel
+        resetPhoneNavigation()
         messagesByChannel = [:]
         reactionsByMessage = [:]
         unreadByChannel = [:]
@@ -1545,4 +1671,16 @@ private final class WebAuthAnchor: NSObject, ASWebAuthenticationPresentationCont
         ASPresentationAnchor()
         #endif
     }
+}
+
+
+enum PhoneTab: Hashable {
+    case home, dms, activity, search
+}
+
+enum PhoneRoute: Hashable {
+    case channel(String)
+    case threads
+    case activity
+    case later
 }
