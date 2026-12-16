@@ -38,6 +38,7 @@ Config :: struct {
 	max_upload_bytes:      i64,
 	disable_unfurl_fetch:  bool,
 	enable_unfurl_in_test: bool,
+	agent_status_ttl_secs: i64,
 }
 
 Server :: struct {
@@ -54,6 +55,7 @@ Server :: struct {
 	accept_thr:     ^thread.Thread,
 	storage_thr:    ^thread.Thread,
 	schedule_thr:   ^thread.Thread,
+	agent_statuses: Agent_Status_Tracker,
 }
 
 Http_Request :: struct {
@@ -128,6 +130,7 @@ server_init :: proc(srv: ^Server, cfg: Config) -> string {
 	}
 	hub_init(&srv.hub)
 	rate_limiter_init(&srv.rate_limiter)
+	agent_status_tracker_init(&srv.agent_statuses, srv.cfg.agent_status_ttl_secs)
 
 	addr, aok := net.parse_ip4_address(srv.cfg.host)
 	if !aok {
@@ -136,6 +139,7 @@ server_init :: proc(srv: ^Server, cfg: Config) -> string {
 	ep := net.Endpoint{address = addr, port = srv.cfg.port}
 	sock, lerr := net.listen_tcp(ep)
 	if lerr != nil {
+		agent_status_tracker_destroy(&srv.agent_statuses)
 		rate_limiter_destroy(&srv.rate_limiter)
 		hub_destroy(&srv.hub)
 		store_destroy(&srv.store)
@@ -154,6 +158,7 @@ server_init :: proc(srv: ^Server, cfg: Config) -> string {
 
 	if oerr := oidc_init(&srv.oidc, srv.cfg); oerr != "" {
 		net.close(srv.listen_sock)
+		agent_status_tracker_destroy(&srv.agent_statuses)
 		rate_limiter_destroy(&srv.rate_limiter)
 		hub_destroy(&srv.hub)
 		store_destroy(&srv.store)
@@ -163,6 +168,7 @@ server_init :: proc(srv: ^Server, cfg: Config) -> string {
 	if aerr := apns_signer_init_from_config(&srv.apns_signer, srv.cfg.push); aerr != "" {
 		oidc_destroy(&srv.oidc)
 		net.close(srv.listen_sock)
+		agent_status_tracker_destroy(&srv.agent_statuses)
 		rate_limiter_destroy(&srv.rate_limiter)
 		hub_destroy(&srv.hub)
 		store_destroy(&srv.store)
@@ -213,6 +219,7 @@ server_stop :: proc(srv: ^Server) {
 	}
 	apns_signer_destroy(&srv.apns_signer)
 	oidc_destroy(&srv.oidc)
+	agent_status_tracker_destroy(&srv.agent_statuses)
 	rate_limiter_destroy(&srv.rate_limiter)
 	hub_destroy(&srv.hub)
 	store_destroy(&srv.store)
@@ -610,11 +617,14 @@ handle_websocket_upgrade :: proc(srv: ^Server, sock: net.TCP_Socket, req: Http_R
 	_ = ws_send_text(client, string(hello_bytes))
 
 	Client_Cmd :: struct {
-		op:          string   `json:"op"`,
-		channel_ids: []string `json:"channel_ids"`,
-		channel_id:  string   `json:"channel_id"`,
-		status:      string   `json:"status"`,
-		ts:          i64      `json:"ts"`,
+		op:             string   `json:"op"`,
+		channel_ids:    []string `json:"channel_ids"`,
+		channel_id:     string   `json:"channel_id"`,
+		status:         string   `json:"status"`,
+		ts:             i64      `json:"ts"`,
+		thread_root_id: string   `json:"thread_root_id"`,
+		state:          string   `json:"state"`,
+		detail:         string   `json:"detail"`,
 	}
 
 	for sync.atomic_load(&srv.running) {
@@ -639,6 +649,16 @@ handle_websocket_upgrade :: proc(srv: ^Server, sock: net.TCP_Socket, req: Http_R
 				case "typing":
 					if cmd.channel_id != "" {
 						hub_broadcast_ephemeral(&srv.hub, actor.workspace_id, cmd.channel_id, "typing", actor.id)
+					}
+				case "agent.status":
+					_, _, serr := server_set_agent_status(srv, actor, cmd.channel_id, cmd.thread_root_id, cmd.state, cmd.detail)
+					if serr != "" {
+						Err_Frame :: struct {
+							op:    string `json:"op"`,
+							error: string `json:"error"`,
+						}
+						ebytes, _ := json.marshal(Err_Frame{op = "error", error = serr}, allocator = context.temp_allocator)
+						_ = ws_send_text(client, string(ebytes))
 					}
 				case "presence":
 					hub_broadcast_ephemeral(&srv.hub, actor.workspace_id, "", "presence", actor.id)

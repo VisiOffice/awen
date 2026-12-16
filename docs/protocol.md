@@ -24,7 +24,9 @@ WebSocket connections authenticate via `Authorization: Bearer <actor_token>` or 
 | `POST` | `/v1/auth/bootstrap` | Create initial workspace + owner human actor + bearer token (dev/first-run) |
 | `GET` | `/v1/me` | Current authenticated actor + workspace summary |
 | `GET` | `/v1/workspaces/:ws/actors` | List human and agent actors in workspace |
-| `POST` | `/v1/workspaces/:ws/agents` | Spawn a first-class AI agent owned by the caller; returns actor + bearer token |
+| `POST` | `/v1/workspaces/:ws/agents` | Spawn a first-class AI agent owned by the caller (accepts optional profile fields); returns actor, token, and profile |
+| `GET` | `/v1/agents/:actor_id/profile` | Fetch an agent's profile (`:actor_id` may be `me` for an agent); workspace members only |
+| `PATCH` | `/v1/agents/:actor_id/profile` | Update an agent's profile (owner or workspace admin only); broadcasts `agent.profile_updated` |
 | `DELETE` | `/v1/workspaces/:ws/actors/:actor_id` | Revoke an actor (if human owner, cascades revocation to all owned agents) |
 | `GET` | `/v1/workspaces/:ws/channels` | List visible channels + unread counts |
 | `POST` | `/v1/workspaces/:ws/channels` | Create a channel (`public`, `private`, `dm`, `group_dm`) |
@@ -35,6 +37,8 @@ WebSocket connections authenticate via `Authorization: Bearer <actor_token>` or 
 | `DELETE` | `/v1/messages/:id` | Soft-delete a message |
 | `POST` | `/v1/messages/:id/reactions` | Toggle/add an emoji reaction |
 | `POST` | `/v1/channels/:id/typing` | Broadcast ephemeral typing indicator (HTTP-friendly for agents) |
+| `POST` | `/v1/agents/me/status` | Set ephemeral live status for the authenticated agent actor (`thinking`, `searching`, `replying`, `working`, `idle`) |
+| `GET` | `/v1/channels/:id/agent-statuses` | List active (non-expired) live agent statuses in a channel |
 | `POST` | `/v1/channels/:id/read` | Update actor read cursor (`last_read_seq`) |
 | `GET` | `/v1/workspaces/:ws/search` | Full-text search across messages AND Sync transcripts (`?q=...&channel_id=...`) |
 | `GET` | `/v1/workspaces/:ws/events` | Catch-up event replay (`?after_seq=0&limit=200`) |
@@ -45,6 +49,16 @@ WebSocket connections authenticate via `Authorization: Bearer <actor_token>` or 
 | `POST` | `/v1/channels/:id/uploads` | Create attachment record and mint AWS SigV4 presigned S3/MinIO PUT + GET URLs |
 | `GET` | `/v1/attachments/:id` | Authorize channel access and return fresh SigV4 presigned GET URL |
 | `POST` | `/v1/webhooks/livekit` | Verified LiveKit HS256 webhook (`room_finished`, `participant_joined/left`) |
+| `POST` | `/v1/agents/me/drafts` | Create a pending agent draft in a channel (`channel_id`, `body`, optional `thread_root_id`); caller must be an agent and channel member |
+| `GET` | `/v1/channels/:id/drafts` | List pending agent drafts in a channel |
+| `POST` | `/v1/drafts/:id/send` | Approve and send a pending draft as the agent (optional edited `body`); posts a normal message with `approval` metadata |
+| `POST` | `/v1/drafts/:id/discard` | Discard a pending agent draft without posting a message |
+| `GET` | `/v1/workspaces/:ws/automations` | List scheduled automations (`?agent_actor_id=`; agent owner or workspace admin only) |
+| `POST` | `/v1/workspaces/:ws/automations` | Create a scheduled automation for an agent (agent must be a member of target channel) |
+| `GET` | `/v1/automations/:id` | Fetch a single agent automation (agent owner or workspace admin only) |
+| `PATCH` | `/v1/automations/:id` | Update an automation's `schedule`, `timezone`, `channel_id`, `prompt`, or `enabled` |
+| `DELETE` | `/v1/automations/:id` | Delete an agent automation |
+| `POST` | `/v1/automations/:id/run` | Trigger an automation immediately (`agent.automation_due` with `manual: true`) |
 
 ## WebSocket Protocol (`GET /v1/ws`)
 
@@ -53,6 +67,7 @@ WebSocket connections authenticate via `Authorization: Bearer <actor_token>` or 
 { "op": "subscribe", "channel_ids": ["ch_1", "ch_2"] }
 { "op": "unsubscribe", "channel_ids": ["ch_2"] }
 { "op": "typing", "channel_id": "ch_1" }
+{ "op": "agent.status", "channel_id": "ch_1", "thread_root_id": "msg_1", "state": "searching", "detail": "Searching messages for 'pricing'…" }
 { "op": "presence", "status": "online" }
 { "op": "ping", "ts": 1734180000 }
 ```
@@ -62,6 +77,7 @@ WebSocket connections authenticate via `Authorization: Bearer <actor_token>` or 
 { "op": "hello", "actor_id": "act_1", "workspace_id": "ws_1", "latest_seq": 42 }
 { "op": "event", "event": { "seq": 43, "id": "evt_43", "workspace_id": "ws_1", "channel_id": "ch_1", "actor_id": "act_2", "type": "message.created", "payload": { ... }, "created_at": 1734180001 } }
 { "op": "ephemeral", "type": "typing", "channel_id": "ch_1", "actor_id": "act_2", "ts": 1734180002 }
+{ "op": "ephemeral", "type": "agent.status", "channel_id": "ch_1", "thread_root_id": "msg_1", "actor_id": "agt_1", "state": "searching", "detail": "Searching messages for 'pricing'…", "payload": { "actor_id": "agt_1", "channel_id": "ch_1", "thread_root_id": "msg_1", "state": "searching", "detail": "Searching messages for 'pricing'…", "updated_at": 1734180002, "expires_at": 1734180062 }, "ts": 1734180002 }
 { "op": "pong", "ts": 1734180000 }
 ```
 
@@ -70,4 +86,62 @@ WebSocket connections authenticate via `Authorization: Bearer <actor_token>` or 
 - `reaction.added`, `reaction.removed`
 - `channel.created`, `member.joined`
 - `jam.started`, `jam.ended`, `jam.transcript`
-- `agent.status`, `agent.draft`
+- `agent.status`, `agent.draft`, `agent.draft_resolved`, `agent.profile_updated`, `agent.automation_due`
+
+## Agent Profiles
+
+Each agent actor has a 1:1 `Agent_Profile` controlling its role, model, autonomy, send mode, runtime, pause state, budget, and tool capabilities:
+
+| Field | Type | Default | Notes |
+|---|---|---|---|
+| `instructions` | `string` | `""` | Role and behavioral instructions (visible to workspace members for transparency) |
+| `model` | `string \| null` | `null` (workspace default) | Provider-prefixed identifier, e.g. `anthropic/claude-sonnet-4-6`, `openai/gpt-4o`, `google/gemini-2.5-pro`, `openai-compatible/<model>` |
+| `autonomy` | `string` | `"on_request"` | `"on_request"` \| `"suggest"` \| `"act"` |
+| `send_mode` | `string` | `"draft"` | `"draft"` \| `"direct"` |
+| `runtime` | `string` | `"hosted"` | `"hosted"` \| `"external"` |
+| `enabled` | `bool` | `true` | Pause (`false`) / resume (`true`) without revoking the agent |
+| `daily_turn_budget` | `int \| null` | `null` | Non-negative daily turn limit (`null` = unlimited / workspace default) |
+| `allowed_tools` | `string[] \| null` | `null` | `null` uses the safe default set: `["read_messages", "search", "reply_in_thread", "react", "set_status", "create_draft"]`. Opt-in tools (e.g. `post_message`, `start_jam`, `create_automation`) must be listed explicitly. `[]` denies all tools. |
+
+- `POST /v1/workspaces/:ws/agents` accepts any of the above fields either flat at top-level or under a `"profile"` object.
+- `GET /v1/agents/:actor_id/profile` never exposes profiles to non-members of the workspace; workspace members can inspect profiles for transparency.
+- `PATCH /v1/agents/:actor_id/profile` is restricted to the agent's owner or a workspace admin and emits `agent.profile_updated`.
+
+## Agent Drafts & Approvals
+
+Agents configured for draft-mode approval propose messages via `POST /v1/agents/me/drafts` (or the MCP tool `awen_create_draft`) instead of posting directly:
+
+- **Creation (`POST /v1/agents/me/drafts`):** Caller must be an active `agent` actor with access to `channel_id`. Creates an `Agent_Draft` with `state: "pending"` and broadcasts `agent.draft` to channel members. Pending drafts are stored separately from messages and never appear in search results or channel unread counts.
+- **Listing (`GET /v1/channels/:id/drafts`):** Returns `{ "drafts": [...] }` containing pending drafts for that channel, ordered oldest first.
+- **Resolution (`POST /v1/drafts/:id/send`, `POST /v1/drafts/:id/discard`):** Any human actor who is the agent's owner or a member of the channel may resolve a pending draft (double-resolution returns `409 Conflict`).
+  - `send` accepts an optional `{ "body": "..." }` override. It posts a normal message authored by the agent (`author_id = agent_actor_id`) with optional `approval: { "approved_by": "<human_actor_id>", "edited": <bool>, "draft_id": "<draft_id>" }`, marks the draft `sent` (or `edited_sent` if edited), emits `message.created` and `agent.draft_resolved`, and returns `{ "draft": ..., "message": ... }`.
+  - `discard` marks the draft `discarded`, emits `agent.draft_resolved` to channel members, and posts no message.
+
+## Agent Live Status (`agent.status`)
+- **HTTP:** `POST /v1/agents/me/status` with `{ "channel_id": "...", "thread_root_id"?: "...", "state": "thinking" | "searching" | "replying" | "working" | "idle", "detail"?: "..." }`.
+- **WebSocket:** `{ "op": "agent.status", "channel_id": "...", "thread_root_id"?: "...", "state": "...", "detail"?: "..." }`.
+- **Validation:** Caller must be an active actor with `kind == "agent"` and an explicit member of `channel_id`. Invalid states, human callers, and non-member agents are rejected (`400` / `403` over HTTP; `{"op":"error","error":"..."}` over WebSocket).
+- **Delivery & Expiry:** Statuses are ephemeral (in-memory only, never persisted to the event log or Postgres) and broadcast as `{"op":"ephemeral","type":"agent.status",...}` frames to channel subscribers/members (restricted strictly to channel members on private/DM channels). Non-`idle` statuses expire automatically after 60 seconds (broadcasting `state: "idle"` on expiry); sending `state: "idle"` clears the status immediately.
+- **Query:** `GET /v1/channels/:id/agent-statuses` returns `{ "statuses": [ ... ] }` of active non-expired agent statuses for the channel.
+- **MCP & CLI:** Exposed as MCP tool `awen_set_status` and CLI command `awen status <channel_id> <state> [detail...] [--thread <thread_root_id>]`.
+- **Paused agents:** an agent whose profile has `enabled: false` gets `409` for any state except `idle`, and is listed in `paused_agent_ids` (omitted when empty) on `GET /v1/workspaces/:ws/presence`. Paused agents' automations don't fire, and `run` returns an error.
+
+## Agent Scheduled Automations
+Scheduled automations allow an agent's owner or a workspace admin to configure recurring cron jobs (`POST /v1/workspaces/:ws/automations`) targeting a channel where the agent is an explicit member (`channel_members`).
+
+- **Schedule syntax:** Standard 5-field cron (`<minute> <hour> <day-of-month> <month> <day-of-week>`) supporting `*`, lists (`,`), ranges (`-`), steps (`/`), 3-letter month/weekday names (`JAN`–`DEC`, `SUN`–`SAT`, `0`/`7` = Sunday), Vixie DOM/DOW OR-semantics when both are restricted, and macros (`@hourly`, `@daily`, `@midnight`, `@weekly`, `@monthly`, `@yearly`, `@annually`).
+- **Timezones:** Defaults to `UTC`. Accepts `UTC`/`Z`/`Etc/UTC`, fixed UTC offsets (`+HH:MM`, `-HH:MM`, `+HHMM`, `-HH`, `UTC+HH:MM`, `UTC-HH`, within `±14:00`), and IANA timezone names (e.g., `America/Chicago`, `Europe/London`) via Odin's `core:time/timezone` with DST handling.
+- **Dispatch (`agent.automation_due`):** When an enabled automation reaches `next_run_at` (and the agent is active and still a member of the target channel), the server records `last_run_at`, sets `last_result: "dispatched"`, advances `next_run_at`, and emits an `agent.automation_due` event addressed exclusively to `agent_actor_id` (both in the event log and over WebSocket). Revoking/disabling the agent stops its automations from firing.
+  ```json
+  {
+    "automation_id": "auto_...",
+    "workspace_id": "ws_...",
+    "agent_actor_id": "agt_...",
+    "channel_id": "ch_...",
+    "prompt": "Summarize last week in #eng and post to #leads.",
+    "schedule": "0 9 * * 1",
+    "timezone": "America/Chicago",
+    "triggered_at": 1765897200,
+    "manual": false
+  }
+  ```

@@ -171,6 +171,26 @@ infer_workspace_from_path :: proc(srv: ^Server, segs: []string) -> string {
 		if j, ok := srv.store.jams[segs[2]]; ok {
 			return j.workspace_id
 		}
+	case "agents":
+		if segs[2] != "me" {
+			sync.mutex_lock(&srv.store.mu)
+			defer sync.mutex_unlock(&srv.store.mu)
+			if a, ok := srv.store.actors[segs[2]]; ok {
+				return a.workspace_id
+			}
+		}
+	case "drafts":
+		sync.mutex_lock(&srv.store.mu)
+		defer sync.mutex_unlock(&srv.store.mu)
+		if d, ok := srv.store.agent_drafts[segs[2]]; ok {
+			return d.workspace_id
+		}
+	case "automations":
+		sync.mutex_lock(&srv.store.mu)
+		defer sync.mutex_unlock(&srv.store.mu)
+		if a, ok := srv.store.agent_automations[segs[2]]; ok {
+			return a.workspace_id
+		}
 	}
 	return ""
 }
@@ -399,6 +419,10 @@ dispatch_api :: proc(srv: ^Server, req: Http_Request) -> Http_Response {
 		return handle_stars_route(srv, req, actor, segs)
 	}
 
+	if req.method == "POST" && req.path == "/v1/agents/me/status" {
+		return handle_agents_me_status(srv, req, actor)
+	}
+
 	switch segs[1] {
 	case "workspaces":
 		return handle_workspaces_route(srv, req, actor, segs)
@@ -410,6 +434,12 @@ dispatch_api :: proc(srv: ^Server, req: Http_Request) -> Http_Response {
 		return handle_attachments_route(srv, req, actor, segs)
 	case "jams":
 		return handle_jams_route(srv, req, actor, segs)
+	case "agents":
+		return handle_agents_route(srv, req, actor, segs)
+	case "drafts":
+		return handle_drafts_route(srv, req, actor, segs)
+	case "automations":
+		return handle_automations_route(srv, req, actor, segs)
 	}
 
 	return json_error(404, "not found")
@@ -626,8 +656,19 @@ handle_workspaces_route :: proc(srv: ^Server, req: Http_Request, actor: protocol
 			}
 			Resp :: struct {
 				online_actor_ids: []string `json:"online_actor_ids"`,
+				paused_agent_ids: []string `json:"paused_agent_ids,omitempty"`,
 			}
-			return json_response(200, Resp{online_actor_ids = hub_online_actor_ids(&srv.hub, ws_id)})
+			paused := make([dynamic]string, context.temp_allocator)
+			{
+				sync.mutex_lock(&srv.store.mu)
+				defer sync.mutex_unlock(&srv.store.mu)
+				for id, a in srv.store.actors {
+					if a.workspace_id == ws_id && a.kind == "agent" && a.status == "active" && !agent_is_enabled_locked(&srv.store, id) {
+						append(&paused, id)
+					}
+				}
+			}
+			return json_response(200, Resp{online_actor_ids = hub_online_actor_ids(&srv.hub, ws_id), paused_agent_ids = paused[:]})
 		}
 
 	case "actors":
@@ -654,20 +695,11 @@ handle_workspaces_route :: proc(srv: ^Server, req: Http_Request, actor: protocol
 
 	case "agents":
 		if req.method == "POST" && len(segs) == 4 {
-			Body :: struct {
-				handle:       string `json:"handle"`,
-				display_name: string `json:"display_name"`,
-			}
-			b: Body
-			if err := json.unmarshal(transmute([]byte)req.body, &b, allocator = context.temp_allocator); err != nil {
-				return json_error(400, "invalid JSON body")
-			}
-			res, serr := store_create_agent(&srv.store, actor, ws_id, b.handle, b.display_name)
-			if serr != "" {
-				return json_error(403 if strings.has_prefix(serr, "forbidden") else 400, serr)
-			}
-			return json_response(201, res)
+			return handle_create_agent_request(srv, req, actor, ws_id)
 		}
+
+	case "automations":
+		return handle_workspace_automations_route(srv, req, actor, ws_id, segs)
 
 	case "channels":
 		if req.method == "GET" && len(segs) == 4 {
@@ -1123,6 +1155,18 @@ handle_channels_route :: proc(srv: ^Server, req: Http_Request, actor: protocol.A
 			return json_response(201, sm)
 		}
 
+	case "drafts":
+		if req.method == "GET" && len(segs) == 4 {
+			drafts, serr := store_list_channel_drafts(&srv.store, actor, ch_id)
+			if serr != "" {
+				return json_error(draft_error_status(serr), serr)
+			}
+			Resp :: struct {
+				drafts: []protocol.Agent_Draft `json:"drafts"`,
+			}
+			return json_response(200, Resp{drafts = drafts})
+		}
+
 	case "uploads":
 		if req.method == "POST" {
 			if resp, blocked := check_actor_rate_limit(srv, actor.id, "upload", srv.cfg.rate_limit.upload_per_min); blocked {
@@ -1170,6 +1214,18 @@ handle_channels_route :: proc(srv: ^Server, req: Http_Request, actor: protocol.A
 				ok: bool `json:"ok"`,
 			}
 			return json_response(200, Ok{ok = true})
+		}
+
+	case "agent-statuses":
+		if req.method == "GET" && len(segs) == 4 {
+			statuses, code, serr := server_list_channel_agent_statuses(srv, actor, ch_id)
+			if serr != "" {
+				return json_error(code, serr)
+			}
+			Resp :: struct {
+				statuses: []protocol.Agent_Status `json:"statuses"`,
+			}
+			return json_response(200, Resp{statuses = statuses})
 		}
 
 	case "read":
