@@ -168,6 +168,17 @@ test_search_structured_filters_http_e2e :: proc(t: ^testing.T) {
 	agent: Agent_Result
 	testing.expect(t, json.unmarshal(transmute([]byte)body, &agent, allocator = context.temp_allocator) == nil)
 
+	// Add @scout as an explicit member of #general so it can post transcripts in #general Syncs.
+	st, _, ok = test_http_call(
+		port,
+		"POST",
+		fmt.tprintf("/v1/channels/%s/members", boot.channel.id),
+		boot.token,
+		fmt.tprintf(`{{"actor_id":"%s","role":"member"}}`, agent.actor.id),
+	)
+	testing.expect(t, ok)
+	testing.expect_value(t, st, 200)
+
 	// 3. Create public channel #engineering.
 	st, body, ok = test_http_call(
 		port,

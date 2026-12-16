@@ -72,6 +72,9 @@ WebSocket connections authenticate via `Authorization: Bearer <actor_token>` or 
 | `POST` | `/v1/agents/me/client` | Report external runtime client identity (`{"client_name": "Claude Code"}` or `X-Awen-Client` header; agent actors only) |
 | `DELETE` | `/v1/agents/me/client` | Clear reported external runtime client identity (agent actors only) |
 | `GET` | `/v1/runtime/agents` | Runtime-only (`Authorization: Bearer <AWEN_RUNTIME_SECRET>`): list active, hosted, enabled agents (`?workspace_id=`) |
+| `GET` | `/v1/runtime/jams` | Runtime-only (`Authorization: Bearer <AWEN_RUNTIME_SECRET>`): list active Syncs (`?workspace_id=`) |
+| `POST` | `/v1/runtime/jams/:id/token` | Runtime-only: mint a hidden, subscribe-only LiveKit JWT (`canPublish: false`, `canSubscribe: true`, `hidden: true`) for the STT bridge |
+| `POST` | `/v1/runtime/jams/:id/transcribing` | Runtime-only: set a Sync's `transcribing` boolean (`{"transcribing": true \| false}`) and broadcast ephemeral `jam.transcribing` |
 
 ## WebSocket Protocol (`GET /v1/ws`)
 
@@ -228,6 +231,21 @@ Because `awen-server` only stores hashed actor tokens, the hosted runtime worker
    AWEN_URL=http://127.0.0.1:8080 AWEN_RUNTIME_SECRET="your-strong-secret" ANTHROPIC_API_KEY="sk-ant-..." .venv/bin/python -m agent_runtime
    ```
 See [workers/agent-runtime/README.md](../workers/agent-runtime/README.md) for all environment variables and local testing with the zero-cost `fake` provider.
+
+## Live Sync Speech-to-Text (`workers/stt-bridge`)
+
+Live speech-to-text transcription for Syncs runs in a dedicated worker (`workers/stt-bridge/`) authenticated with `AWEN_RUNTIME_SECRET` (no `X-Awen-Act-As` impersonation required):
+
+- **Discovery:** The worker polls `GET /v1/runtime/jams[?workspace_id=...]` to reconcile active Syncs, starting one bounded session per active Sync and tearing sessions down cleanly when a Sync ends (`POST /v1/jams/:id/end` or LiveKit `room_finished` webhook) or the room stays empty past the grace period. Polling reconciliation guarantees recovery after server/worker restarts and picks up Syncs already in progress.
+- **Hidden LiveKit Subscriber:** For each active Sync, the worker mints a subscribe-only LiveKit JWT via `POST /v1/runtime/jams/:id/token` (`canPublish: false`, `canSubscribe: true`, `canPublishData: false`, `hidden: true`) and joins via `livekit.rtc`. Because participant tokens use the Awen actor ID as the LiveKit `identity`, each subscribed audio track maps directly to `speaker_actor_id`.
+- **Transcription Indicator (`Jam.transcribing`):** When the worker connects to a Sync room it calls `POST /v1/runtime/jams/:id/transcribing` with `{"transcribing": true}` (and `false` on teardown; ending a Sync also resets `transcribing` to `false`). Changes broadcast an ephemeral WebSocket frame (`{"op":"ephemeral","type":"jam.transcribing","channel_id":"...","jam_id":"...","transcribing":true,"payload":{...},"ts":...}`) so clients can display "Transcription on" reliably without guessing.
+- **Service Transcript Ingestion (`POST /v1/jams/:id/transcripts`):**
+  - Accepts `Authorization: Bearer <AWEN_RUNTIME_SECRET>` without `X-Awen-Act-As` (existing human/agent bearer tokens continue to work unchanged).
+  - Requires `speaker_actor_id` to belong to the Sync's workspace and be either a current/past participant of that Sync (started/joined via REST or LiveKit `participant_joined` webhook) or an authorized member of the Sync's channel. If `speaker_label` is omitted, the server fills it from the speaker actor's `display_name`.
+  - **Final vs. Interim (`is_final`):** Only final segments (`is_final: true`, or omitted for backwards compatibility) are persisted to `jam_transcripts` (searchable via `GET /v1/workspaces/:ws/search` and readable via `GET /v1/jams/:id/transcripts` / MCP `awen_get_jam_transcripts`) and appended to the durable workspace event log as `jam.transcript` (`201 Created`). Interim segments (`is_final: false`) are never persisted and are broadcast solely as ephemeral WebSocket frames (`{"op":"ephemeral","type":"jam.transcript","channel_id":"...","actor_id":"...","jam_id":"...","is_final":false,"payload":{...},"ts":...}`, `200 OK`), restricted to channel members on private/DM channels.
+- **Deferred:** Per-workspace and per-channel server-side transcription opt-out settings are deferred to a follow-up (the worker can currently be scoped to a workspace via `AWEN_WORKSPACE_ID`).
+
+See [workers/stt-bridge/README.md](../workers/stt-bridge/README.md) for setup, provider configuration (`deepgram`, `fake`, `faster-whisper`), and tests.
 
 ## Proactive Agents, Suggestions & Per-Channel Autonomy
 

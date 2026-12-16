@@ -133,6 +133,17 @@ test_end_to_end_http_ws_agent_and_livekit_jam :: proc(t: ^testing.T) {
 	testing.expect_value(t, agent.actor.kind, "agent")
 	testing.expect_value(t, agent.actor.owner_actor_id, boot.actor.id)
 
+	// Add agent as an explicit member of #general so it can post transcripts in #general Syncs.
+	st, _, ok = test_http_call(
+		port,
+		"POST",
+		fmt.tprintf("/v1/channels/%s/members", boot.channel.id),
+		boot.token,
+		fmt.tprintf(`{{"actor_id":"%s","role":"member"}}`, agent.actor.id),
+	)
+	testing.expect(t, ok)
+	testing.expect_value(t, st, 200)
+
 	// 4. Connect Ryan via real RFC 6455 WebSocket and subscribe to #general
 	ws_sock, ws_err := net.dial_tcp(net.Endpoint{address = net.IP4_Loopback, port = port})
 	testing.expect(t, ws_err == nil, "ws tcp dial should succeed")

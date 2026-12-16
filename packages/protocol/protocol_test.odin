@@ -185,6 +185,54 @@ test_message_approval_and_agent_draft_json :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_livekit_subscriber_token_and_jam_transcribing_json :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	secret := "awen_dev_secret_change_in_production_32chars"
+	tok, ok := mint_livekit_subscriber_token("awen_dev_key", secret, "awen_stt_jam_1", "Awen Transcription", "awen_ch_1_jam_1", 600, context.temp_allocator)
+	testing.expect(t, ok, "mint_livekit_subscriber_token should succeed")
+	testing.expect(t, verify_hs256_jwt(tok, secret), "valid secret should verify")
+	testing.expect(t, !verify_hs256_jwt(tok, "wrong_secret"), "wrong secret must fail")
+
+	parts := strings.split(tok, ".", context.temp_allocator)
+	testing.expect_value(t, len(parts), 3)
+	payload, derr := base64.decode(parts[1], base64.DEC_URL_TABLE, context.temp_allocator)
+	testing.expect(t, derr == nil, "payload should decode")
+	s := string(payload)
+	testing.expect(t, strings.contains(s, `"room":"awen_ch_1_jam_1"`), "claims should include room")
+	testing.expect(t, strings.contains(s, `"roomJoin":true`), "claims should include roomJoin:true")
+	testing.expect(t, strings.contains(s, `"canPublish":false`), "claims should include canPublish:false")
+	testing.expect(t, strings.contains(s, `"canSubscribe":true`), "claims should include canSubscribe:true")
+	testing.expect(t, strings.contains(s, `"canPublishData":false`), "claims should include canPublishData:false")
+	testing.expect(t, strings.contains(s, `"hidden":true`), "claims should include hidden:true")
+
+	// Regular token omits hidden.
+	reg_tok, rok := mint_livekit_token("awen_dev_key", secret, "act_1", "Alice", "awen_ch_1_jam_1", 600, context.temp_allocator)
+	testing.expect(t, rok)
+	reg_parts := strings.split(reg_tok, ".", context.temp_allocator)
+	reg_payload, _ := base64.decode(reg_parts[1], base64.DEC_URL_TABLE, context.temp_allocator)
+	testing.expect(t, !strings.contains(string(reg_payload), `"hidden"`), "regular participant token must omit hidden")
+
+	// Jam JSON includes transcribing boolean.
+	jam := Jam{
+		id           = "jam_1",
+		workspace_id = "ws_1",
+		channel_id   = "ch_1",
+		livekit_room = "awen_ch_1_jam_1",
+		title        = "Standup",
+		status       = "active",
+		started_by   = "act_1",
+		started_at   = 1000,
+		transcribing = true,
+	}
+	jbytes, jerr := json.marshal(jam, allocator = context.temp_allocator)
+	testing.expect(t, jerr == nil)
+	testing.expect(t, strings.contains(string(jbytes), `"transcribing":true`))
+	decoded: Jam
+	testing.expect(t, json.unmarshal(jbytes, &decoded, allocator = context.temp_allocator) == nil)
+	testing.expect_value(t, decoded.transcribing, true)
+}
+
+@(test)
 test_agent_suggestion_and_channel_autonomy_roundtrip :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
 
