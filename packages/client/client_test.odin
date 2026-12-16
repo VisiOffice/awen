@@ -506,3 +506,139 @@ test_ws_client_live_handshake_subscribe_and_event_delivery :: proc(t: ^testing.T
 	}
 	testing.expect(t, sync.atomic_load(&ms.got_typing), "server should receive client typing frame")
 }
+
+@(private)
+Mock_Attachment_HTTP_Server :: struct {
+	listen_sock:    net.TCP_Socket,
+	bound_port:     int,
+	got_upload:     bool,
+	got_put:        bool,
+	got_post_msg:   bool,
+	got_att_ids_ok: bool,
+	got_dl_auth_ok: bool,
+	thr:            ^thread.Thread,
+}
+
+@(private)
+mock_att_http_loop :: proc(ms: ^Mock_Attachment_HTTP_Server) {
+	defer free_all(context.temp_allocator)
+	for _ in 0 ..< 4 {
+		sock, _, err := net.accept_tcp(ms.listen_sock)
+		if err != nil {
+			return
+		}
+		buf: [4096]byte
+		n, rerr := net.recv_tcp(sock, buf[:])
+		if rerr != nil || n <= 0 {
+			net.close(sock)
+			continue
+		}
+		req := string(buf[:n])
+		first_line := req
+		if idx := strings.index(req, "\r\n"); idx >= 0 {
+			first_line = req[:idx]
+		}
+		body := ""
+		if sep := strings.index(req, "\r\n\r\n"); sep >= 0 {
+			body = req[sep + 4:]
+		}
+
+		resp_status := "200 OK"
+		resp_ct := "application/json"
+		resp_body := "{}"
+
+		if strings.has_prefix(first_line, "POST /v1/channels/ch_1/uploads ") {
+			sync.atomic_store(&ms.got_upload, true)
+			resp_status = "201 Created"
+			resp_body = fmt.tprintf(
+				`{{"attachment":{{"id":"att_42","workspace_id":"ws1","channel_id":"ch_1","uploader_id":"a1","object_key":"ws1/att_42.png","filename":"shot.png","mime_type":"image/png","byte_size":4,"width":16,"height":12,"download_url":"http://127.0.0.1:%d/files/att_42.png","created_at":10}},"upload_url":"http://127.0.0.1:%d/s3put/att_42","download_url":"http://127.0.0.1:%d/files/att_42.png"}}`,
+				ms.bound_port,
+				ms.bound_port,
+				ms.bound_port,
+			)
+		} else if strings.has_prefix(first_line, "PUT /s3put/att_42 ") {
+			if body == "PNG!" {
+				sync.atomic_store(&ms.got_put, true)
+			}
+			resp_ct = "text/plain"
+			resp_body = "ok"
+		} else if strings.has_prefix(first_line, "POST /v1/channels/ch_1/messages ") {
+			sync.atomic_store(&ms.got_post_msg, true)
+			Parsed :: struct {
+				body:           string   `json:"body"`,
+				attachment_ids: []string `json:"attachment_ids"`,
+			}
+			p: Parsed
+			if json.unmarshal(transmute([]byte)body, &p, allocator = context.temp_allocator) == nil {
+				if p.body == "" && len(p.attachment_ids) == 1 && p.attachment_ids[0] == "att_42" {
+					sync.atomic_store(&ms.got_att_ids_ok, true)
+				}
+			}
+			resp_status = "201 Created"
+			resp_body = fmt.tprintf(
+				`{{"id":"m_att","seq":11,"workspace_id":"ws1","channel_id":"ch_1","author_id":"a1","body":"","attachments":[{{"id":"att_42","workspace_id":"ws1","channel_id":"ch_1","message_id":"m_att","uploader_id":"a1","object_key":"ws1/att_42.png","filename":"shot.png","mime_type":"image/png","byte_size":4,"width":16,"height":12,"download_url":"http://127.0.0.1:%d/files/att_42.png","created_at":10}}],"created_at":11}}`,
+				ms.bound_port,
+			)
+		} else if strings.has_prefix(first_line, "GET /files/att_42.png ") {
+			low := strings.to_lower(req, context.temp_allocator)
+			if strings.contains(low, "authorization: bearer tok_att_test") && strings.contains(low, "x-awen-workspace: ws1") {
+				sync.atomic_store(&ms.got_dl_auth_ok, true)
+			}
+			resp_ct = "image/png"
+			resp_body = "PNG!"
+		}
+
+		wire := fmt.tprintf(
+			"HTTP/1.1 %s\r\nContent-Type: %s\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s",
+			resp_status,
+			resp_ct,
+			len(resp_body),
+			resp_body,
+		)
+		_ = protocol.send_all(sock, transmute([]byte)wire)
+		net.close(sock)
+	}
+}
+
+@(test)
+test_api_upload_and_post_message_with_attachments :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	ms := new(Mock_Attachment_HTTP_Server)
+	defer free(ms)
+	lsock, lerr := net.listen_tcp(net.Endpoint{address = net.IP4_Loopback, port = 0})
+	testing.expect(t, lerr == nil)
+	ms.listen_sock = lsock
+	bep, _ := net.bound_endpoint(lsock)
+	ms.bound_port = bep.port
+	ms.thr = thread.create_and_start_with_poly_data(ms, mock_att_http_loop)
+	defer {
+		_ = net.shutdown(ms.listen_sock, .Both)
+		net.close(ms.listen_sock)
+		thread.join(ms.thr)
+		thread.destroy(ms.thr)
+	}
+
+	api := api_client_init(fmt.tprintf("http://127.0.0.1:%d", ms.bound_port), "tok_att_test", "ws1")
+	defer api_client_destroy(&api)
+
+	raw := transmute([]byte)string("PNG!")
+	up, uerr := api_upload_bytes(&api, "ch_1", "shot.png", "image/png", raw, width = 16, height = 12, allocator = context.temp_allocator)
+	testing.expect_value(t, uerr, "")
+	testing.expect_value(t, up.attachment.id, "att_42")
+	testing.expect(t, sync.atomic_load(&ms.got_upload))
+	testing.expect(t, sync.atomic_load(&ms.got_put))
+
+	msg, merr := api_post_message(&api, "ch_1", "", attachment_ids = {up.attachment.id}, allocator = context.temp_allocator)
+	testing.expect_value(t, merr, "")
+	testing.expect_value(t, msg.id, "m_att")
+	testing.expect_value(t, len(msg.attachments), 1)
+	testing.expect_value(t, msg.attachments[0].filename, "shot.png")
+	testing.expect(t, sync.atomic_load(&ms.got_post_msg))
+	testing.expect(t, sync.atomic_load(&ms.got_att_ids_ok))
+
+	dl, derr := api_download_bytes(&api, msg.attachments[0].download_url, allocator = context.temp_allocator)
+	testing.expect_value(t, derr, "")
+	testing.expect_value(t, string(dl), "PNG!")
+	testing.expect(t, sync.atomic_load(&ms.got_dl_auth_ok))
+}

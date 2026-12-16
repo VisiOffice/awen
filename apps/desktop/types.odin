@@ -26,26 +26,30 @@ RIGHT_PANEL_W :: f32(344)
 HEADER_H      :: f32(58)
 COMPOSER_H    :: f32(84)
 EDIT_BANNER_H :: f32(32)
+PENDING_BAR_H :: f32(34)
 TRAY_ICON_SZ  :: 24
 
 // Fixed capacities for Dagda's borrowed App slices (host-thread refreshed in build_canvas).
-MAX_SIDEBAR_CHANNELS :: 64
-MAX_VISIBLE_MSGS     :: 48
-MAX_RIGHT_ITEMS      :: 40
-MAX_ELEMENTS         :: 1600
-MAX_GRAPHICS         :: 420
-MAX_LABEL_STYLES     :: 540
-MAX_BUTTON_STYLES    :: 768
-MAX_SELECTABLE       :: 64
-MAX_WRAP             :: 128
-MAX_TEXT_LINKS       :: 256
-MAX_STYLED_TEXTS     :: 144
-MAX_SPANS_PER_MSG    :: 12
-MAX_POPOVER_ITEMS    :: 8
-MAX_RX_PILLS_PER_MSG :: 6
-EMOJI_PICKER_COUNT   :: 24
-MAX_PALETTE_ROWS     :: 64
-MAX_MSG_BODY_BUF     :: 2048
+MAX_SIDEBAR_CHANNELS        :: 64
+MAX_VISIBLE_MSGS            :: 48
+MAX_RIGHT_ITEMS             :: 40
+MAX_ELEMENTS                :: 1800
+MAX_GRAPHICS                :: 520
+MAX_LABEL_STYLES            :: 600
+MAX_BUTTON_STYLES           :: 896
+MAX_SELECTABLE              :: 64
+MAX_WRAP                    :: 128
+MAX_TEXT_LINKS              :: 256
+MAX_STYLED_TEXTS            :: 144
+MAX_SPANS_PER_MSG           :: 12
+MAX_POPOVER_ITEMS           :: 8
+MAX_RX_PILLS_PER_MSG        :: 6
+EMOJI_PICKER_COUNT          :: 24
+MAX_PALETTE_ROWS            :: 64
+MAX_MSG_BODY_BUF            :: 2048
+MAX_PENDING_ATTACHMENTS     :: 4
+MAX_CACHED_IMAGES           :: 32
+MAX_MSG_ATTACHMENTS_PER_ROW :: 2
 
 // Curated common workplace reaction emojis for the anchored emoji picker popover (#29).
 EMOJI_PICKER_LIST := [EMOJI_PICKER_COUNT]string{
@@ -166,6 +170,11 @@ ID_EMOJI_POP         :: dagda.Object_Id(220)
 ID_EMOJI_HEADER      :: dagda.Object_Id(221)
 ID_EMOJI_ITEM_BASE   :: dagda.Object_Id(230) // 230..270
 
+// File attachment upload & pending strip IDs (300..349).
+ID_COMPOSER_ATTACH   :: dagda.Object_Id(300)
+ID_PENDING_ATT_BAR   :: dagda.Object_Id(301)
+ID_PENDING_ATT_BASE  :: dagda.Object_Id(310) // 310..319 (up to 4 pending chips: label + remove button)
+
 // Real-time typing indicator & unread divider IDs (350..369).
 ID_TYPING_LABEL      :: dagda.Object_Id(350)
 ID_UNREAD_DIV_L      :: dagda.Object_Id(351)
@@ -185,6 +194,7 @@ ID_MSG_DEL_BASE      :: dagda.Object_Id(12_200)     // per visible own msg delet
 ID_RX_PILL_BASE      :: dagda.Object_Id(14_000)     // up to 6 reaction pills * MAX_VISIBLE_MSGS
 ID_THREAD_PILL_BASE  :: dagda.Object_Id(15_000)     // 1 clickable thread reply pill per visible msg
 ID_MSG_CARD_BASE     :: dagda.Object_Id(20_000)     // 12 sub-elements per visible message row
+ID_MSG_ATT_BASE      :: dagda.Object_Id(30_000)     // up to 2 attachments per visible message row (image + click button)
 ID_MSG_ROW_BASE      :: dagda.Object_Id(1_000_000)  // stable virtual-list row IDs (hash of msg.id)
 
 Right_Panel_Mode :: enum {
@@ -238,16 +248,21 @@ Net_Job_Kind :: enum {
 	Create_Reminder,
 	Create_Agent,
 	Sync_Workspace_Meta,
+	Upload_File,
+	Fetch_Image,
+	Open_Attachment,
 	Sign_Out,
 }
 
 Net_Job :: struct {
-	kind: Net_Job_Kind,
-	str1: string,
-	str2: string,
-	str3: string,
-	flag: bool,
-	num:  i64,
+	kind:      Net_Job_Kind,
+	str1:      string,
+	str2:      string,
+	str3:      string,
+	flag:      bool,
+	num:       i64,
+	att_ids:   [MAX_PENDING_ATTACHMENTS]string,
+	att_count: int,
 }
 
 Inline_Target_Kind :: enum {
@@ -507,6 +522,19 @@ Desktop_App :: struct {
 	inline_targets:    [MAX_TEXT_LINKS]Inline_Link_Target,
 	inline_target_n:   int,
 
+	// File attachments, pending uploads, and LRU image preview cache (see attachments.odin).
+	att_mu:              sync.Mutex,
+	pending_attachments: [dynamic]Pending_Attachment,
+	pending_labels:      [MAX_PENDING_ATTACHMENTS][64]u8,
+	image_cache:         [MAX_CACHED_IMAGES]Cached_Att_Image,
+	image_lru_clock:     u64,
+	next_image_id:       u64,
+	att_heights_dirty:   bool,
+	dagda_images:        [MAX_CACHED_IMAGES]sdlhost.Image_Source,
+	att_click_targets:   [MAX_VISIBLE_MSGS * MAX_MSG_ATTACHMENTS_PER_ROW]Att_Click_Target,
+	att_click_count:     int,
+	att_chip_labels:     [MAX_VISIBLE_MSGS * MAX_MSG_ATTACHMENTS_PER_ROW][96]u8,
+
 	// Per-frame formatted string buffers.
 	ws_mark_buf:       [4]u8,
 	ws_title_buf:      [96]u8,
@@ -546,7 +574,7 @@ Desktop_App :: struct {
 	styled_texts:      [MAX_STYLED_TEXTS]dagda.Styled_Text_Entry,
 	popovers:          [2]dagda.Popover,
 	scroll_containers: [1]dagda.Scroll_Container,
-	scroll_child_ids:  [MAX_VISIBLE_MSGS * 28 + 4]dagda.Object_Id,
+	scroll_child_ids:  [MAX_VISIBLE_MSGS * 32 + 4]dagda.Object_Id,
 
 	// Menus, keymap, command palette, tray, URL scheme.
 	app_menu_items:    [4]sdlhost.Menu_Item,
@@ -561,8 +589,8 @@ Desktop_App :: struct {
 	tray_icon_rgba:    [TRAY_ICON_SZ * TRAY_ICON_SZ * 4]u8,
 	tray_unread_rgba:  [TRAY_ICON_SZ * TRAY_ICON_SZ * 4]u8,
 	url_schemes:       [1]string,
-	actions:           [13]dagda.Named_Action,
-	palette_info:      [13]sdlhost.Palette_Action_Info,
+	actions:           [14]dagda.Named_Action,
+	palette_info:      [14]sdlhost.Palette_Action_Info,
 	key_contexts:      [1]sdlhost.Key_Context,
 	palette_modes:     [3]sdlhost.Palette_Mode,
 	palette_rows:      [MAX_PALETTE_ROWS]sdlhost.Palette_Row,

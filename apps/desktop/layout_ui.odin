@@ -22,7 +22,6 @@ Builder_Cursor :: struct {
 	styled_n: int,
 }
 
-@(private = "file")
 add_el :: proc(app: ^Desktop_App, c: ^Builder_Cursor, el: dagda.Canvas_Element) {
 	if c.el_n < MAX_ELEMENTS {
 		app.elements[c.el_n] = el
@@ -30,7 +29,13 @@ add_el :: proc(app: ^Desktop_App, c: ^Builder_Cursor, el: dagda.Canvas_Element) 
 	}
 }
 
-@(private = "file")
+append_scroll_child :: proc(app: ^Desktop_App, child_n: ^int, id: dagda.Object_Id) {
+	if child_n^ < len(app.scroll_child_ids) {
+		app.scroll_child_ids[child_n^] = id
+		child_n^ += 1
+	}
+}
+
 add_rect :: proc(
 	app: ^Desktop_App,
 	c: ^Builder_Cursor,
@@ -57,7 +62,6 @@ add_rect :: proc(
 	}
 }
 
-@(private = "file")
 add_label :: proc(
 	app: ^Desktop_App,
 	c: ^Builder_Cursor,
@@ -86,7 +90,6 @@ add_label :: proc(
 	}
 }
 
-@(private = "file")
 add_button :: proc(
 	app: ^Desktop_App,
 	c: ^Builder_Cursor,
@@ -113,7 +116,6 @@ format_unix_hhmm :: proc(buf: []u8, ts: i64) -> string {
 	return fmt.bprintf(buf, "%02d:%02d", h, m)
 }
 
-@(private = "file")
 truncate_preview :: proc(s: string, max_bytes: int, allocator := context.temp_allocator) -> string {
 	clean := strings.trim_space(s)
 	if len(clean) <= max_bytes {
@@ -260,17 +262,21 @@ vlist_measure_row :: proc(data: rawptr, row_index: int, id: dagda.Object_Id) -> 
 	row_w := max(main_w - 32, 220)
 	content_w := max(row_w - 60 - 16, 160)
 
-	plain := strip_markdown_for_measure(item.msg.body, context.temp_allocator)
-	m := sdlhost.measure_text(plain, 15, max_width = content_w)
-	// Account for Dagda's 1.35x multiline line-height and emoji descenders.
-	lines := max(math.ceil(m.height / 18.0), 1)
-	vis_h := max(math.ceil(m.height) + 6, lines * 22 + 4)
+	vis_h: f32 = 0
+	if strings.trim_space(item.msg.body) != "" || len(item.msg.attachments) == 0 {
+		plain := strip_markdown_for_measure(item.msg.body, context.temp_allocator)
+		m := sdlhost.measure_text(plain, 15, max_width = content_w)
+		// Account for Dagda's 1.35x multiline line-height and emoji descenders.
+		lines := max(math.ceil(m.height / 18.0), 1)
+		vis_h = max(math.ceil(m.height) + 6, lines * 22 + 4)
+	}
 
+	att_h := measure_attachments_height(app, item.msg.attachments, content_w)
 	unfurl_h: f32 = len(item.msg.unfurls) > 0 ? 54 : 0
 	footer_h: f32 = (item.msg.reply_count > 0 || item.rx_count > 0) ? 30 : 0
 	div_h: f32 = item.show_unread_divider ? UNREAD_DIV_H : 0
-	// Author header (32) + visible body height + unfurl + footer + bottom breathing room (16) + optional unread divider
-	return clamp(32 + vis_h + unfurl_h + footer_h + 16, 74, 560) + div_h, true
+	// Author header (32) + visible body height + attachments + unfurl + footer + bottom breathing room (16) + optional unread divider
+	return clamp(32 + vis_h + att_h + unfurl_h + footer_h + 16, 74, 960) + div_h, true
 }
 
 @(private = "file")
@@ -672,6 +678,7 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 	c: Builder_Cursor
 	app.inline_target_n = 0
 	app.sidebar_ch_count = 0
+	app.att_click_count = 0
 
 	defer {
 		for i in c.ls_n ..< MAX_LABEL_STYLES {
@@ -714,6 +721,8 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 		build_signin_screen(app, &c, win, top_y)
 		return {size = win, elements = app.elements[:c.el_n]}
 	}
+
+	att_sync_dagda_images(app)
 
 	t := app.theme
 	compact := win.width < 1040
@@ -1066,11 +1075,15 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 	typing_h: f32 = len(typing_txt) > 0 ? 22 : 0
 	is_editing := app.editing_msg_id != ""
 	edit_bar_h: f32 = is_editing ? EDIT_BANNER_H : 0
+	active_cid := has_active ? active_ch.id : ""
+	pending_n := pending_attachments_count_for_channel(app, active_cid)
+	pending_h := pending_n > 0 ? PENDING_BAR_H : f32(0)
+
 	tl_vp := dagda.Rect{
 		x      = main_x + 8,
 		y      = tl_top + 4,
 		width  = main_w - 16,
-		height = max(win.height - COMPOSER_H - edit_bar_h - typing_h - tl_top - 10, 120),
+		height = max(win.height - COMPOSER_H - edit_bar_h - pending_h - typing_h - tl_top - 10, 120),
 	}
 
 	vspec := dagda.Virtual_List_Spec{
@@ -1112,12 +1125,6 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 	app.last_msg_count = len(app.timeline_items)
 
 	child_n := 0
-	append_scroll_child :: proc(app: ^Desktop_App, child_n: ^int, id: dagda.Object_Id) {
-		if child_n^ < len(app.scroll_child_ids) {
-			app.scroll_child_ids[child_n^] = id
-			child_n^ += 1
-		}
-	}
 
 	if len(app.timeline_items) == 0 {
 		add_label(app, &c, ID_EMPTY_STATE, "timeline.empty", "No messages in this channel yet. Say hello below!", {tl_vp.x + 20, tl_vp.y + 24, tl_vp.width - 40, 28}, {
@@ -1294,32 +1301,42 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 		// Rich Markdown-stripped selectable message body (#341, #342).
 		// Selectable/rich labels apply 16pt horizontal + 12pt vertical field padding,
 		// so offset bounds by (-16, -12, +32, +24) so line 1 starts flush at (content_x, msg_y+32).
-		body_s := format_and_parse_message_body(app, body_id, item.msg.body, rb, &c.link_n)
+		has_body := strings.trim_space(item.msg.body) != "" || len(item.msg.attachments) == 0
+		att_h := measure_attachments_height(app, item.msg.attachments, content_w)
 		has_unfurl := len(item.msg.unfurls) > 0
 		has_footer := item.msg.reply_count > 0 || item.rx_count > 0
 		unfurl_h: f32 = has_unfurl ? 54 : 0
 		footer_h: f32 = has_footer ? 30 : 0
-		vis_h := max(msg_h - 32 - unfurl_h - footer_h - 16, 24)
-		body_h := vis_h + 24
+		vis_h := has_body ? max(msg_h - 32 - att_h - unfurl_h - footer_h - 16, 24) : f32(0)
 
-		add_label(app, &c, body_id, "message.body", body_s, {content_x - 16, msg_y + 20, content_w + 32, body_h}, {
-			box = .None, color = t.text_primary, font_size = 15, align = .Left, valign = .Top, inset = 0,
-		}, rich = true)
-		append_scroll_child(app, &child_n, body_id)
-		if c.sel_n < MAX_SELECTABLE {
-			app.selectable_targets[c.sel_n] = body_id
-			c.sel_n += 1
-		}
-		if c.wrap_n < MAX_WRAP {
-			app.wrap_targets[c.wrap_n] = body_id
-			c.wrap_n += 1
-		}
-		if rb.span_count > 0 && c.styled_n < MAX_STYLED_TEXTS {
-			app.styled_texts[c.styled_n] = {id = body_id, spans = rb.spans[:rb.span_count]}
-			c.styled_n += 1
+		cur_sub_y := msg_y + 32
+		if has_body {
+			body_s := format_and_parse_message_body(app, body_id, item.msg.body, rb, &c.link_n)
+			body_h := vis_h + 24
+
+			add_label(app, &c, body_id, "message.body", body_s, {content_x - 16, msg_y + 20, content_w + 32, body_h}, {
+				box = .None, color = t.text_primary, font_size = 15, align = .Left, valign = .Top, inset = 0,
+			}, rich = true)
+			append_scroll_child(app, &child_n, body_id)
+			if c.sel_n < MAX_SELECTABLE {
+				app.selectable_targets[c.sel_n] = body_id
+				c.sel_n += 1
+			}
+			if c.wrap_n < MAX_WRAP {
+				app.wrap_targets[c.wrap_n] = body_id
+				c.wrap_n += 1
+			}
+			if rb.span_count > 0 && c.styled_n < MAX_STYLED_TEXTS {
+				app.styled_texts[c.styled_n] = {id = body_id, spans = rb.spans[:rb.span_count]}
+				c.styled_n += 1
+			}
+			cur_sub_y = msg_y + 32 + vis_h + 4
 		}
 
-		cur_sub_y := msg_y + 32 + vis_h + 4
+		// Inline image previews & clickable file attachment chips.
+		if len(item.msg.attachments) > 0 {
+			cur_sub_y = build_message_attachments(app, &c, &child_n, i, item.msg.attachments, content_x, cur_sub_y, content_w)
+		}
 
 		// Open Graph Link Unfurl Card with 3pt indigo left quote bar.
 		if has_unfurl {
@@ -1438,7 +1455,7 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 		})
 	}
 
-	// 4. Typing Indicator Strip + Inline Edit Banner + Clean Framed Composer Bar.
+	// 4. Stacked Composer Aux Strips (Edit Banner + Pending Attachments + Typing Indicator) + Composer Bar.
 	comp_y := win.height - COMPOSER_H
 	above_comp_y := comp_y
 	if is_editing {
@@ -1451,6 +1468,10 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 			fill = t.bg_surface, hover = t.bg_hover, border = t.border, text = t.text_secondary, corner_radius = 6, font_size = 12,
 		})
 	}
+	if pending_n > 0 {
+		above_comp_y -= PENDING_BAR_H
+		_ = build_pending_attachments_bar(app, &c, active_cid, main_x, above_comp_y, main_w)
+	}
 	if len(typing_txt) > 0 {
 		above_comp_y -= typing_h
 		add_label(app, &c, ID_TYPING_LABEL, "composer.typing", typing_txt, {main_x + 18, above_comp_y, main_w - 36, 20}, {
@@ -1460,12 +1481,15 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 	add_rect(app, &c, ID_BG_COMPOSER, "composer.bg", {main_x, comp_y, main_w, COMPOSER_H}, t.bg_header)
 	add_rect(app, &c, ID_DIVIDER_COMPOSER, "composer.divider", {main_x, comp_y, main_w, 1}, t.border)
 
-	add_el(app, &c, {info = {id = ID_COMPOSER_FIELD, role = "composer.input"}, kind = .Label, text = app.composer_text, bounds = {main_x + 16, comp_y + 12, main_w - 114, 44}})
+	add_button(app, &c, ID_COMPOSER_ATTACH, "composer.attach", "+", {main_x + 16, comp_y + 12, 40, 44}, {
+		fill = t.bg_surface, hover = t.bg_hover, border = t.border, text = t.text_primary, corner_radius = 8, font_size = 20,
+	})
+	add_el(app, &c, {info = {id = ID_COMPOSER_FIELD, role = "composer.input"}, kind = .Label, text = app.composer_text, bounds = {main_x + 64, comp_y + 12, main_w - 162, 44}})
 	send_lbl := is_editing ? "Save" : "Send"
 	add_button(app, &c, ID_COMPOSER_SEND, "composer.send", send_lbl, {main_x + main_w - 88, comp_y + 12, 72, 44}, {
 		fill = t.accent, hover = t.accent_hover, border = t.accent, text = {255, 255, 255, 255}, corner_radius = 8, font_size = 13,
 	})
-	default_hint := "Enter to send · / commands · @ mentions · # channels · ⌘K switch · ⌘/ shortcuts" when ODIN_OS == .Darwin else "Enter to send · / commands · @ mentions · # channels · Ctrl+K switch · Ctrl+/ shortcuts"
+	default_hint := "Enter to send · ⌘U attach · / commands · @ mentions · # channels · ⌘K switch · ⌘/ shortcuts" when ODIN_OS == .Darwin else "Enter to send · Ctrl+U attach · / commands · @ mentions · # channels · Ctrl+K switch · Ctrl+/ shortcuts"
 	hint_txt := "Enter to save · Esc to cancel" if is_editing else default_hint
 	add_label(app, &c, ID_COMPOSER_HINT, "composer.hint", hint_txt, {main_x + 18, comp_y + 62, main_w - 36, 18}, {
 		box = .None, color = t.text_muted, font_size = 11, align = .Left, valign = .Middle, inset = 0,

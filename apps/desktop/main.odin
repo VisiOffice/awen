@@ -28,6 +28,7 @@ AWEN_KEYMAP :: `{"bindings": [
 	{"keys": "alt-down",        "action": "awen.next_channel"},
 	{"keys": "primary-shift-h", "action": "awen.jam"},
 	{"keys": "primary-e",       "action": "awen.edit_last_message"},
+	{"keys": "primary-u",       "action": "awen.upload"},
 	{"keys": "escape",          "context": "composer", "action": "awen.cancel_edit"},
 	{"keys": "escape",          "action": "awen.cancel_edit"}
 ]}`
@@ -171,12 +172,12 @@ edit_last_own_message :: proc(app: ^Desktop_App) -> bool {
 @(private = "file")
 submit_composer :: proc(app: ^Desktop_App) -> bool {
 	text := strings.trim_space(app.composer_text)
-	if len(text) == 0 {
-		return false
-	}
 
 	// Inline edit mode: save edited message instead of posting a new one.
 	if app.editing_msg_id != "" {
+		if len(text) == 0 {
+			return false
+		}
 		mid := strings.clone(app.editing_msg_id, context.temp_allocator)
 		cid := app.editing_channel_id != "" ? strings.clone(app.editing_channel_id, context.temp_allocator) : active_channel_id(app)
 		now_ts := protocol.now_unix()
@@ -211,15 +212,22 @@ submit_composer :: proc(app: ^Desktop_App) -> bool {
 	}
 
 	cid := active_channel_id(app)
+	has_pending := cid != "" && pending_attachments_count_for_channel(app, cid) > 0
+	if len(text) == 0 && !has_pending {
+		return false
+	}
 
-	if !dispatch_slash_command(app, cid, text) {
+	if len(text) == 0 || !dispatch_slash_command(app, cid, text) {
 		if cid == "" {
 			return false
 		}
-		enqueue_job(app, {kind = .Send_Message, str1 = cid, str2 = text})
+		att_ids, att_count := take_pending_attachment_ids(app, cid)
+		enqueue_job(app, {kind = .Send_Message, str1 = cid, str2 = text, att_ids = att_ids, att_count = att_count})
 	}
 
-	client.state_clear_unread_divider(&app.client_state, cid)
+	if cid != "" {
+		client.state_clear_unread_divider(&app.client_state, cid)
+	}
 	app.last_typing_sent_ok = false
 	app.composer_text = copy_into(app.composer_buf[:], "")
 	app.composer_caret = 0
@@ -396,6 +404,8 @@ on_handle :: proc(ud: rawptr, id: dagda.Object_Id, action: dagda.Action) -> bool
 		_ = sdlhost.scroll_pin_to_bottom(ID_SCROLL_TIMELINE)
 		return true
 
+	case ID_COMPOSER_ATTACH:
+		return open_upload_file_dialog(app)
 	case ID_COMPOSER_SEND:
 		if submit_composer(app) {
 			_ = sdlhost.request_text_selection(ID_COMPOSER_FIELD, 0, 0)
@@ -597,6 +607,10 @@ on_handle :: proc(ud: rawptr, id: dagda.Object_Id, action: dagda.Action) -> bool
 		}
 	}
 
+	if handle_attachment_click(app, id) {
+		return true
+	}
+
 	return false
 }
 
@@ -630,6 +644,8 @@ on_action :: proc(ud: rawptr, inv: sdlhost.Action_Invocation) -> bool {
 			enqueue_job(app, {kind = .Start_Jam, str1 = cid})
 		}
 		return true
+	case "awen.upload":
+		return open_upload_file_dialog(app)
 	case "awen.open_channel":
 		if inv.arg != "" {
 			_ = cancel_editing_message(app, focus_composer = false)
@@ -968,6 +984,7 @@ init_menus_and_actions :: proc(app: ^Desktop_App) {
 		{name = "awen.prev_channel",      label = "Previous Channel"},
 		{name = "awen.next_channel",      label = "Next Channel"},
 		{name = "awen.jam",               label = "Start or Join Jam"},
+		{name = "awen.upload",            label = "Attach File"},
 		{name = "awen.open_channel",      label = "Jump to Channel"},
 		{name = "awen.open_dm",           label = "Direct Message"},
 		{name = "awen.sign_out",          label = "Sign Out"},
@@ -983,6 +1000,7 @@ init_menus_and_actions :: proc(app: ^Desktop_App) {
 		{name = "awen.prev_channel",      category = "Navigation"},
 		{name = "awen.next_channel",      category = "Navigation"},
 		{name = "awen.jam",               category = "Workspace"},
+		{name = "awen.upload",            category = "Composer"},
 		{name = "awen.open_channel",      category = "Navigation"},
 		{name = "awen.open_dm",           category = "Navigation"},
 		{name = "awen.sign_out",          category = "Account"},
@@ -1042,7 +1060,10 @@ main :: proc() {
 	app.timeline_items = make([dynamic]Timeline_Item)
 	app.timeline_id_to_idx = make(map[dagda.Object_Id]int)
 	app.timeline_row_had_footer = make(map[dagda.Object_Id]bool)
+	app.pending_attachments = make([dynamic]Pending_Attachment)
+	app.next_image_id = 100
 	defer {
+		destroy_attachment_state(app)
 		delete(app.jobs)
 		delete(app.search_hits)
 		delete(app.timeline_items)
@@ -1159,6 +1180,8 @@ main :: proc() {
 		styled_texts             = app.styled_texts[:],
 		graphics                 = app.graphics[:],
 		gradients                = app.gradients[:],
+		images                   = app.dagda_images[:],
+		on_image                 = on_image_decoded,
 		label_styles             = app.label_styles[:],
 		button_styles            = app.button_styles[:],
 		scroll_containers        = app.scroll_containers[:],

@@ -378,7 +378,7 @@ api_post_message :: proc(
 		thread_root_id:       string   `json:"thread_root_id"`,
 		also_send_to_channel: bool     `json:"also_send_to_channel"`,
 		client_nonce:         string   `json:"client_nonce"`,
-		attachment_ids:       []string `json:"attachment_ids"`,
+		attachment_ids:       []string `json:"attachment_ids,omitempty"`,
 	}
 	nonce := fmt.tprintf("desk_%d_%s", time.time_to_unix_nano(time.now()), protocol.random_hex(4, context.temp_allocator))
 	payload, _ := json.marshal(
@@ -468,6 +468,8 @@ api_upload_bytes :: proc(
 	c: ^API_Client,
 	channel_id, filename, mime_type: string,
 	data: []byte,
+	width: i32 = 0,
+	height: i32 = 0,
 	allocator := context.allocator,
 ) -> (
 	res: Upload_Response,
@@ -477,9 +479,11 @@ api_upload_bytes :: proc(
 		filename:  string `json:"filename"`,
 		mime_type: string `json:"mime_type"`,
 		byte_size: i64    `json:"byte_size"`,
+		width:     i32    `json:"width,omitempty"`,
+		height:    i32    `json:"height,omitempty"`,
 	}
 	payload, _ := json.marshal(
-		Body{filename = filename, mime_type = mime_type, byte_size = i64(len(data))},
+		Body{filename = filename, mime_type = mime_type, byte_size = i64(len(data)), width = width, height = height},
 		allocator = context.temp_allocator,
 	)
 	url := fmt.tprintf("%s/v1/channels/%s/uploads", c.base_url, channel_id)
@@ -501,6 +505,66 @@ api_upload_bytes :: proc(
 		return {}, api_error_message(put_resp, context.temp_allocator)
 	}
 	return res, ""
+}
+
+api_get_attachment :: proc(
+	c: ^API_Client,
+	attachment_id: string,
+	allocator := context.allocator,
+) -> (
+	res: Upload_Response,
+	err: string,
+) {
+	url := fmt.tprintf("%s/v1/attachments/%s", c.base_url, attachment_id)
+	resp := httpclient.get(url, api_headers(c), 10, context.temp_allocator)
+	if resp.err != "" || resp.status != 200 {
+		return {}, api_error_message(resp, context.temp_allocator)
+	}
+	if uerr := json.unmarshal(transmute([]byte)resp.body, &res, allocator = allocator); uerr != nil {
+		return {}, "failed to decode attachment response"
+	}
+	return res, ""
+}
+
+// Downloads raw attachment bytes. Sends Bearer + workspace headers unless the
+// URL is already query-authenticated via an S3 SigV4 presigned signature.
+api_download_bytes :: proc(
+	c: ^API_Client,
+	raw_url: string,
+	allocator := context.allocator,
+	max_bytes := 8 * 1024 * 1024,
+) -> (
+	data: []byte,
+	err: string,
+) {
+	if raw_url == "" {
+		return nil, "empty download url"
+	}
+	url := raw_url
+	if strings.has_prefix(raw_url, "/") {
+		url = fmt.tprintf("%s%s", c.base_url, raw_url)
+	}
+	hdrs: []string = nil
+	if !strings.contains(url, "X-Amz-Signature=") {
+		h := make([dynamic]string, 0, 2, context.temp_allocator)
+		if c.token != "" {
+			append(&h, fmt.tprintf("Authorization: Bearer %s", c.token))
+		}
+		if c.workspace_id != "" {
+			append(&h, fmt.tprintf("X-Awen-Workspace: %s", c.workspace_id))
+		}
+		hdrs = h[:]
+	}
+	resp := httpclient.get(url, hdrs, 20, context.temp_allocator, max_bytes)
+	if resp.err != "" || resp.status < 200 || resp.status >= 300 {
+		return nil, api_error_message(resp, context.temp_allocator)
+	}
+	out, aerr := make([]byte, len(resp.body), allocator)
+	if aerr != nil {
+		return nil, "out of memory"
+	}
+	copy(out, transmute([]byte)resp.body)
+	return out, ""
 }
 
 api_start_or_join_jam :: proc(

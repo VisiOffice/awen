@@ -42,6 +42,12 @@ enqueue_job :: proc(app: ^Desktop_App, job: Net_Job) {
 	if job.str3 != "" {
 		owned.str3 = strings.clone(job.str3)
 	}
+	for i in 0 ..< min(job.att_count, MAX_PENDING_ATTACHMENTS) {
+		if job.att_ids[i] != "" {
+			owned.att_ids[i] = strings.clone(job.att_ids[i])
+		}
+	}
+	owned.att_count = min(job.att_count, MAX_PENDING_ATTACHMENTS)
 	sync.mutex_lock(&app.job_mu)
 	append(&app.jobs, owned)
 	sync.cond_signal(&app.job_cond)
@@ -58,6 +64,11 @@ free_job :: proc(j: ^Net_Job) {
 	}
 	if j.str3 != "" {
 		delete(j.str3)
+	}
+	for i in 0 ..< min(j.att_count, MAX_PENDING_ATTACHMENTS) {
+		if j.att_ids[i] != "" {
+			delete(j.att_ids[i])
+		}
 	}
 }
 
@@ -295,6 +306,7 @@ process_net_job :: proc(app: ^Desktop_App, job: ^Net_Job) {
 
 	case .Switch_Workspace:
 		if job.str1 != "" {
+			clear_all_pending_attachments(app)
 			connect_and_load_workspace(app, app.api.base_url, app.api.token, job.str1, save_creds = false)
 		}
 
@@ -316,7 +328,11 @@ process_net_job :: proc(app: ^Desktop_App, job: ^Net_Job) {
 		_ = sdlhost.request_rebuild(app.rebuild_handle)
 
 	case .Send_Message:
-		msg, err := client.api_post_message(&app.api, job.str1, job.str2)
+		att_slice: []string = nil
+		if job.att_count > 0 {
+			att_slice = job.att_ids[:job.att_count]
+		}
+		msg, err := client.api_post_message(&app.api, job.str1, job.str2, attachment_ids = att_slice)
 		if err != "" {
 			set_status_banner(app, "Send failed: %s", err)
 		} else {
@@ -881,7 +897,17 @@ process_net_job :: proc(app: ^Desktop_App, job: ^Net_Job) {
 		}
 		_ = sdlhost.request_rebuild(app.rebuild_handle)
 
+	case .Upload_File:
+		att_upload_file_worker(app, job.str1, job.str2)
+
+	case .Fetch_Image:
+		att_fetch_image_worker(app, job.str1, job.str2, job.str3, u64(job.num))
+
+	case .Open_Attachment:
+		att_open_attachment_worker(app, job.str1)
+
 	case .Sign_Out:
+		clear_all_pending_attachments(app)
 		stop_ws_if_running(app)
 		_ = sdlhost.credential_delete(CRED_SERVICE, CRED_ACCOUNT)
 		client.api_client_destroy(&app.api)
