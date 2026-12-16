@@ -985,8 +985,102 @@ button {
   margin-left: 5px;
 }
 
+.msg-time-trigger {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 11.5px;
+  line-height: inherit;
+  cursor: pointer;
+}
+
+.msg-time-trigger.gutter {
+  justify-content: flex-end;
+  width: 100%;
+}
+
+.msg-time-trigger:hover .message-time-label,
+.msg-time-trigger:focus-visible .message-time-label,
+.msg-time-trigger:hover .msg-gutter-time,
+.msg-time-trigger:focus-visible .msg-gutter-time {
+  color: var(--text-secondary);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.msg-time-tooltip {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  z-index: 60;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: #1a1d24;
+  border: 1px solid var(--border-strong);
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.25;
+  white-space: nowrap;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 0.1s ease, transform 0.1s ease;
+}
+
+.msg-time-trigger.meta .msg-time-tooltip {
+  left: 50%;
+  transform: translateX(-50%) translateY(2px);
+}
+
+.msg-time-trigger.gutter .msg-time-tooltip {
+  left: -6px;
+  transform: translateY(2px);
+}
+
+.msg-time-tooltip::after {
+  content: "";
+  position: absolute;
+  top: 100%;
+  width: 8px;
+  height: 8px;
+  background: #1a1d24;
+  border-right: 1px solid var(--border-strong);
+  border-bottom: 1px solid var(--border-strong);
+  transform: translateY(-4px) rotate(45deg);
+}
+
+.msg-time-trigger.meta .msg-time-tooltip::after {
+  left: calc(50% - 4px);
+}
+
+.msg-time-trigger.gutter .msg-time-tooltip::after {
+  left: 20px;
+}
+
+.msg-time-trigger:hover .msg-time-tooltip,
+.msg-time-trigger:focus-visible .msg-time-tooltip {
+  opacity: 1;
+  visibility: visible;
+}
+
+.msg-time-trigger.meta:hover .msg-time-tooltip,
+.msg-time-trigger.meta:focus-visible .msg-time-tooltip {
+  transform: translateX(-50%) translateY(0);
+}
+
+.msg-time-trigger.gutter:hover .msg-time-tooltip,
+.msg-time-trigger.gutter:focus-visible .msg-time-tooltip {
+  transform: translateY(0);
+}
+
 .message-card:hover {
   background: var(--bg-sidebar);
+  z-index: 25;
 }
 
 .message-card.from-agent {

@@ -36,7 +36,7 @@ TRAY_ICON_SZ  :: 24
 MAX_RAIL_WORKSPACES         :: 9
 // Hover Pill (+3) + Preferences (+1) + #40 Composer (+3) + #41/#42 Header (+4) + #43/#44 Sidebar (+3)
 NUM_UI_ICONS                :: 23
-MAX_TOOLTIPS                :: 36
+MAX_TOOLTIPS                :: 96
 MAX_ADMIN_AGENTS            :: 16
 MAX_DM_PICKER_ROWS          :: 32
 MAX_NEW_DM_SELECT           :: 16
