@@ -707,13 +707,15 @@ mcp_handle_line_async :: proc(srv: ^Mcp_Server, line: string) {
 	}
 }
 
-// Cancels all in-flight calls on stdin EOF, waits for active worker threads to drain,
-// and best-effort clears the reported client identity on the server.
+// On stdin EOF, cancels in-flight long-polls (awen_wait_for_trigger) so shutdown is
+// prompt, lets every other in-flight call finish and write its reply (a client that
+// pipes requests and closes stdin must still get answers to quick calls it already
+// sent), waits for workers to drain, and best-effort clears the reported client identity.
 mcp_shutdown_and_drain :: proc(srv: ^Mcp_Server) {
 	sync.mutex_lock(&srv.state_mu)
 	srv.shutting_down = true
 	for _, entry in srv.in_flight {
-		if entry != nil {
+		if entry != nil && entry.is_long_poll {
 			cancel_request_handle(&entry.handle)
 		}
 	}
