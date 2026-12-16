@@ -29,6 +29,24 @@ AWEN_KEYMAP :: `{"bindings": [
 	{"keys": "primary-shift-h", "action": "awen.jam"},
 	{"keys": "primary-e",       "action": "awen.edit_last_message"},
 	{"keys": "primary-u",       "action": "awen.upload"},
+	{"keys": "primary-1",       "action": "awen.switch_ws_1"},
+	{"keys": "primary-2",       "action": "awen.switch_ws_2"},
+	{"keys": "primary-3",       "action": "awen.switch_ws_3"},
+	{"keys": "primary-4",       "action": "awen.switch_ws_4"},
+	{"keys": "primary-5",       "action": "awen.switch_ws_5"},
+	{"keys": "primary-6",       "action": "awen.switch_ws_6"},
+	{"keys": "primary-7",       "action": "awen.switch_ws_7"},
+	{"keys": "primary-8",       "action": "awen.switch_ws_8"},
+	{"keys": "primary-9",       "action": "awen.switch_ws_9"},
+	{"keys": "alt-1",           "action": "awen.switch_ws_1"},
+	{"keys": "alt-2",           "action": "awen.switch_ws_2"},
+	{"keys": "alt-3",           "action": "awen.switch_ws_3"},
+	{"keys": "alt-4",           "action": "awen.switch_ws_4"},
+	{"keys": "alt-5",           "action": "awen.switch_ws_5"},
+	{"keys": "alt-6",           "action": "awen.switch_ws_6"},
+	{"keys": "alt-7",           "action": "awen.switch_ws_7"},
+	{"keys": "alt-8",           "action": "awen.switch_ws_8"},
+	{"keys": "alt-9",           "action": "awen.switch_ws_9"},
 	{"keys": "escape",          "context": "composer", "action": "awen.cancel_edit"},
 	{"keys": "escape",          "action": "awen.cancel_edit"}
 ]}`
@@ -332,6 +350,14 @@ on_handle :: proc(ud: rawptr, id: dagda.Object_Id, action: dagda.Action) -> bool
 		enqueue_job(app, {kind = .Connect_Token, str1 = srv, str2 = tok, str3 = app.initial_ws_id, flag = true})
 		return true
 
+	case ID_WS_DROPDOWN_BTN:
+		app.ws_picker_open = !app.ws_picker_open
+		if app.ws_picker_open {
+			app.emoji_picker_open = false
+			app.emoji_picker_msg_id = ""
+		}
+		return true
+
 	case ID_WS_SWITCH_BTN:
 		next_ws := ""
 		sync.mutex_lock(&app.client_state.mu)
@@ -443,6 +469,18 @@ on_handle :: proc(ud: rawptr, id: dagda.Object_Id, action: dagda.Action) -> bool
 	case ID_MENU_QUIT:
 		sdlhost.quit_app()
 		return true
+	}
+
+	// Entity / Workspace Rail buttons.
+	if id >= ID_RAIL_WS_BASE && id < ID_RAIL_WS_BASE + dagda.Object_Id(app.rail_ws_count) {
+		slot := int(id - ID_RAIL_WS_BASE)
+		wid := app.rail_ws_ids[slot]
+		if wid != "" {
+			app.ws_picker_open = false
+			_ = cancel_editing_message(app, focus_composer = false)
+			enqueue_job(app, {kind = .Switch_Workspace, str1 = wid})
+			return true
+		}
 	}
 
 	// Sidebar channel buttons.
@@ -667,8 +705,40 @@ on_action :: proc(ud: rawptr, inv: sdlhost.Action_Invocation) -> bool {
 		return edit_last_own_message(app)
 	case "awen.cancel_edit":
 		return cancel_editing_message(app)
+	case "awen.switch_ws_1": return switch_workspace_by_index(app, 0)
+	case "awen.switch_ws_2": return switch_workspace_by_index(app, 1)
+	case "awen.switch_ws_3": return switch_workspace_by_index(app, 2)
+	case "awen.switch_ws_4": return switch_workspace_by_index(app, 3)
+	case "awen.switch_ws_5": return switch_workspace_by_index(app, 4)
+	case "awen.switch_ws_6": return switch_workspace_by_index(app, 5)
+	case "awen.switch_ws_7": return switch_workspace_by_index(app, 6)
+	case "awen.switch_ws_8": return switch_workspace_by_index(app, 7)
+	case "awen.switch_ws_9": return switch_workspace_by_index(app, 8)
 	}
 	return false
+}
+
+@(private = "file")
+switch_workspace_by_index :: proc(app: ^Desktop_App, idx: int) -> bool {
+	if !is_signed_in(app) || idx < 0 {
+		return false
+	}
+	target_ws := ""
+	sync.mutex_lock(&app.client_state.mu)
+	if idx < len(app.client_state.workspaces) {
+		w := app.client_state.workspaces[idx]
+		if w.id != "" && w.id != app.client_state.active_workspace_id {
+			target_ws = strings.clone(w.id, context.temp_allocator)
+		}
+	}
+	sync.mutex_unlock(&app.client_state.mu)
+	if target_ws == "" {
+		return false
+	}
+	app.ws_picker_open = false
+	_ = cancel_editing_message(app, focus_composer = false)
+	enqueue_job(app, {kind = .Switch_Workspace, str1 = target_ws})
+	return true
 }
 
 on_key :: proc(ud: rawptr, key: sdlhost.Key, mods: sdlhost.Key_Mods, repeat: bool) -> bool {
@@ -805,6 +875,27 @@ on_text_selection :: proc(ud: rawptr, sel: sdlhost.Text_Selection) -> bool {
 
 on_popover :: proc(ud: rawptr, ev: sdlhost.Popover_Event) -> bool {
 	app := (^Desktop_App)(ud)
+	if ev.popover_id == ID_WS_POP {
+		switch ev.kind {
+		case .Highlight:
+			return false
+		case .Dismiss:
+			app.ws_picker_open = false
+			return true
+		case .Accept:
+			idx := int(ev.item_id - ID_WS_POP_ITEM_BASE)
+			app.ws_picker_open = false
+			if idx >= 0 && idx < app.ws_pop_count {
+				wid := app.ws_pop_ws_ids[idx]
+				if wid != "" {
+					_ = cancel_editing_message(app, focus_composer = false)
+					enqueue_job(app, {kind = .Switch_Workspace, str1 = wid})
+				}
+			}
+			return true
+		}
+		return false
+	}
 	if ev.popover_id == ID_EMOJI_POP {
 		switch ev.kind {
 		case .Highlight:
@@ -992,6 +1083,15 @@ init_menus_and_actions :: proc(app: ^Desktop_App) {
 		{name = "awen.sign_out",          label = "Sign Out"},
 		{name = "awen.edit_last_message", label = "Edit Last Message"},
 		{name = "awen.cancel_edit",       label = "Cancel Editing Message"},
+		{name = "awen.switch_ws_1",       label = "Switch to Entity 1"},
+		{name = "awen.switch_ws_2",       label = "Switch to Entity 2"},
+		{name = "awen.switch_ws_3",       label = "Switch to Entity 3"},
+		{name = "awen.switch_ws_4",       label = "Switch to Entity 4"},
+		{name = "awen.switch_ws_5",       label = "Switch to Entity 5"},
+		{name = "awen.switch_ws_6",       label = "Switch to Entity 6"},
+		{name = "awen.switch_ws_7",       label = "Switch to Entity 7"},
+		{name = "awen.switch_ws_8",       label = "Switch to Entity 8"},
+		{name = "awen.switch_ws_9",       label = "Switch to Entity 9"},
 	}
 	app.palette_info = {
 		{name = "awen.search",            category = "Navigation"},
@@ -1009,6 +1109,15 @@ init_menus_and_actions :: proc(app: ^Desktop_App) {
 		{name = "awen.sign_out",          category = "Account"},
 		{name = "awen.edit_last_message", category = "Messages"},
 		{name = "awen.cancel_edit",       category = "Messages"},
+		{name = "awen.switch_ws_1",       category = "Workspace"},
+		{name = "awen.switch_ws_2",       category = "Workspace"},
+		{name = "awen.switch_ws_3",       category = "Workspace"},
+		{name = "awen.switch_ws_4",       category = "Workspace"},
+		{name = "awen.switch_ws_5",       category = "Workspace"},
+		{name = "awen.switch_ws_6",       category = "Workspace"},
+		{name = "awen.switch_ws_7",       category = "Workspace"},
+		{name = "awen.switch_ws_8",       category = "Workspace"},
+		{name = "awen.switch_ws_9",       category = "Workspace"},
 	}
 	app.key_contexts = {
 		{id = ID_COMPOSER_FIELD, name = "composer"},
@@ -1019,7 +1128,7 @@ init_menus_and_actions :: proc(app: ^Desktop_App) {
 		{prefix = ">", label = "Commands",        commands = true},
 	}
 	app.action_controls = {
-		{id = ID_BTN_SWITCHER,   action = "dagda.show_palette"},
+		{id = ID_SIDEBAR_JUMP,   action = "dagda.show_palette"},
 		{id = ID_MENU_SWITCHER,  action = "dagda.show_palette"},
 		{id = ID_MENU_SHORTCUTS, action = "dagda.show_keymap"},
 		{id = ID_MENU_SEARCH,    action = "awen.search"},
@@ -1028,6 +1137,7 @@ init_menus_and_actions :: proc(app: ^Desktop_App) {
 		{id = ID_MENU_LATER,     action = "awen.later"},
 		{id = ID_MENU_TOGGLE_SIDE, action = "awen.toggle_sidebar"},
 	}
+	register_ui_svg_icons(app)
 
 	build_awen_tray_icon(app.tray_icon_rgba[:], {79, 70, 229, 255}, {255, 255, 255, 255}, {239, 68, 68, 255}, false)
 	build_awen_tray_icon(app.tray_unread_rgba[:], {79, 70, 229, 255}, {255, 255, 255, 255}, {239, 68, 68, 255}, true)
@@ -1047,6 +1157,7 @@ init_menus_and_actions :: proc(app: ^Desktop_App) {
 }
 
 main :: proc() {
+	configure_modern_linux_font()
 	opts, app_argv, ok := sdlhost.parse_cli_args_split(os.args[1:], context.allocator)
 	if !ok {
 		fmt.eprintln("usage: awen-desktop [dagda flags] [--server URL] [--token TOKEN] [--workspace ID] [--theme dark|light] [--no-close-to-tray] [--no-single-instance]")
@@ -1191,6 +1302,7 @@ main :: proc() {
 		scroll_containers        = app.scroll_containers[:],
 		popovers                 = app.popovers[:],
 		on_popover               = on_popover,
+		tooltips                 = app.tooltips[:],
 		menus                    = app.menus[:],
 		menu_bar                 = .Platform,
 		menus_hidden             = &app.menus_hidden,

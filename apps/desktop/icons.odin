@@ -1,0 +1,118 @@
+package main
+
+import "core:os"
+import "dagda:dagda"
+import "dagda:dagda/sdlhost"
+
+// Reserved Image_Id slots for crisp monochrome SVG UI icons (Dagda v0.18 #344).
+// Attachment image cache IDs start at 100, so 1..16 never collide.
+IMG_ICON_THREADS  :: u64(1)
+IMG_ICON_ACTIVITY :: u64(2)
+IMG_ICON_LATER    :: u64(3)
+IMG_ICON_SEARCH   :: u64(4)
+IMG_ICON_LOCK     :: u64(5)
+IMG_ICON_CHEVRON  :: u64(6)
+IMG_ICON_PLUS     :: u64(7)
+
+// Clean filled/stroked 20x20 Lucide-style SVGs rasterized and tinted by Dagda's SVG engine.
+@(private = "file")
+SVG_THREADS_STR :: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24">` +
+	`<path fill="none" stroke="#ffffff" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" ` +
+	`d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/>` +
+	`</svg>`
+
+@(private = "file")
+SVG_ACTIVITY_STR :: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24">` +
+	`<path fill="none" stroke="#ffffff" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" ` +
+	`d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/>` +
+	`<path fill="none" stroke="#ffffff" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" ` +
+	`d="M13.73 21a2 2 0 0 1-3.46 0"/>` +
+	`</svg>`
+
+@(private = "file")
+SVG_LATER_STR :: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24">` +
+	`<path fill="none" stroke="#ffffff" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" ` +
+	`d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/>` +
+	`</svg>`
+
+@(private = "file")
+SVG_SEARCH_STR :: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24">` +
+	`<circle fill="none" stroke="#ffffff" stroke-width="2.2" cx="11" cy="11" r="7"/>` +
+	`<path fill="none" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round" d="M21 21l-4.35-4.35"/>` +
+	`</svg>`
+
+@(private = "file")
+SVG_LOCK_STR :: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24">` +
+	`<rect fill="none" stroke="#ffffff" stroke-width="2.1" x="4" y="11" width="16" height="10" rx="2"/>` +
+	`<path fill="none" stroke="#ffffff" stroke-width="2.1" stroke-linecap="round" d="M8 11V7a4 4 0 0 1 8 0v4"/>` +
+	`</svg>`
+
+@(private = "file")
+SVG_CHEVRON_STR :: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24">` +
+	`<path fill="none" stroke="#ffffff" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" d="M6 9l6 6 6-6"/>` +
+	`</svg>`
+
+@(private = "file")
+SVG_PLUS_STR :: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24">` +
+	`<path fill="none" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round" d="M12 5v14"/>` +
+	`<path fill="none" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round" d="M5 12h14"/>` +
+	`</svg>`
+
+// Populates the reserved trailing slots of app.dagda_images with monochrome SVG icons.
+register_ui_svg_icons :: proc(app: ^Desktop_App) {
+	base := MAX_CACHED_IMAGES
+	app.dagda_images[base + 0] = {id = IMG_ICON_THREADS,  format = .SVG, bytes = transmute([]byte)string(SVG_THREADS_STR)}
+	app.dagda_images[base + 1] = {id = IMG_ICON_ACTIVITY, format = .SVG, bytes = transmute([]byte)string(SVG_ACTIVITY_STR)}
+	app.dagda_images[base + 2] = {id = IMG_ICON_LATER,    format = .SVG, bytes = transmute([]byte)string(SVG_LATER_STR)}
+	app.dagda_images[base + 3] = {id = IMG_ICON_SEARCH,   format = .SVG, bytes = transmute([]byte)string(SVG_SEARCH_STR)}
+	app.dagda_images[base + 4] = {id = IMG_ICON_LOCK,     format = .SVG, bytes = transmute([]byte)string(SVG_LOCK_STR)}
+	app.dagda_images[base + 5] = {id = IMG_ICON_CHEVRON,  format = .SVG, bytes = transmute([]byte)string(SVG_CHEVRON_STR)}
+	app.dagda_images[base + 6] = {id = IMG_ICON_PLUS,     format = .SVG, bytes = transmute([]byte)string(SVG_PLUS_STR)}
+}
+
+// Emits a crisp monochrome tinted SVG icon element (non-interactive; safe to layer over buttons).
+add_svg_icon :: proc(
+	app: ^Desktop_App,
+	c: ^Builder_Cursor,
+	id: dagda.Object_Id,
+	role: string,
+	img_id: u64,
+	bounds: dagda.Rect,
+	tint: dagda.Color,
+) {
+	add_el(app, c, {info = {id = id, role = role}, kind = .Image, bounds = bounds})
+	if c.gr_n < MAX_GRAPHICS {
+		app.graphics[c.gr_n] = {
+			id         = id,
+			image_id   = img_id,
+			image_fit  = .Fit,
+			image_tint = tint,
+		}
+		c.gr_n += 1
+	}
+}
+
+// On Linux, prefer a modern humanist/geometric UI font (Adwaita Sans / Inter / Noto Sans)
+// over fontconfig's legacy Liberation Sans fallback, unless the user explicitly set DAGDA_FONT.
+// On macOS, Dagda already loads native SF Pro (.AppleSystemUIFont).
+configure_modern_linux_font :: proc() {
+	when ODIN_OS == .Linux {
+		if existing, ok := os.lookup_env("DAGDA_FONT", context.temp_allocator); ok && len(existing) > 0 {
+			return
+		}
+		PREFERRED_FONTS := [?]string{
+			"/usr/share/fonts/Adwaita/AdwaitaSans-Regular.ttf",
+			"/usr/share/fonts/TTF/Inter-Regular.ttf",
+			"/usr/share/fonts/inter/Inter-Regular.ttf",
+			"/usr/share/fonts/truetype/inter/Inter-Regular.ttf",
+			"/usr/share/fonts/noto/NotoSans-Regular.ttf",
+			"/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+		}
+		for path in PREFERRED_FONTS {
+			if os.exists(path) {
+				_ = os.set_env("DAGDA_FONT", path)
+				return
+			}
+		}
+	}
+}
