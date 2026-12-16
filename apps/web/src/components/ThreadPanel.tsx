@@ -37,6 +37,7 @@ import {
 } from "./FormattingToolbar";
 import { MarkdownBody, renderEmojiGlyph } from "./MarkdownBody";
 import { MessageActionPill } from "./MessageActionPill";
+import { MessageTimestamp, isSameLocalDay } from "./MessageTimestamp";
 import { UnfurlCards } from "./UnfurlCards";
 
 interface ThreadPanelProps {
@@ -82,26 +83,6 @@ interface ThreadPanelProps {
   showFmtBar?: boolean;
   onToggleFmtBar?: () => void;
   onClose: () => void;
-}
-
-function formatTime(unixSec: number): string {
-  if (!unixSec) return "";
-  return new Date(unixSec * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-}
-
-function formatGutterTime(unixSec: number): string {
-  if (!unixSec) return "";
-  const d = new Date(unixSec * 1000);
-  const h = d.getHours() % 12 || 12;
-  const m = String(d.getMinutes()).padStart(2, "0");
-  return `${h}:${m}`;
-}
-
-function isSameLocalDay(aSec: number, bSec: number): boolean {
-  if (!aSec || !bSec) return false;
-  const a = new Date(aSec * 1000);
-  const b = new Date(bSec * 1000);
-  return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
 }
 
 function formatBytes(bytes: number): string {
@@ -378,10 +359,12 @@ export function ThreadPanel({
         className={`message-card ${isGrouped ? "is-grouped" : ""} ${isAgent ? "from-agent" : ""} ${isRoot ? "thread-root-card" : ""} ${highlightedMsgId === msg.id ? "msg-highlight" : ""}`}
       >
         {isGrouped ? (
-          <div className="msg-gutter msg-gutter-sm" aria-hidden="true">
-            <span className="msg-gutter-time" title={formatTime(msg.created_at)}>
-              {formatGutterTime(msg.created_at)}
-            </span>
+          <div className="msg-gutter msg-gutter-sm">
+            <MessageTimestamp
+              unixSec={msg.created_at}
+              variant="gutter"
+              onClick={onCopyLink ? () => onCopyLink(msg, isRoot ? undefined : root.id) : undefined}
+            />
           </div>
         ) : (
           <div
@@ -416,10 +399,12 @@ export function ThreadPanel({
                   <Bot size={10} /> AI
                 </button>
               )}
-              <span className="message-time">
-                {formatTime(msg.created_at)}
-                {msg.edited_at ? " (edited)" : ""}
-              </span>
+              <MessageTimestamp
+                unixSec={msg.created_at}
+                variant="meta"
+                edited={Boolean(msg.edited_at)}
+                onClick={onCopyLink ? () => onCopyLink(msg, isRoot ? undefined : root.id) : undefined}
+              />
               {msg.approval && (
                 <span className="approval-pill" title="Approved from an agent draft">
                   <CheckCircle2 size={10} />

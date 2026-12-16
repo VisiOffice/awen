@@ -1248,6 +1248,7 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 		time_fmt := prefs_time_format(app)
 		ts_tmp: [24]u8
 		ts_str := format_unix_hhmm(ts_tmp[:], item.msg.created_at, time_fmt)
+		now_ts_frame := protocol.now_unix()
 
 		content_x: f32 = 68
 		content_w := max(pane_w - content_x - 24, 160)
@@ -1279,6 +1280,13 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 				box = .None, color = t.text_muted, font_size = 11, align = .Left, valign = .Middle, inset = 0,
 			})
 			append_scroll_child(app, &child_n, meta_id)
+			if tip_n < MAX_TOOLTIPS && item.msg.created_at > 0 {
+				tip_s := format_unix_local_detailed_time(app.tooltip_bufs[tip_n][:], item.msg.created_at, now_ts_frame, time_fmt)
+				if len(tip_s) > 0 {
+					app.tooltips[tip_n] = {id = meta_id, text = tip_s}
+					tip_n += 1
+				}
+			}
 
 			author_disp := item.author
 			raw_aw := math.ceil(sdlhost.measure_text(author_disp, 13).width * 1.10) + 6
@@ -1333,6 +1341,13 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 					box = .None, color = t.text_muted, font_size = 12, align = .Right, valign = .Middle, inset = 0,
 				})
 				append_scroll_child(app, &child_n, meta_id)
+				if tip_n < MAX_TOOLTIPS && item.msg.created_at > 0 {
+					tip_s := format_unix_local_detailed_time(app.tooltip_bufs[tip_n][:], item.msg.created_at, now_ts_frame, time_fmt)
+					if len(tip_s) > 0 {
+						app.tooltips[tip_n] = {id = meta_id, text = tip_s}
+						tip_n += 1
+					}
+				}
 			} else if item.is_saved {
 				saved_tint := t.accent_hover if t.is_dark else t.accent
 				saved_icon_id := ID_POLISH_MSG_SAVED_ICON_BASE + dagda.Object_Id(i)
@@ -1413,13 +1428,21 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 			meta_x := content_x + author_w + 2
 			meta_w := max(header_right - meta_x, 0)
 			if meta_w >= 28 {
-				// #41/#42 Header & Responsive: calibrated 12px timestamp/meta label
-				add_label(app, &c, meta_id, "message.meta", meta_s, {meta_x, msg_y + 9, meta_w, 21}, {
+				// #41/#42 Header & Responsive: calibrated 12px timestamp/meta label (tight bounds so detailed timestamp tooltip triggers on text)
+				meta_text_w := math.ceil(sdlhost.measure_text(meta_s, 12).width)
+				meta_hit_w := min(meta_w, max(meta_text_w + 4, 28))
+				add_label(app, &c, meta_id, "message.meta", meta_s, {meta_x, msg_y + 9, meta_hit_w, 21}, {
 					box = .None, color = t.text_muted, font_size = 12, align = .Left, valign = .Middle, inset = 0,
 				})
 				append_scroll_child(app, &child_n, meta_id)
+				if tip_n < MAX_TOOLTIPS && item.msg.created_at > 0 {
+					tip_s := format_unix_local_detailed_time(app.tooltip_bufs[tip_n][:], item.msg.created_at, now_ts_frame, time_fmt)
+					if len(tip_s) > 0 {
+						app.tooltips[tip_n] = {id = meta_id, text = tip_s}
+						tip_n += 1
+					}
+				}
 				if item.is_saved {
-					meta_text_w := math.ceil(sdlhost.measure_text(meta_s, 12).width)
 					saved_ic_x := meta_x + meta_text_w + 6
 					if saved_ic_x + 12 <= header_right {
 						saved_tint := t.accent_hover if t.is_dark else t.accent
