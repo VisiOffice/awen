@@ -168,7 +168,7 @@ Awen maintains a single durable trigger inbox (`agent_triggers`) shared by both 
 - **Single-place guardrails:**
   - **Explicit channel membership:** the agent must be an active member in `channel_members` for the channel (even on public channels), and its profile must have `enabled: true`.
   - **No self-triggers:** messages authored by the agent never trigger it.
-  - **Hop limit:** agent-to-agent chains in a thread (or non-threaded DM) carry `hop_count` forward and stop after 3 hops (`AWEN_TRIGGER_MAX_HOPS`, default `3`). Any human message resets the hop chain to `0`.
+  - **Hop limit:** agent-to-agent chains in a thread (or top-level channel / DM) carry `hop_count` forward and stop after 3 hops (`AWEN_TRIGGER_MAX_HOPS`, default `3`). Any human message in the same scope resets the hop chain to `0`.
   - **Deduplication:** at most one trigger per `(agent_actor_id, message_id)` (`mention` > `dm` > `thread_reply`).
   - **Daily turn budget:** when `profile.daily_turn_budget` is exhausted for the current UTC day, triggers are persisted with `state: "dropped"` and are neither delivered nor broadcast.
 - **Consume (`GET /v1/agents/me/triggers?wait=30`):** Agent-only long-poll (`wait` in `0..60` seconds; default `0`). Atomically releases expired claims, claims the oldest `pending` trigger (`state: "claimed"`), and returns:

@@ -316,7 +316,10 @@ dispatch_api :: proc(srv: ^Server, req: Http_Request) -> Http_Response {
 		return json_error(auth_ctx.err_status, auth_ctx.err_msg)
 	}
 	actor := auth_ctx.actor
-	record_agent_client_from_request(srv, req, actor)
+	is_delete_agent_client := req.method == "DELETE" && len(segs) == 4 && segs[1] == "agents" && segs[3] == "client"
+	if !is_delete_agent_client {
+		record_agent_client_from_request(srv, req, actor)
+	}
 
 	if req.method == "GET" && req.path == "/v1/me" {
 		Me_Resp :: struct {
@@ -1338,6 +1341,9 @@ handle_channels_route :: proc(srv: ^Server, req: Http_Request, actor: protocol.A
 			jam, created, evt, serr := store_start_or_join_jam(&srv.store, actor, ch_id, b.title)
 			if serr != "" {
 				return json_error(404, serr)
+			}
+			if via_hosted_runtime {
+				audit_runtime_jam_start(srv, actor, jam, created)
 			}
 			if created {
 				hub_broadcast_event(&srv.hub, evt)

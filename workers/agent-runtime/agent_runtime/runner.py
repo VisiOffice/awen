@@ -90,14 +90,14 @@ def build_system_prompt(actor: dict[str, Any], profile: dict[str, Any]) -> str:
             "Never fabricate facts or claim actions you did not perform."
         ),
     ]
-    if send_mode == "draft":
+    if send_mode == "direct":
         parts.append(
-            "Your send_mode is 'draft': your reply will be submitted as a pending draft "
-            "for a human teammate to approve, edit, or discard before it is posted."
+            "Your send_mode is 'direct': your reply will be posted directly in the triggering thread."
         )
     else:
         parts.append(
-            "Your send_mode is 'direct': your reply will be posted directly in the triggering thread."
+            "Your send_mode is 'draft': your reply will be submitted as a pending draft "
+            "for a human teammate to approve, edit, or discard before it is posted."
         )
     if instructions:
         parts.append(f"## Role & Instructions\n{instructions}")
@@ -658,11 +658,11 @@ async def handle_trigger(
                         result.rejected_tools.append(tu.name)
                     if exec_res.posted_reply or exec_res.created_draft or exec_res.created_suggestion:
                         responded_via_tool = True
-                    if exec_res.posted_message_id and not result.posted_message_id:
+                    if exec_res.posted_message_id:
                         result.posted_message_id = exec_res.posted_message_id
-                    if exec_res.created_draft_id and not result.created_draft_id:
+                    if exec_res.created_draft_id:
                         result.created_draft_id = exec_res.created_draft_id
-                    if exec_res.created_suggestion_id and not result.created_suggestion_id:
+                    if exec_res.created_suggestion_id:
                         result.created_suggestion_id = exec_res.created_suggestion_id
                     if exec_res.budget_exceeded:
                         saw_budget_exceeded = True

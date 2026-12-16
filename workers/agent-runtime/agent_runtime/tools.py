@@ -408,7 +408,7 @@ async def execute_tool_call(
                         is_error=True,
                     )
                 )
-            if send_mode == "draft":
+            if send_mode != "direct":
                 draft = await client.create_draft(
                     agent_id,
                     ch_id,
@@ -509,7 +509,7 @@ async def execute_tool_call(
                         is_error=True,
                     )
                 )
-            if send_mode == "draft":
+            if send_mode != "direct":
                 draft = await client.create_draft(agent_id, ch_id, body, proactive=proactive)
                 return ToolExecutionResult(
                     block=ToolResultBlock(

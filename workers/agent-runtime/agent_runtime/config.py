@@ -51,6 +51,15 @@ def _env_bool(name: str, default: bool = False) -> bool:
     return default
 
 
+def _env_opt_bool(name: str) -> bool | None:
+    raw = os.environ.get(name, "").strip().lower()
+    if raw in ("1", "true", "yes", "on"):
+        return True
+    if raw in ("0", "false", "no", "off"):
+        return False
+    return None
+
+
 @dataclass(frozen=True)
 class RuntimeConfig:
     awen_url: str = "http://127.0.0.1:8080"
@@ -70,6 +79,7 @@ class RuntimeConfig:
     retry_base_delay_secs: float = 1.0
     channel_rate_limit_per_min: int = 20
     kill_switch: bool = False
+    anthropic_server_side_fallback: bool | None = None
     openai_base_url: str = ""
     log_level: str = "INFO"
 
@@ -100,6 +110,7 @@ class RuntimeConfig:
             retry_base_delay_secs=_env_float("AWEN_RUNTIME_RETRY_BASE_DELAY", 1.0, minimum=0.0),
             channel_rate_limit_per_min=_env_int("AWEN_RUNTIME_CHANNEL_RATE_LIMIT", 20, minimum=0, maximum=1000),
             kill_switch=_env_bool("AWEN_RUNTIME_KILL_SWITCH", False),
+            anthropic_server_side_fallback=_env_opt_bool("AWEN_ANTHROPIC_SERVER_SIDE_FALLBACK"),
             openai_base_url=(
                 os.environ.get("AWEN_OPENAI_BASE_URL", "").strip()
                 or os.environ.get("OPENAI_BASE_URL", "").strip()

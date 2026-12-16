@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 from typing import Any
 
 import anthropic
@@ -16,7 +17,14 @@ from .base import (
 )
 
 SERVER_SIDE_FALLBACK_BETA = "server-side-fallback-2026-07-01"
+SERVER_SIDE_FALLBACK_MODELS: tuple[str, ...] = ("claude-opus-5-5",)
 TRANSIENT_HTTP_STATUSES = frozenset({408, 409, 429, 500, 502, 503, 504, 529})
+
+
+def supports_server_side_fallback(model: str) -> bool:
+    """Return True when `model` is known to support Anthropic server-side fallbacks."""
+    m = model.strip().lower()
+    return any(m == prefix or m.startswith(f"{prefix}-") for prefix in SERVER_SIDE_FALLBACK_MODELS)
 
 
 def _extract_usage(usage_obj: Any) -> dict[str, int]:
@@ -42,7 +50,10 @@ class AnthropicProvider(ModelProvider):
 
     Follows current Claude API requirements:
     - Uses `client.beta.messages.create` with `betas=["server-side-fallback-2026-07-01"]`
-      and `fallbacks="default"`.
+      and `extra_body={"fallbacks": "default"}` ONLY for models known to support
+      server-side fallbacks (`claude-opus-5-5` / `claude-opus-5-5-*`) or when explicitly
+      opted in.
+    - Disables SDK-level retries (`max_retries=0`) so the runner owns retry budgets.
     - Marks the byte-stable system prompt with `cache_control={"type": "ephemeral"}`.
     - Sets `output_config={"effort": effort}` (default `"medium"`).
     - Never sends `tool_choice`, `temperature`, `top_p`, `top_k`, `budget_tokens`,
@@ -56,9 +67,25 @@ class AnthropicProvider(ModelProvider):
         *,
         client: anthropic.AsyncAnthropic | None = None,
         effort: str = "medium",
+        server_side_fallback: bool | None = None,
     ) -> None:
-        self._client = client or anthropic.AsyncAnthropic()
+        self._client = client if client is not None else anthropic.AsyncAnthropic(max_retries=0)
         self._effort = effort or "medium"
+        self._server_side_fallback = server_side_fallback
+
+    def _use_server_side_fallback(self, model: str) -> bool:
+        if self._server_side_fallback is not None:
+            return self._server_side_fallback
+        return supports_server_side_fallback(model)
+
+    async def aclose(self) -> None:
+        if self._client is None:
+            return
+        close_fn = getattr(self._client, "close", None) or getattr(self._client, "aclose", None)
+        if callable(close_fn):
+            res = close_fn()
+            if inspect.isawaitable(res):
+                await res
 
     async def create_turn(
         self,
@@ -81,9 +108,10 @@ class AnthropicProvider(ModelProvider):
             ],
             "messages": messages,
             "output_config": {"effort": self._effort},
-            "betas": [SERVER_SIDE_FALLBACK_BETA],
-            "fallbacks": "default",
         }
+        if self._use_server_side_fallback(model):
+            kwargs["betas"] = [SERVER_SIDE_FALLBACK_BETA]
+            kwargs["extra_body"] = {"fallbacks": "default"}
         if tools:
             kwargs["tools"] = [
                 {

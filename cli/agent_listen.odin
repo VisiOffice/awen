@@ -31,7 +31,7 @@ run_agent_command :: proc(client: Client, args: []string) {
 		st, body, err := client_request(
 			client,
 			"POST",
-			fmt.tprintf("/v1/agents/me/triggers/%s/ack", trigger_id),
+			fmt.tprintf("/v1/agents/me/triggers/%s/ack", url_encode_path_segment(trigger_id)),
 			string(pb),
 		)
 		emit_and_exit(st, body, err)
@@ -117,7 +117,7 @@ run_agent_listen :: proc(client: Client, flags: []string) {
 				ack_st, ack_body, ack_err := client_request(
 					client,
 					"POST",
-					fmt.tprintf("/v1/agents/me/triggers/%s/ack", tr.id),
+					fmt.tprintf("/v1/agents/me/triggers/%s/ack", url_encode_path_segment(tr.id)),
 					`{"result":"done"}`,
 				)
 				if ack_err != "" || ack_st >= 400 {

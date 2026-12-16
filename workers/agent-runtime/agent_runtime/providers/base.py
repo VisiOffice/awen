@@ -96,6 +96,10 @@ class ModelProvider(ABC):
     ) -> ModelTurnResponse:
         """Execute a single model turn and return a normalized response."""
 
+    async def aclose(self) -> None:
+        """Close any underlying network clients held by this provider."""
+        return None
+
     def format_assistant_message(self, response: ModelTurnResponse) -> dict[str, Any]:
         """Build the assistant message to append AS-IS to the conversation history."""
         return {"role": "assistant", "content": response.raw_assistant_content}

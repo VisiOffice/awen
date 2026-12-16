@@ -57,6 +57,10 @@ client_request :: proc(
 	resp_body: string,
 	err_msg: string,
 ) {
+	if !is_safe_http_path(path) {
+		return 0, "", "invalid characters in request path"
+	}
+
 	sock, derr := net.dial_tcp(c.host, c.port)
 	if derr != nil {
 		return 0, "", fmt.aprintf("connect to %s:%d failed: %v", c.host, c.port, derr, allocator = allocator)
@@ -108,11 +112,45 @@ client_request :: proc(
 	return code, text[sep + 4:], ""
 }
 
+is_safe_http_path :: proc(path: string) -> bool {
+	if path == "" || path[0] != '/' {
+		return false
+	}
+	for i := 0; i < len(path); i += 1 {
+		ch := path[i]
+		if ch <= 0x20 || ch == 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
+// Percent-encodes a single URI path segment per RFC 3986 (encoding '/', '?', '#', '%',
+// whitespace, CR/LF, and any non-unreserved byte, as well as "." / ".." traversal segments).
+url_encode_path_segment :: proc(s: string, allocator := context.temp_allocator) -> string {
+	if s == "." {
+		return strings.clone("%2E", allocator)
+	}
+	if s == ".." {
+		return strings.clone("%2E%2E", allocator)
+	}
+	b := strings.builder_make(0, len(s) * 2, allocator)
+	for i := 0; i < len(s); i += 1 {
+		ch := s[i]
+		if (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '-' || ch == '_' || ch == '.' || ch == '~' {
+			strings.write_byte(&b, ch)
+		} else {
+			fmt.sbprintf(&b, "%%%02X", ch)
+		}
+	}
+	return strings.to_string(b)
+}
+
 url_encode_query :: proc(s: string, allocator := context.temp_allocator) -> string {
 	b := strings.builder_make(0, len(s) * 2, allocator)
 	for i := 0; i < len(s); i += 1 {
 		ch := s[i]
-		if (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '-' || ch == '_' || ch == '.' {
+		if (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '-' || ch == '_' || ch == '.' || ch == '~' {
 			strings.write_byte(&b, ch)
 		} else if ch == ' ' {
 			strings.write_byte(&b, '+')
