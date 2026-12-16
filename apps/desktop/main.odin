@@ -1671,7 +1671,7 @@ init_menus_and_actions :: proc(app: ^Desktop_App) {
 }
 
 main :: proc() {
-	configure_modern_linux_font()
+	configure_ui_font()
 	opts, app_argv, ok := sdlhost.parse_cli_args_split(os.args[1:], context.allocator)
 	if !ok {
 		fmt.eprintln("usage: awen-desktop [dagda flags] [--server URL] [--token TOKEN] [--workspace ID] [--theme dark|light] [--no-close-to-tray] [--no-single-instance]")
