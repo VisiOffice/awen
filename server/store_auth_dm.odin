@@ -224,6 +224,30 @@ store_revoke_session :: proc(s: ^Store, session_id: string) -> bool {
 	return true
 }
 
+// Revokes one native device token (used when a desktop or mobile client signs out).
+store_revoke_device_token :: proc(s: ^Store, token_id: string) -> bool {
+	sync.mutex_lock(&s.mu)
+	defer sync.mutex_unlock(&s.mu)
+
+	now := protocol.now_unix()
+	for h, dt in s.device_tokens_by_hash {
+		if dt.id != token_id {
+			continue
+		}
+		if dt.revoked_at != 0 {
+			return false
+		}
+		updated := dt
+		updated.revoked_at = now
+		s.device_tokens_by_hash[h] = updated
+		if s.pg != nil {
+			_ = pg_exec_checked(s.pg, "UPDATE device_tokens SET revoked_at = $2 WHERE id = $1", {token_id, fmt.tprintf("%d", now)})
+		}
+		return true
+	}
+	return false
+}
+
 // Back-channel logout SessionEnder: ends sessions by (issuer, sid) when sid is present,
 // or every session for (issuer, subject) when sid is empty.
 store_end_sessions :: proc(
@@ -283,6 +307,43 @@ store_end_sessions :: proc(
 		}
 		if err != "" {
 			return nil, err
+		}
+	}
+
+	// Native device tokens (desktop, iOS, Android) minted from the same Accounts sign-in.
+	// By sid when the logout token names one; otherwise every token of that person.
+	user_id := ""
+	if subject != "" {
+		user_id = s.user_by_identity[fmt.tprintf("%s|%s", issuer, subject)] or_else ""
+	}
+	dev_ids := make([dynamic]string, context.temp_allocator)
+	for h, dt in s.device_tokens_by_hash {
+		if dt.revoked_at != 0 {
+			continue
+		}
+		match := false
+		if sid != "" {
+			match = dt.sid == sid && (subject == "" || (user_id != "" && dt.user_id == user_id))
+		} else if user_id != "" {
+			match = dt.user_id == user_id
+		}
+		if match {
+			updated := dt
+			updated.revoked_at = now
+			s.device_tokens_by_hash[h] = updated
+			append(&ids, dt.id)
+			append(&dev_ids, dt.id)
+		}
+	}
+	if s.pg != nil {
+		for id in dev_ids {
+			if err := pg_exec_checked(
+				s.pg,
+				"UPDATE device_tokens SET revoked_at = $2 WHERE id = $1 AND revoked_at IS NULL",
+				{id, fmt.tprintf("%d", now)},
+			); err != "" {
+				return nil, err
+			}
 		}
 	}
 
@@ -365,6 +426,7 @@ store_exchange_native_code :: proc(
 		token_hash = thash,
 		platform   = strings.clone(plat),
 		label      = strings.clone(label),
+		sid        = strings.clone(code_rec.sid),
 		expires_at = now + 30 * 86400,
 		revoked_at = 0,
 		created_at = now,
@@ -375,8 +437,8 @@ store_exchange_native_code :: proc(
 		_ = pg_exec_checked(s.pg, "UPDATE native_auth_codes SET used_at = $2 WHERE code_hash = $1", {chash, fmt.tprintf("%d", now)})
 		_ = pg_exec_checked(
 			s.pg,
-			"INSERT INTO device_tokens (id, user_id, token_hash, platform, label, expires_at, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7)",
-			{dt.id, dt.user_id, dt.token_hash, dt.platform, dt.label, fmt.tprintf("%d", dt.expires_at), fmt.tprintf("%d", now)},
+			"INSERT INTO device_tokens (id, user_id, token_hash, platform, label, expires_at, created_at, sid) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+			{dt.id, dt.user_id, dt.token_hash, dt.platform, dt.label, fmt.tprintf("%d", dt.expires_at), fmt.tprintf("%d", now), dt.sid},
 		)
 	}
 	return raw_device_token, dt, u, ""

@@ -42,6 +42,7 @@ Device_Token :: struct {
 	token_hash: string,
 	platform:   string,
 	label:      string,
+	sid:        string, // Accounts sign-in (OIDC sid) that minted it; "" for older tokens
 	expires_at: i64,
 	revoked_at: i64,
 	created_at: i64,
