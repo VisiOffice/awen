@@ -53,7 +53,7 @@ fun SignInScreen(
 
             Text("Awen", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
             Text(
-                "Real-time team chat, AI agents, and live audio Jams.",
+                "Real-time team chat, AI agents, and live Syncs.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
             )

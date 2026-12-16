@@ -595,7 +595,8 @@ handle_websocket_upgrade :: proc(srv: ^Server, sock: net.TCP_Socket, req: Http_R
 		return
 	}
 
-	client := hub_register(&srv.hub, sock, actor, auth_ctx.session_id)
+	conn_id := auth_ctx.session_id if auth_ctx.session_id != "" else auth_ctx.device_token_id
+	client := hub_register(&srv.hub, sock, actor, conn_id)
 	defer hub_unregister(&srv.hub, client)
 
 	Hello_Frame :: struct {

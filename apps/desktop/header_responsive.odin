@@ -287,7 +287,7 @@ build_channel_header :: proc(
 	add_rect(app, c, ID_BG_HEADER, "header.bg", {main_x, top_y, main_w, HEADER_H}, t.bg_header)
 	add_rect(app, c, ID_DIVIDER_HEADER, "header.divider", {main_x, top_y + HEADER_H - 1, main_w, 1}, t.border)
 
-	// Snapshot active Jam & per-channel notification level under lock.
+	// Snapshot active Sync & per-channel notification level under lock.
 	has_active_jam := false
 	notif_level := "all"
 	if has_active {
@@ -305,29 +305,29 @@ build_channel_header :: proc(
 	// 1. Right-aligned action cluster (inside uncovered hdr_w so buttons stay visible beside overlay drawers).
 	rx := main_x + layout.hdr_w - 14
 
-	// 1a. Jam (quiet monochrome headphones icon at rest; vibrant live green pill when active!).
+	// 1a. Sync (quiet monochrome headphones icon at rest; vibrant live green pill when active!).
 	if has_active_jam {
-		pill_w: f32 = 88
+		pill_w: f32 = 92
 		rx -= pill_w
 		live_bg := dagda.Color{22, 163, 74, 255} if !t.is_dark else dagda.Color{22, 163, 74, 235}
 		live_border := dagda.Color{34, 197, 94, 255}
 		live_hover := dagda.Color{255, 255, 255, 30}
 		add_rect(app, c, ID_HDR_JAM_BG, "header.jam_live_bg", {rx, btn_y, pill_w, HEADER_ICON_BTN_SZ}, live_bg, live_border, 1, 15)
 		add_svg_icon(app, c, ID_HDR_JAM_ICON, "header.jam_icon", IMG_ICON_HEADPHONES, {rx + 10, btn_y + 7, 15, 15}, {255, 255, 255, 255})
-		add_label(app, c, ID_HDR_JAM_LIVE_LBL, "header.jam_live_lbl", "Jam live", {rx + 28, btn_y, pill_w - 34, HEADER_ICON_BTN_SZ}, {
+		add_label(app, c, ID_HDR_JAM_LIVE_LBL, "header.jam_live_lbl", "Sync live", {rx + 28, btn_y, pill_w - 34, HEADER_ICON_BTN_SZ}, {
 			box = .None, color = {255, 255, 255, 255}, font_size = 12, align = .Left, valign = .Middle, inset = 0,
 		})
 		add_button(app, c, ID_BTN_JAM, "header.jam", "", {rx, btn_y, pill_w, HEADER_ICON_BTN_SZ}, {
 			fill = clear_col, hover = live_hover, border = clear_col, text = clear_col, corner_radius = 15, font_size = 12,
 		})
 		if tip_n^ < MAX_TOOLTIPS {
-			tip_s := fmt.bprintf(app.tooltip_bufs[tip_n^][:], "Jam live — click to join (%s⇧H)", mod_s)
+			tip_s := fmt.bprintf(app.tooltip_bufs[tip_n^][:], "Sync live — click to join (%s⇧H)", mod_s)
 			app.tooltips[tip_n^] = {id = ID_BTN_JAM, text = tip_s}
 			tip_n^ += 1
 		}
 	} else {
 		rx -= HEADER_ICON_BTN_SZ
-		jam_tip := fmt.tprintf("Start a Jam (%sShift+H)", mod_s) when ODIN_OS != .Darwin else "Start a Jam (⌘⇧H)"
+		jam_tip := fmt.tprintf("Start a Sync (%sShift+H)", mod_s) when ODIN_OS != .Darwin else "Start a Sync (⌘⇧H)"
 		emit_hdr_icon_button(
 			app, c, tip_n,
 			ID_HDR_JAM_BG, ID_HDR_JAM_ICON, ID_BTN_JAM,

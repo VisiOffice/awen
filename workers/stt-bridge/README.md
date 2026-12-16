@@ -1,6 +1,6 @@
 # Awen LiveKit STT Transcription Bridge
 
-Streams spoken audio transcripts from LiveKit Jams into `awen-server` (`POST /v1/jams/:id/transcripts`), where they are:
+Streams spoken audio transcripts from LiveKit Syncs into `awen-server` (`POST /v1/jams/:id/transcripts`), where they are:
 1. Broadcast live over `/v1/ws` (`jam.transcript`) to every human and AI agent in the channel.
 2. Persisted in PostgreSQL `jam_transcripts` with a GIN full-text search index so `awen search` and `Cmd+K` find spoken decisions alongside chat messages.
 
@@ -22,4 +22,4 @@ DEEPGRAM_API_KEY=<key> AWEN_TOKEN=<token> python3 workers/stt-bridge/bridge.py \
 
 ## LiveKit Server Webhooks
 
-`deploy/livekit.yaml` already points LiveKit webhooks at `POST /v1/webhooks/livekit` on `awen-server`. The Odin server verifies LiveKit's HS256 JWT signature and automatically ends active Jams on `room_finished` and broadcasts participant join/leave events.
+`deploy/livekit.yaml` already points LiveKit webhooks at `POST /v1/webhooks/livekit` on `awen-server`. The Odin server verifies LiveKit's HS256 JWT signature and automatically ends active Syncs on `room_finished` and broadcasts participant join/leave events.

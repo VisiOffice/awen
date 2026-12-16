@@ -224,7 +224,7 @@ test_header_hit_targets_typography_and_jam_prominence :: proc(t: ^testing.T) {
 		idx_of[el.info.id] = idx
 	}
 	testing.expect(t, !(ID_CH_DET_HDR_BTN in idx_of))
-	testing.expect(t, !(ID_HDR_JAM_LIVE_LBL in idx_of)) // Jam is quiet at rest!
+	testing.expect(t, !(ID_HDR_JAM_LIVE_LBL in idx_of)) // Sync is quiet at rest!
 
 	// 2. Dead-center hit-test invariant: EVERY header button must be the topmost element at its dead center
 	//    (ZERO .Image / .Label / .Rectangle drawn on top of any header .Button).
@@ -307,7 +307,7 @@ test_header_hit_targets_typography_and_jam_prominence :: proc(t: ^testing.T) {
 	testing.expect(t, on_handle(app, ID_CH_TITLE, .Activate))
 	testing.expect_value(t, app.right_panel, Right_Panel_Mode.None)
 
-	// 5. Smart Jam prominence: activating a Jam switches Jam from 30x30 icon to wide live pill!
+	// 5. Smart Sync prominence: activating a Sync switches Sync from 30x30 icon to wide live pill!
 	jam_rest_w := canvas.elements[idx_of[ID_BTN_JAM]].bounds.width
 	testing.expect_value(t, jam_rest_w, HEADER_ICON_BTN_SZ)
 
@@ -322,6 +322,7 @@ test_header_hit_targets_typography_and_jam_prominence :: proc(t: ^testing.T) {
 	testing.expect(t, jam_live_idx >= 0)
 	testing.expect(t, jam_lbl_idx >= 0)
 	testing.expect(t, jam_lbl_idx < jam_live_idx) // Label strictly underneath clickable Button!
+	testing.expect_value(t, canvas_live.elements[jam_lbl_idx].text, "Sync live")
 	testing.expect(t, canvas_live.elements[jam_live_idx].bounds.width > 70)
 }
 

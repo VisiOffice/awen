@@ -381,9 +381,9 @@ build_refined_sidebar :: proc(
 		text_max_w := max(side_x + side_w - right_pad - text_x, 40)
 		lbl := fit_sidebar_label(app.sidebar_ch_labels[slot][:], raw_lbl, 14, text_max_w, bold = use_bold)
 
-		// Active left indicator bar (drawn BEFORE .Button).
+		// Active left indicator bar tucked cleanly inside the corner_radius=7 row pill (drawn BEFORE .Button).
 		if is_active {
-			add_rect(app, c, ID_ACTIVE_CH_BAR, "sidebar.active_bar", {side_x + 10, sy^ + 5, 3, 20}, t.accent, radius = 2)
+			add_rect(app, c, ID_ACTIVE_CH_BAR, "sidebar.active_bar", {side_x + 11, sy^ + 6, 3, 18}, t.accent, radius = 1.5)
 		}
 
 		// Consistent monochrome SVG icon or 1:1 DM circular avatar + presence dot (drawn BEFORE .Button).
@@ -407,8 +407,8 @@ build_refined_sidebar :: proc(
 			dot_col := t.online_green if peer_on else t.text_muted
 			add_rect(app, c, ID_SIDEBAR_DOT_BASE + dagda.Object_Id(slot), "sidebar.dm_dot", {side_x + 31, sy^ + 18, 8, 8}, dot_col, row_bg, 1.5, 4)
 		} else {
-			// Public channel: crisp monochrome SVG # hash icon.
-			add_svg_icon(app, c, ID_SIDEBAR_LOCK_BASE + dagda.Object_Id(slot), "sidebar.hash", IMG_ICON_HASH, {side_x + 20, sy^ + 8, 14, 14}, icon_col)
+			// Public channel: crisp monochrome SVG # hash icon optically aligned with 14px text and matched to txt_col.
+			add_svg_icon(app, c, ID_SIDEBAR_LOCK_BASE + dagda.Object_Id(slot), "sidebar.hash", IMG_ICON_HASH, {side_x + 20, sy^ + 9, 14, 14}, txt_col)
 		}
 
 		// Right-aligned crisp unread count pill (drawn BEFORE .Button).

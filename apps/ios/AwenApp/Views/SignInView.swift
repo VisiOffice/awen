@@ -28,7 +28,7 @@ struct SignInView: View {
                     Text("Awen")
                         .font(.largeTitle.bold())
                         .foregroundStyle(.white)
-                    Text("Real-time team chat, AI agents, and live audio Jams.")
+                    Text("Real-time team chat, AI agents, and live Syncs.")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)

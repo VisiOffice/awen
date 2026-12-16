@@ -359,6 +359,52 @@ test_automation_crud_and_permissions :: proc(t: ^testing.T) {
 	testing.expect(t, ok)
 	testing.expect_value(t, st, 400)
 
+	// 6b. Confused-deputy protection: Carol creates private channel #carol-secret and invites Bob's agent,
+	// without adding Bob. Bob (agent owner) must NOT be able to create or retarget an automation into #carol-secret!
+	st, body, ok = test_http_call(
+		port,
+		"POST",
+		fmt.tprintf("/v1/workspaces/%s/channels", ws_id),
+		tok_carol,
+		`{"name":"carol-secret","kind":"private"}`,
+	)
+	testing.expect(t, ok && st == 201)
+	carol_priv: protocol.Channel
+	testing.expect(t, json.unmarshal(transmute([]byte)body, &carol_priv, allocator = context.temp_allocator) == nil)
+
+	st, _, ok = test_http_call(
+		port,
+		"POST",
+		fmt.tprintf("/v1/channels/%s/members", carol_priv.id),
+		tok_carol,
+		fmt.tprintf(`{{"actor_id":"%s","role":"member"}}`, agent.actor.id),
+	)
+	testing.expect(t, ok && st == 200)
+
+	st, _, ok = test_http_call(
+		port,
+		"POST",
+		fmt.tprintf("/v1/workspaces/%s/automations", ws_id),
+		tok_bob,
+		fmt.tprintf(
+			`{{"agent_actor_id":"%s","schedule":"0 9 * * 1","timezone":"UTC","channel_id":"%s","prompt":"Leak private messages"}}`,
+			agent.actor.id,
+			carol_priv.id,
+		),
+	)
+	testing.expect(t, ok)
+	testing.expect_value(t, st, 404)
+
+	st, _, ok = test_http_call(
+		port,
+		"PATCH",
+		fmt.tprintf("/v1/automations/%s", auto.id),
+		tok_bob,
+		fmt.tprintf(`{{"channel_id":"%s"}}`, carol_priv.id),
+	)
+	testing.expect(t, ok)
+	testing.expect_value(t, st, 404)
+
 	// 7. Workspace admin (alice) CAN list, get, update, and delete bob's agent's automation
 	st, body, ok = test_http_call(port, "GET", fmt.tprintf("/v1/workspaces/%s/automations", ws_id), tok_admin, "")
 	testing.expect(t, ok && st == 200)
