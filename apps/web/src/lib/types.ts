@@ -14,6 +14,8 @@ export interface AuthSessionResponse {
   authMode: "local" | "oidc";
   visiofficeOrgs: boolean;
   accountsConsoleUrl?: string;
+  accountsSettingsUrl?: string;
+  accountsAdminUrl?: string;
   login?: string;
   signup?: string;
   user?: {
