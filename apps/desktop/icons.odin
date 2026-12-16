@@ -92,25 +92,30 @@ add_svg_icon :: proc(
 	}
 }
 
-// On Linux, prefer a modern humanist/geometric UI font (Adwaita Sans / Inter / Noto Sans)
-// over fontconfig's legacy Liberation Sans fallback, unless the user explicitly set DAGDA_FONT.
+// On Linux, prefer a static hinted UI font that ships separate Bold/Italic faces
+// (Inter static or Liberation Sans) unless the user explicitly set DAGDA_FONT.
+// Unhinted variable fonts like AdwaitaSans-Regular.ttf lack separate Bold siblings
+// and suffer uneven 1x spacing in Dagda v0.18.
 // On macOS, Dagda already loads native SF Pro (.AppleSystemUIFont).
 configure_modern_linux_font :: proc() {
 	when ODIN_OS == .Linux {
 		if existing, ok := os.lookup_env("DAGDA_FONT", context.temp_allocator); ok && len(existing) > 0 {
 			return
 		}
-		PREFERRED_FONTS := [?]string{
-			"/usr/share/fonts/Adwaita/AdwaitaSans-Regular.ttf",
-			"/usr/share/fonts/TTF/Inter-Regular.ttf",
-			"/usr/share/fonts/inter/Inter-Regular.ttf",
-			"/usr/share/fonts/truetype/inter/Inter-Regular.ttf",
-			"/usr/share/fonts/noto/NotoSans-Regular.ttf",
-			"/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+		Font_Pair :: struct {
+			regular: string,
+			bold:    string,
 		}
-		for path in PREFERRED_FONTS {
-			if os.exists(path) {
-				_ = os.set_env("DAGDA_FONT", path)
+		PREFERRED_FONTS := [?]Font_Pair{
+			{"/usr/share/fonts/TTF/Inter-Regular.ttf", "/usr/share/fonts/TTF/Inter-Bold.ttf"},
+			{"/usr/share/fonts/inter/Inter-Regular.ttf", "/usr/share/fonts/inter/Inter-Bold.ttf"},
+			{"/usr/share/fonts/truetype/inter/Inter-Regular.ttf", "/usr/share/fonts/truetype/inter/Inter-Bold.ttf"},
+			{"/usr/share/fonts/liberation/LiberationSans-Regular.ttf", "/usr/share/fonts/liberation/LiberationSans-Bold.ttf"},
+			{"/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf", "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf"},
+		}
+		for fp in PREFERRED_FONTS {
+			if os.exists(fp.regular) && os.exists(fp.bold) {
+				_ = os.set_env("DAGDA_FONT", fp.regular)
 				return
 			}
 		}

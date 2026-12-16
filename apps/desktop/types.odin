@@ -26,7 +26,7 @@ RAIL_W        :: f32(54)
 SIDEBAR_W     :: f32(246)
 RIGHT_PANEL_W :: f32(344)
 HEADER_H      :: f32(58)
-COMPOSER_H    :: f32(84)
+COMPOSER_H    :: f32(94)
 EDIT_BANNER_H :: f32(32)
 PENDING_BAR_H :: f32(34)
 DATE_DIV_H    :: f32(28)
@@ -201,9 +201,18 @@ ID_WS_POP_ITEM_BASE  :: dagda.Object_Id(440) // 440..455 workspace dropdown item
 ID_SIDEBAR_JUMP      :: dagda.Object_Id(460)
 ID_SIDEBAR_JUMP_ICON :: dagda.Object_Id(461)
 ID_SIDEBAR_JUMP_KBD  :: dagda.Object_Id(462)
+ID_SIDEBAR_JUMP_TXT  :: dagda.Object_Id(463)
 ID_NAV_ICON_THREADS  :: dagda.Object_Id(465)
 ID_NAV_ICON_ACTIVITY :: dagda.Object_Id(466)
 ID_NAV_ICON_LATER    :: dagda.Object_Id(467)
+ID_NAV_TXT_THREADS   :: dagda.Object_Id(468)
+ID_NAV_TXT_ACTIVITY  :: dagda.Object_Id(469)
+ID_NAV_TXT_LATER     :: dagda.Object_Id(470)
+ID_BTN_STAR_TXT      :: dagda.Object_Id(471)
+ID_BTN_PINS_TXT      :: dagda.Object_Id(472)
+ID_BTN_SEARCH_TXT    :: dagda.Object_Id(473)
+ID_BTN_JAM_TXT       :: dagda.Object_Id(474)
+ID_COMPOSER_SEND_TXT :: dagda.Object_Id(475)
 
 // Dynamic item ID ranges (stable hash-based or slot-addressed).
 ID_SIDEBAR_CH_BASE     :: dagda.Object_Id(1_000) // + slot idx mapped via sidebar_ch_ids
@@ -212,6 +221,7 @@ ID_SIDEBAR_UNREAD_BASE :: dagda.Object_Id(1_400) // right-aligned unread count p
 ID_SIDEBAR_AV_BG_BASE  :: dagda.Object_Id(1_500) // DM circular initials avatar bg
 ID_SIDEBAR_AV_TXT_BASE :: dagda.Object_Id(1_600) // DM circular initials avatar text
 ID_SIDEBAR_LOCK_BASE   :: dagda.Object_Id(1_700) // private channel SVG lock icon
+ID_SIDEBAR_CH_TXT_BASE :: dagda.Object_Id(1_800) // optically centered sidebar channel/DM labels
 ID_RIGHT_ITEM_BASE     :: dagda.Object_Id(2_000)
 ID_RIGHT_CARD_BASE     :: dagda.Object_Id(2_200)
 ID_RIGHT_SUB_BASE      :: dagda.Object_Id(2_400)
@@ -593,6 +603,7 @@ Desktop_App :: struct {
 	me_status_buf:     [128]u8,
 	ch_title_buf:      [128]u8,
 	ch_topic_buf:      [160]u8,
+	composer_ph_buf:   [160]u8,
 	nav_threads_buf:   [40]u8,
 	nav_activity_buf:  [40]u8,
 	nav_later_buf:     [40]u8,
