@@ -387,6 +387,7 @@ struct AgentEditSheetView: View {
 
                 Section {
                     Toggle("Agent Enabled", isOn: $enabled)
+                        .tint(.green)
                 } footer: {
                     Text(
                         enabled
@@ -472,6 +473,7 @@ struct AgentEditSheetView: View {
 
                 Section {
                     Toggle("Use safe default tool set", isOn: $useDefaultTools)
+                        .tint(.green)
                         .onChange(of: useDefaultTools) { _, isDefault in
                             if isDefault {
                                 selectedTools = Set(AgentDefaults.defaultAllowedTools)
@@ -512,6 +514,7 @@ struct AgentEditSheetView: View {
                                         .foregroundStyle(.secondary)
                                 }
                             }
+                            .tint(.green)
                         }
 
                         ForEach(extraCustomTools, id: \.self) { tool in
@@ -807,19 +810,31 @@ struct AgentAutomationsView: View {
                     if runningId == auto.id {
                         ProgressView().controlSize(.small)
                     } else {
-                        Label("Run Now", systemImage: "play.fill")
+                        HStack(spacing: 4) {
+                            Image(systemName: "play.fill")
+                            Text("Run Now")
+                        }
+                        .font(.caption.weight(.semibold))
+                        .lineLimit(1)
                     }
                 }
                 .buttonStyle(.borderedProminent)
+                .tint(Color("AccentColor"))
                 .controlSize(.small)
                 .disabled(runningId != nil || isPaused)
 
                 Button {
                     editingAutomation = auto
                 } label: {
-                    Label("Edit", systemImage: "pencil")
+                    HStack(spacing: 4) {
+                        Image(systemName: "pencil")
+                        Text("Edit")
+                    }
+                    .font(.caption.weight(.medium))
+                    .lineLimit(1)
                 }
                 .buttonStyle(.bordered)
+                .tint(.primary)
                 .controlSize(.small)
 
                 Button {
@@ -829,18 +844,22 @@ struct AgentAutomationsView: View {
                         ProgressView().controlSize(.small)
                     } else {
                         Text(auto.enabled ? "Disable" : "Enable")
+                            .font(.caption.weight(.medium))
+                            .lineLimit(1)
                     }
                 }
                 .buttonStyle(.bordered)
+                .tint(.primary)
                 .controlSize(.small)
                 .disabled(togglingId != nil)
 
-                Spacer()
+                Spacer(minLength: 4)
 
                 Button(role: .destructive) {
                     Task { await deleteAutomation(auto) }
                 } label: {
                     Image(systemName: "trash")
+                        .font(.caption)
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
@@ -1039,6 +1058,7 @@ struct AgentAutomationFormSheet: View {
 
                 Section {
                     Toggle("Enabled", isOn: $enabled)
+                        .tint(.green)
                 }
             }
             .tint(.primary)

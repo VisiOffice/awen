@@ -199,10 +199,16 @@ struct AgentDraftCardView: View {
                                 ProgressView()
                                     .controlSize(.small)
                             } else {
-                                Label("Save & Send", systemImage: "checkmark")
+                                HStack(spacing: 4) {
+                                    Image(systemName: "checkmark")
+                                    Text("Save & Send")
+                                }
+                                .font(.caption.weight(.semibold))
+                                .lineLimit(1)
                             }
                         }
                         .buttonStyle(.borderedProminent)
+                        .tint(Color("AccentColor"))
                         .controlSize(.small)
                         .disabled(busyAction != nil || editedBody.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
@@ -212,6 +218,7 @@ struct AgentDraftCardView: View {
                             actionError = nil
                         }
                         .buttonStyle(.bordered)
+                        .tint(.primary)
                         .controlSize(.small)
                         .disabled(busyAction != nil)
                     }
@@ -231,10 +238,16 @@ struct AgentDraftCardView: View {
                                 ProgressView()
                                     .controlSize(.small)
                             } else {
-                                Label("Send", systemImage: "paperplane.fill")
+                                HStack(spacing: 4) {
+                                    Image(systemName: "paperplane.fill")
+                                    Text("Send")
+                                }
+                                .font(.caption.weight(.semibold))
+                                .lineLimit(1)
                             }
                         }
                         .buttonStyle(.borderedProminent)
+                        .tint(Color("AccentColor"))
                         .controlSize(.small)
                         .disabled(busyAction != nil)
 
@@ -243,9 +256,15 @@ struct AgentDraftCardView: View {
                             actionError = nil
                             isEditing = true
                         } label: {
-                            Label("Edit", systemImage: "pencil")
+                            HStack(spacing: 4) {
+                                Image(systemName: "pencil")
+                                Text("Edit")
+                            }
+                            .font(.caption.weight(.medium))
+                            .lineLimit(1)
                         }
                         .buttonStyle(.bordered)
+                        .tint(.primary)
                         .controlSize(.small)
                         .disabled(busyAction != nil)
 
@@ -258,7 +277,12 @@ struct AgentDraftCardView: View {
                                 ProgressView()
                                     .controlSize(.small)
                             } else {
-                                Label("Discard", systemImage: "trash")
+                                HStack(spacing: 4) {
+                                    Image(systemName: "trash")
+                                    Text("Discard")
+                                }
+                                .font(.caption.weight(.medium))
+                                .lineLimit(1)
                             }
                         }
                         .buttonStyle(.bordered)
