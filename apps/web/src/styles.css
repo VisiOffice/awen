@@ -5597,7 +5597,20 @@ button {
 .spawn-agent-form,
 .agent-settings-body {
   overflow-y: auto;
+  flex: 1;
+  min-height: 0;
   padding-right: 2px;
+}
+
+.agent-profile-body {
+  overflow-y: auto;
+  flex: 1;
+  min-height: 0;
+  padding-right: 6px;
+}
+
+.agent-profile-card > .modal-header {
+  flex-shrink: 0;
 }
 
 .agent-form-row {
@@ -5813,6 +5826,7 @@ button {
   gap: 8px;
   padding-top: 10px;
   border-top: 1px solid var(--border);
+  flex-shrink: 0;
 }
 
 /* Agent Settings Modal specifics */

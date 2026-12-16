@@ -130,113 +130,119 @@ export function AgentProfileCard({
           </button>
         </div>
 
-        {liveStatus && !effectivePaused && !isRevoked && (
-          <div className="agent-live-banner">
-            <span className="agent-status-dot" />
-            <span>{formatSingleAgentStatus(liveStatus, actorsById)}</span>
-          </div>
-        )}
+        <div className="agent-profile-body">
+          {liveStatus && !effectivePaused && !isRevoked && (
+            <div className="agent-live-banner">
+              <span className="agent-status-dot" />
+              <span>{formatSingleAgentStatus(liveStatus, actorsById)}</span>
+            </div>
+          )}
 
-        {effectivePaused && (
-          <div className="agent-paused-banner">
-            <PauseCircle size={14} />
-            <span>This agent is paused. It cannot post status updates or run scheduled automations until resumed.</span>
-          </div>
-        )}
+          {effectivePaused && (
+            <div className="agent-paused-banner">
+              <PauseCircle size={14} />
+              <span>This agent is paused. It cannot post status updates or run scheduled automations until resumed.</span>
+            </div>
+          )}
 
-        {error && <div className="error-banner">{error}</div>}
+          {error && <div className="error-banner">{error}</div>}
 
-        <div className="agent-meta-grid">
-          <div className="admin-meta-card">
-            <span className="admin-meta-label">
-              <User size={11} /> Owner
-            </span>
-            <span className="agent-meta-value">
-              {owner ? `${owner.display_name} (@${owner.handle})` : agent.owner_actor_id || "—"}
-            </span>
+          <div className="agent-meta-grid">
+            <div className="admin-meta-card">
+              <span className="admin-meta-label">
+                <User size={11} /> Owner
+              </span>
+              <span className="agent-meta-value">
+                {owner ? `${owner.display_name} (@${owner.handle})` : agent.owner_actor_id || "—"}
+              </span>
+            </div>
+            <div className="admin-meta-card">
+              <span className="admin-meta-label">
+                <ShieldCheck size={11} /> Autonomy
+              </span>
+              <span className="agent-meta-value">
+                {loading && !profile ? "Loading..." : formatAutonomy(profile?.autonomy)}
+              </span>
+            </div>
+            <div className="admin-meta-card">
+              <span className="admin-meta-label">
+                <Cpu size={11} /> Runtime
+              </span>
+              <span className="agent-meta-value">
+                {loading && !profile ? "Loading..." : formatRuntime(profile?.runtime)}
+              </span>
+            </div>
+            <div className="admin-meta-card">
+              <span className="admin-meta-label">Send mode</span>
+              <span className="agent-meta-value">
+                {loading && !profile ? "Loading..." : formatSendMode(profile?.send_mode)}
+              </span>
+            </div>
+            <div className="admin-meta-card">
+              <span className="admin-meta-label">Model</span>
+              <span className="agent-meta-value">
+                {loading && !profile ? (
+                  "Loading..."
+                ) : profile?.model ? (
+                  <code className="admin-code">{profile.model}</code>
+                ) : (
+                  "Workspace default"
+                )}
+              </span>
+            </div>
+            <div className="admin-meta-card">
+              <span className="admin-meta-label">Daily turn budget</span>
+              <span className="agent-meta-value">
+                {loading && !profile
+                  ? "Loading..."
+                  : profile?.daily_turn_budget !== null && profile?.daily_turn_budget !== undefined
+                    ? `${profile.daily_turn_budget} turns / day`
+                    : "Unlimited"}
+              </span>
+            </div>
           </div>
-          <div className="admin-meta-card">
-            <span className="admin-meta-label">
-              <ShieldCheck size={11} /> Autonomy
-            </span>
-            <span className="agent-meta-value">
-              {loading && !profile ? "Loading..." : formatAutonomy(profile?.autonomy)}
-            </span>
-          </div>
-          <div className="admin-meta-card">
-            <span className="admin-meta-label">
-              <Cpu size={11} /> Runtime
-            </span>
-            <span className="agent-meta-value">
-              {loading && !profile ? "Loading..." : formatRuntime(profile?.runtime)}
-            </span>
-          </div>
-          <div className="admin-meta-card">
-            <span className="admin-meta-label">Send mode</span>
-            <span className="agent-meta-value">
-              {loading && !profile ? "Loading..." : formatSendMode(profile?.send_mode)}
-            </span>
-          </div>
-          <div className="admin-meta-card">
-            <span className="admin-meta-label">Model</span>
-            <span className="agent-meta-value">
+
+          <div className="agent-profile-section">
+            <div className="agent-section-label">Role &amp; Instructions</div>
+            <div className="agent-instructions-box">
               {loading && !profile ? (
-                "Loading..."
-              ) : profile?.model ? (
-                <code className="admin-code">{profile.model}</code>
+                <span style={{ color: "var(--text-muted)" }}>Loading instructions...</span>
+              ) : profile?.instructions?.trim() ? (
+                profile.instructions
               ) : (
-                "Workspace default"
+                <span style={{ color: "var(--text-muted)" }}>No instructions configured yet.</span>
               )}
-            </span>
+            </div>
           </div>
-          <div className="admin-meta-card">
-            <span className="admin-meta-label">Daily turn budget</span>
-            <span className="agent-meta-value">
-              {loading && !profile
-                ? "Loading..."
-                : profile?.daily_turn_budget !== null && profile?.daily_turn_budget !== undefined
-                  ? `${profile.daily_turn_budget} turns / day`
-                  : "Unlimited"}
-            </span>
-          </div>
-        </div>
 
-        <div className="agent-profile-section">
-          <div className="agent-section-label">Role &amp; Instructions</div>
-          <div className="agent-instructions-box">
-            {loading && !profile ? (
-              <span style={{ color: "var(--text-muted)" }}>Loading instructions...</span>
-            ) : profile?.instructions?.trim() ? (
-              profile.instructions
-            ) : (
-              <span style={{ color: "var(--text-muted)" }}>No instructions configured yet.</span>
-            )}
-          </div>
-        </div>
-
-        <div className="agent-profile-section">
-          <div className="agent-section-label" style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-            <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
-              <Wrench size={12} /> Allowed tools
-            </span>
-            <span style={{ fontSize: 11, fontWeight: 500, color: "var(--text-muted)" }}>
-              {usingDefaultTools
-                ? "Safe default set"
-                : tools.length === 0
-                  ? "All tools denied"
-                  : `Custom (${tools.length})`}
-            </span>
-          </div>
-          <div className="agent-tools-chips">
-            {tools.length === 0 ? (
-              <span style={{ fontSize: 12, color: "var(--text-muted)" }}>No tools enabled.</span>
-            ) : (
-              tools.map((t) => (
-                <code key={t} className="agent-tool-chip">
-                  {t}
-                </code>
-              ))
-            )}
+          <div className="agent-profile-section">
+            <div className="agent-section-label" style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+              <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
+                <Wrench size={12} /> Allowed tools
+              </span>
+              <span style={{ fontSize: 11, fontWeight: 500, color: "var(--text-muted)" }}>
+                {loading && !profile
+                  ? "Loading..."
+                  : usingDefaultTools
+                    ? "Safe default set"
+                    : tools.length === 0
+                      ? "All tools denied"
+                      : `Custom (${tools.length})`}
+              </span>
+            </div>
+            <div className="agent-tools-chips">
+              {loading && !profile ? (
+                <span style={{ fontSize: 12, color: "var(--text-muted)" }}>Loading allowed tools...</span>
+              ) : tools.length === 0 ? (
+                <span style={{ fontSize: 12, color: "var(--text-muted)" }}>No tools enabled.</span>
+              ) : (
+                tools.map((t) => (
+                  <code key={t} className="agent-tool-chip">
+                    {t}
+                  </code>
+                ))
+              )}
+            </div>
           </div>
         </div>
 

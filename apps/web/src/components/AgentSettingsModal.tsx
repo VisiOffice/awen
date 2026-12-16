@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import {
   Bot,
   CalendarClock,
@@ -95,6 +95,7 @@ export function AgentSettingsModal({
   const [profileError, setProfileError] = useState("");
   const [savingProfile, setSavingProfile] = useState(false);
   const [savedProfile, setSavedProfile] = useState(false);
+  const dirtyRef = useRef(false);
 
   // Editable profile fields
   const [instructions, setInstructions] = useState(cachedProfile?.instructions ?? "");
@@ -167,6 +168,7 @@ export function AgentSettingsModal({
 
   useEffect(() => {
     let cancelled = false;
+    dirtyRef.current = false;
     setLoadingProfile(true);
     setProfileError("");
     api
@@ -174,7 +176,9 @@ export function AgentSettingsModal({
       .then((prof) => {
         if (cancelled) return;
         setProfile(prof);
-        syncFormFromProfile(prof);
+        if (!dirtyRef.current) {
+          syncFormFromProfile(prof);
+        }
         onProfileUpdated(prof);
       })
       .catch((err) => {
@@ -223,6 +227,7 @@ export function AgentSettingsModal({
   );
 
   function toggleTool(toolId: string) {
+    dirtyRef.current = true;
     setUseDefaultTools(false);
     setSelectedTools((prev) => {
       const exists = prev.includes(toolId);
@@ -234,6 +239,7 @@ export function AgentSettingsModal({
   function handleAddCustomTool() {
     const clean = customToolInput.trim();
     if (!clean) return;
+    dirtyRef.current = true;
     setUseDefaultTools(false);
     setSelectedTools((prev) => (prev.includes(clean) ? prev : [...prev, clean]));
     setCustomToolInput("");
@@ -268,6 +274,7 @@ export function AgentSettingsModal({
     setSavingProfile(true);
     try {
       const updated = await api.updateAgentProfile(agent.id, patch);
+      dirtyRef.current = false;
       setProfile(updated);
       syncFormFromProfile(updated);
       onProfileUpdated(updated);
@@ -570,7 +577,10 @@ export function AgentSettingsModal({
                     rows={4}
                     placeholder="Describe this agent's role, tone, and what it should watch for or help with..."
                     value={instructions}
-                    onChange={(e) => setInstructions(e.target.value)}
+                    onChange={(e) => {
+                      dirtyRef.current = true;
+                      setInstructions(e.target.value);
+                    }}
                     disabled={isRevoked}
                   />
                   <span className="field-hint">
@@ -587,7 +597,10 @@ export function AgentSettingsModal({
                         type="button"
                         disabled={isRevoked}
                         className={`choice-card ${autonomy === opt.value ? "active" : ""}`}
-                        onClick={() => setAutonomy(opt.value)}
+                        onClick={() => {
+                          dirtyRef.current = true;
+                          setAutonomy(opt.value);
+                        }}
                       >
                         <span className="choice-card-title">{opt.label}</span>
                         <span className="choice-card-desc">{opt.description}</span>
@@ -605,7 +618,10 @@ export function AgentSettingsModal({
                         type="button"
                         disabled={isRevoked}
                         className={`choice-card ${sendMode === opt.value ? "active" : ""}`}
-                        onClick={() => setSendMode(opt.value)}
+                        onClick={() => {
+                          dirtyRef.current = true;
+                          setSendMode(opt.value);
+                        }}
                       >
                         <span className="choice-card-title">{opt.label}</span>
                         <span className="choice-card-desc">{opt.description}</span>
@@ -621,7 +637,10 @@ export function AgentSettingsModal({
                       className="select"
                       value={runtime}
                       disabled={isRevoked}
-                      onChange={(e) => setRuntime(e.target.value as AgentRuntime)}
+                      onChange={(e) => {
+                        dirtyRef.current = true;
+                        setRuntime(e.target.value as AgentRuntime);
+                      }}
                     >
                       {RUNTIME_OPTIONS.map((opt) => (
                         <option key={opt.value} value={opt.value}>
@@ -641,7 +660,10 @@ export function AgentSettingsModal({
                       placeholder="Unlimited"
                       value={dailyTurnBudget}
                       disabled={isRevoked}
-                      onChange={(e) => setDailyTurnBudget(e.target.value)}
+                      onChange={(e) => {
+                        dirtyRef.current = true;
+                        setDailyTurnBudget(e.target.value);
+                      }}
                     />
                   </div>
                 </div>
@@ -653,14 +675,20 @@ export function AgentSettingsModal({
                     placeholder="Blank = workspace default (e.g. anthropic/claude-sonnet-4-6)"
                     value={model}
                     disabled={isRevoked}
-                    onChange={(e) => setModel(e.target.value)}
+                    onChange={(e) => {
+                      dirtyRef.current = true;
+                      setModel(e.target.value);
+                    }}
                   />
                   <div className="preset-chips">
                     <button
                       type="button"
                       className={`preset-chip ${model === "" ? "active" : ""}`}
                       disabled={isRevoked}
-                      onClick={() => setModel("")}
+                      onClick={() => {
+                        dirtyRef.current = true;
+                        setModel("");
+                      }}
                     >
                       Workspace default
                     </button>
@@ -670,7 +698,10 @@ export function AgentSettingsModal({
                         type="button"
                         className={`preset-chip ${model === m ? "active" : ""}`}
                         disabled={isRevoked}
-                        onClick={() => setModel(m)}
+                        onClick={() => {
+                          dirtyRef.current = true;
+                          setModel(m);
+                        }}
                       >
                         {m}
                       </button>
@@ -699,6 +730,7 @@ export function AgentSettingsModal({
                         className="btn btn-sm btn-ghost"
                         disabled={isRevoked || useDefaultTools}
                         onClick={() => {
+                          dirtyRef.current = true;
                           setUseDefaultTools(true);
                           setSelectedTools([...DEFAULT_AGENT_ALLOWED_TOOLS]);
                         }}
@@ -711,6 +743,7 @@ export function AgentSettingsModal({
                         className="btn btn-sm btn-ghost"
                         disabled={isRevoked || (!useDefaultTools && selectedTools.length === 0)}
                         onClick={() => {
+                          dirtyRef.current = true;
                           setUseDefaultTools(false);
                           setSelectedTools([]);
                         }}
@@ -1000,6 +1033,8 @@ export function AgentSettingsModal({
                       onClick={() => {
                         setShowAutoForm(false);
                         setEditingAutoId(null);
+                        setAutomationError("");
+                        setMembershipFixChannelId(null);
                       }}
                     >
                       Cancel

@@ -8,6 +8,9 @@ interface AgentDraftCardProps {
   agent?: Actor;
   canResolve?: boolean;
   showThreadLink?: boolean;
+  currentHandle?: string;
+  knownHandles?: Set<string>;
+  knownChannels?: Set<string>;
   customEmojiMap?: Record<string, CustomEmoji>;
   onSend: (draftId: string, editedBody?: string) => Promise<void>;
   onDiscard: (draftId: string) => Promise<void>;
@@ -27,6 +30,9 @@ export function AgentDraftCard({
   agent,
   canResolve = true,
   showThreadLink = false,
+  currentHandle,
+  knownHandles,
+  knownChannels,
   customEmojiMap,
   onSend,
   onDiscard,
@@ -162,6 +168,9 @@ export function AgentDraftCard({
             <div className="draft-preview">
               <MarkdownBody
                 text={draft.body}
+                currentHandle={currentHandle}
+                knownHandles={knownHandles}
+                knownChannels={knownChannels}
                 customEmojiMap={customEmojiMap}
                 onMentionClick={onMentionClick}
                 onChannelClick={onChannelClick}

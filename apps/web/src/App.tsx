@@ -1693,6 +1693,9 @@ export function App() {
             else next.add(prof.actor_id);
             return next;
           });
+          if (!prof.enabled) {
+            purgeAgentStatuses([prof.actor_id]);
+          }
           if (!actorsByIdRef.current[prof.actor_id] && api && prof.workspace_id) {
             void api
               .listActors(prof.workspace_id)
@@ -3387,28 +3390,56 @@ export function App() {
   );
   const activeChannelAllDrafts = draftsByChannel[activeChannelId] ?? [];
   const activeTimelineDrafts = activeChannelAllDrafts.filter(
-    (d) => !d.thread_root_id || d.thread_root_id !== openThreadId,
+    (d) => !d.thread_root_id || d.thread_root_id !== openThreadRoot?.id,
   );
-  const activeThreadDrafts = openThreadId
-    ? activeChannelAllDrafts.filter((d) => d.thread_root_id === openThreadId)
+  const activeThreadDrafts = openThreadRoot
+    ? activeChannelAllDrafts.filter((d) => d.thread_root_id === openThreadRoot.id)
     : [];
+  const isAgentStatusVisible = (st: AgentStatus) => {
+    if (st.state === "idle") return false;
+    if (actorsById[st.actor_id]?.status === "revoked") return false;
+    const prof = agentProfilesById[st.actor_id];
+    const isPaused = prof ? !prof.enabled : pausedAgentIds.has(st.actor_id);
+    return !isPaused;
+  };
   const activeChannelStatusesAll = Object.values(agentStatusesByChannel[activeChannelId] ?? {}).filter(
-    (st) => st.state !== "idle",
+    isAgentStatusVisible,
   );
   const activeChannelAgentStatuses = activeChannelStatusesAll.filter((st) => !st.thread_root_id);
-  const activeThreadAgentStatuses = openThreadId
-    ? activeChannelStatusesAll.filter((st) => st.thread_root_id === openThreadId)
+  const activeThreadAgentStatuses = openThreadRoot
+    ? activeChannelStatusesAll.filter((st) => st.thread_root_id === openThreadRoot.id)
     : [];
   const liveStatusByAgentId: Record<string, AgentStatus> = {};
   for (const chMap of Object.values(agentStatusesByChannel)) {
     for (const st of Object.values(chMap)) {
-      if (st.state !== "idle") {
+      if (isAgentStatusVisible(st)) {
         const existing = liveStatusByAgentId[st.actor_id];
         if (!existing || st.updated_at >= existing.updated_at) {
           liveStatusByAgentId[st.actor_id] = st;
         }
       }
     }
+  }
+
+  function purgeAgentStatuses(actorIds: Iterable<string>) {
+    const idSet = new Set(actorIds);
+    if (idSet.size === 0) return;
+    setAgentStatusesByChannel((prev) => {
+      let changed = false;
+      const next: Record<string, Record<string, AgentStatus>> = {};
+      for (const [cid, map] of Object.entries(prev)) {
+        const kept: Record<string, AgentStatus> = {};
+        for (const [key, st] of Object.entries(map)) {
+          if (idSet.has(st.actor_id)) {
+            changed = true;
+          } else {
+            kept[key] = st;
+          }
+        }
+        next[cid] = kept;
+      }
+      return changed ? next : prev;
+    });
   }
 
   function handleAgentProfileUpdated(profile: AgentProfile) {
@@ -3419,6 +3450,9 @@ export function App() {
       else next.add(profile.actor_id);
       return next;
     });
+    if (!profile.enabled) {
+      purgeAgentStatuses([profile.actor_id]);
+    }
   }
 
   function handleActorsRevoked(revokedIds: string[]) {
@@ -3432,6 +3466,7 @@ export function App() {
       }
       return changed ? next : prev;
     });
+    purgeAgentStatuses(revokedIds);
   }
 
   async function handleSendAgentDraft(draftId: string, editedBody?: string) {
@@ -3865,7 +3900,7 @@ export function App() {
               const statusLine = liveSt
                 ? `${formatAgentStatusVerb(liveSt.state)}…`
                 : isPaused
-                  ? "Paused"
+                  ? roleLine
                   : formatActorStatus(a) || roleLine;
               const manageable = canManageAgent(a);
               return (
@@ -4796,6 +4831,9 @@ export function App() {
                   agent={actorsById[d.agent_actor_id]}
                   canResolve={me?.kind !== "agent"}
                   showThreadLink={Boolean(d.thread_root_id)}
+                  currentHandle={me?.handle}
+                  knownHandles={knownHandles}
+                  knownChannels={knownChannels}
                   customEmojiMap={customEmojiMap}
                   onSend={handleSendAgentDraft}
                   onDiscard={handleDiscardAgentDraft}
@@ -5288,6 +5326,9 @@ export function App() {
           agentStatuses={activeThreadAgentStatuses}
           meId={me?.id}
           meKind={me?.kind}
+          currentHandle={me?.handle}
+          knownHandles={knownHandles}
+          knownChannels={knownChannels}
           canModerate={isWorkspaceAdmin}
           onSendDraft={handleSendAgentDraft}
           onDiscardDraft={handleDiscardAgentDraft}

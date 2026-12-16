@@ -55,6 +55,9 @@ interface ThreadPanelProps {
   agentStatuses?: AgentStatus[];
   meId?: string;
   meKind?: Actor["kind"];
+  currentHandle?: string;
+  knownHandles?: Set<string>;
+  knownChannels?: Set<string>;
   canModerate?: boolean;
   onSendDraft?: (draftId: string, editedBody?: string) => Promise<void>;
   onDiscardDraft?: (draftId: string) => Promise<void>;
@@ -108,6 +111,9 @@ export function ThreadPanel({
   agentStatuses = [],
   meId,
   meKind,
+  currentHandle,
+  knownHandles,
+  knownChannels,
   canModerate = false,
   onSendDraft,
   onDiscardDraft,
@@ -615,6 +621,9 @@ export function ThreadPanel({
                 draft={d}
                 agent={actorsById[d.agent_actor_id]}
                 canResolve={meKind !== "agent"}
+                currentHandle={currentHandle}
+                knownHandles={knownHandles}
+                knownChannels={knownChannels}
                 customEmojiMap={customEmojiMap}
                 onSend={onSendDraft}
                 onDiscard={onDiscardDraft}
