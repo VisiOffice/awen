@@ -320,9 +320,7 @@ on_handle :: proc(ud: rawptr, id: dagda.Object_Id, action: dagda.Action) -> bool
 		if srv == "" {
 			srv = "https://chat.visioffice.app"
 		}
-		login_url := client.native_login_url(srv, "awen://auth/callback", context.temp_allocator)
-		open_external_url(login_url)
-		set_status_banner(app, "Opened browser for SSO — waiting for awen:// callback…")
+		start_browser_sso(app, srv)
 		return true
 	case ID_SIGNIN_CONNECT:
 		srv := strings.trim_space(app.server_url)
@@ -1210,6 +1208,8 @@ main :: proc() {
 		on_second_instance       = on_second_instance,
 		on_notification          = on_notification,
 		palette                  = &app.palette,
+		// Compact native chrome font size (12pt) so Linux menu bar titles stay crisp and tight.
+		chrome_font              = {size = 12},
 		// Use clean proportional sans-serif UI font (fontconfig sans-serif on Linux, SF Pro on macOS)
 		// rather than overriding chat prose with Omarchy's monospace terminal font.
 		follow_desktop_font      = false,
@@ -1217,7 +1217,8 @@ main :: proc() {
 
 	code := sdlhost.run(host_app, opts)
 
-	// Cleanly stop worker thread and WebSocket before exit.
+	// Cleanly stop SSO loopback listener, worker thread, and WebSocket before exit.
+	stop_sso_loopback(app)
 	sync.mutex_lock(&app.job_mu)
 	app.stop_worker = true
 	sync.cond_signal(&app.job_cond)

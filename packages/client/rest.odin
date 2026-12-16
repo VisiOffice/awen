@@ -75,16 +75,19 @@ api_client_set_workspace :: proc(c: ^API_Client, workspace_id: string, allocator
 native_login_url :: proc(base_url: string, callback_uri := "awen://auth/callback", allocator := context.temp_allocator) -> string {
 	clean := strings.trim_right(base_url, "/")
 	return fmt.aprintf(
-		"%s/auth/login?client=native&redirect_uri=%s",
+		"%s/auth/login?client=native&native_redirect=%s",
 		clean,
 		protocol.form_url_encode(callback_uri, context.temp_allocator),
 		allocator = allocator,
 	)
 }
 
-// Extracts the one-time handoff `code` from an `awen://auth/callback?code=...` URL.
+// Extracts the one-time handoff `code` from an `awen://auth/callback?code=...`
+// or RFC 8252 loopback `http://127.0.0.1:<port>/auth/callback?code=...` URL.
 parse_auth_callback_code :: proc(callback_url: string, allocator := context.temp_allocator) -> (code: string, ok: bool) {
-	if !strings.has_prefix(callback_url, "awen://") {
+	is_scheme := strings.has_prefix(callback_url, "awen://")
+	is_loopback := strings.has_prefix(callback_url, "http://127.0.0.1") || strings.has_prefix(callback_url, "http://localhost")
+	if !is_scheme && !is_loopback {
 		return "", false
 	}
 	q_idx := strings.index_byte(callback_url, '?')

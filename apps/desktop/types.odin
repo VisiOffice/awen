@@ -1,5 +1,6 @@
 package main
 
+import "core:net"
 import "core:strings"
 import "core:sync"
 import "core:thread"
@@ -598,6 +599,12 @@ Desktop_App :: struct {
 	palette_details:   [MAX_PALETTE_ROWS][64]u8,
 	palette_args:      [MAX_PALETTE_ROWS][96]u8,
 	action_controls:   [8]sdlhost.Action_Control,
+
+	// RFC 8252 loopback HTTP callback listener for Browser SSO.
+	sso_mu:            sync.Mutex,
+	sso_sock:          net.TCP_Socket,
+	sso_active:        bool,
+	sso_thr:           ^thread.Thread,
 }
 
 stable_row_id_for_msg :: proc(msg_id: string) -> dagda.Object_Id {

@@ -17,11 +17,15 @@ test_native_auth_urls_and_slash_commands :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
 
 	login_url := native_login_url("https://chat.visioffice.app/")
-	testing.expect(t, strings.has_prefix(login_url, "https://chat.visioffice.app/auth/login?client=native&redirect_uri="))
+	testing.expect(t, strings.has_prefix(login_url, "https://chat.visioffice.app/auth/login?client=native&native_redirect="))
 
 	code, ok := parse_auth_callback_code("awen://auth/callback?code=otc_secret_123&extra=1")
 	testing.expect(t, ok)
 	testing.expect_value(t, code, "otc_secret_123")
+
+	lb_code, lb_ok := parse_auth_callback_code("http://127.0.0.1:43210/auth/callback?code=otc_loopback_456")
+	testing.expect(t, lb_ok)
+	testing.expect_value(t, lb_code, "otc_loopback_456")
 
 	_, bad := parse_auth_callback_code("https://evil.example/?code=nope")
 	testing.expect(t, !bad)
