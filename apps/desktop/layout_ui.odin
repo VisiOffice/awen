@@ -825,17 +825,14 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 			tile_border := dagda.Color{255, 255, 255, 220} if (is_active_ws && t.is_dark) else (t.accent if is_active_ws else t.border)
 			tile_txt := dagda.Color{255, 255, 255, 255} if is_active_ws else t.text_primary
 			tile_r: f32 = is_active_ws ? 12 : 10
-			add_button(app, &c, tile_id, "rail.workspace", "", {8, ry, 38, 38}, {
+			add_button(app, &c, tile_id, "rail.workspace", init_s, {8, ry, 38, 38}, {
 				fill          = tile_bg,
 				hover         = tile_col,
 				border        = tile_border,
 				text          = tile_txt,
 				corner_radius = tile_r,
-				font_size     = 14,
+				font_size     = 13,
 				align         = .Center,
-			})
-			add_label(app, &c, ID_RAIL_WS_TXT_BASE + dagda.Object_Id(wi), "rail.workspace_txt", init_s, {8, ry - 2, 38, 38}, {
-				box = .None, color = tile_txt, font_size = 13, align = .Center, valign = .Middle, inset = 0,
 			})
 			if is_active_ws {
 				pill_col := dagda.Color{255, 255, 255, 255} if t.is_dark else t.accent
@@ -918,14 +915,11 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 
 		// Quiet Discord/Herdr-style "Find or jump..." quick-switcher pill (triggers Ctrl+K / Cmd+K palette).
 		jump_kbd := "⌘K" when ODIN_OS == .Darwin else "Ctrl+K"
-		add_button(app, &c, ID_SIDEBAR_JUMP, "sidebar.jump", "", {side_x + 10, sy, side_w - 20, 32}, {
+		add_button(app, &c, ID_SIDEBAR_JUMP, "sidebar.jump", "Find or jump…", {side_x + 10, sy, side_w - 20, 32}, {
 			fill = t.bg_surface, hover = t.bg_hover, border = t.border, text = t.text_muted, corner_radius = 8, font_size = 12, align = .Left, inset = 32,
 		})
-		add_svg_icon(app, &c, ID_SIDEBAR_JUMP_ICON, "sidebar.jump_icon", IMG_ICON_SEARCH, {side_x + 20, sy + 9, 14, 14}, t.text_muted)
-		add_label(app, &c, ID_SIDEBAR_JUMP_TXT, "sidebar.jump_txt", "Find or jump…", {side_x + 41, sy - 2, max(side_w - 102, 60), 32}, {
-			box = .None, color = t.text_muted, font_size = 12, align = .Left, valign = .Middle, inset = 0,
-		})
-		add_label(app, &c, ID_SIDEBAR_JUMP_KBD, "sidebar.jump_kbd", jump_kbd, {side_x + side_w - 60, sy + 4, 44, 20}, {
+		add_svg_icon(app, &c, ID_SIDEBAR_JUMP_ICON, "sidebar.jump_icon", IMG_ICON_SEARCH, {side_x + 20, sy + 10, 14, 14}, t.text_muted)
+		add_label(app, &c, ID_SIDEBAR_JUMP_KBD, "sidebar.jump_kbd", jump_kbd, {side_x + side_w - 60, sy + 6, 44, 20}, {
 			box = .None, color = t.text_muted, font_size = 11, align = .Right, valign = .Middle, inset = 0,
 		})
 		sy += 40
@@ -942,29 +936,20 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 		act_fg := app.right_panel == .Activity ? t.text_primary : t.text_secondary
 		lat_fg := app.right_panel == .Later ? t.text_primary : t.text_secondary
 
-		add_button(app, &c, ID_NAV_THREADS, "nav.threads", "", {side_x + 10, sy, side_w - 20, 30}, {
+		add_button(app, &c, ID_NAV_THREADS, "nav.threads", th_lbl, {side_x + 10, sy, side_w - 20, 30}, {
 			fill = th_bg, hover = t.bg_hover, border = th_bg, text = th_fg, corner_radius = 7, font_size = 13, align = .Left, inset = 34,
 		})
-		add_svg_icon(app, &c, ID_NAV_ICON_THREADS, "nav.threads_icon", IMG_ICON_THREADS, {side_x + 20, sy + 7, 15, 15}, th_fg)
-		add_label(app, &c, ID_NAV_TXT_THREADS, "nav.threads_txt", th_lbl, {side_x + 43, sy - 2, side_w - 58, 30}, {
-			box = .None, color = th_fg, font_size = 13, align = .Left, valign = .Middle, inset = 0,
-		})
+		add_svg_icon(app, &c, ID_NAV_ICON_THREADS, "nav.threads_icon", IMG_ICON_THREADS, {side_x + 20, sy + 8, 15, 15}, th_fg)
 		sy += 32
-		add_button(app, &c, ID_NAV_ACTIVITY, "nav.activity", "", {side_x + 10, sy, side_w - 20, 30}, {
+		add_button(app, &c, ID_NAV_ACTIVITY, "nav.activity", act_lbl, {side_x + 10, sy, side_w - 20, 30}, {
 			fill = act_bg, hover = t.bg_hover, border = act_bg, text = act_fg, corner_radius = 7, font_size = 13, align = .Left, inset = 34,
 		})
-		add_svg_icon(app, &c, ID_NAV_ICON_ACTIVITY, "nav.activity_icon", IMG_ICON_ACTIVITY, {side_x + 20, sy + 7, 15, 15}, act_fg)
-		add_label(app, &c, ID_NAV_TXT_ACTIVITY, "nav.activity_txt", act_lbl, {side_x + 43, sy - 2, side_w - 58, 30}, {
-			box = .None, color = act_fg, font_size = 13, align = .Left, valign = .Middle, inset = 0,
-		})
+		add_svg_icon(app, &c, ID_NAV_ICON_ACTIVITY, "nav.activity_icon", IMG_ICON_ACTIVITY, {side_x + 20, sy + 8, 15, 15}, act_fg)
 		sy += 32
-		add_button(app, &c, ID_NAV_LATER, "nav.later", "", {side_x + 10, sy, side_w - 20, 30}, {
+		add_button(app, &c, ID_NAV_LATER, "nav.later", lat_lbl, {side_x + 10, sy, side_w - 20, 30}, {
 			fill = lat_bg, hover = t.bg_hover, border = lat_bg, text = lat_fg, corner_radius = 7, font_size = 13, align = .Left, inset = 34,
 		})
-		add_svg_icon(app, &c, ID_NAV_ICON_LATER, "nav.later_icon", IMG_ICON_LATER, {side_x + 20, sy + 7, 15, 15}, lat_fg)
-		add_label(app, &c, ID_NAV_TXT_LATER, "nav.later_txt", lat_lbl, {side_x + 43, sy - 2, side_w - 58, 30}, {
-			box = .None, color = lat_fg, font_size = 13, align = .Left, valign = .Middle, inset = 0,
-		})
+		add_svg_icon(app, &c, ID_NAV_ICON_LATER, "nav.later_icon", IMG_ICON_LATER, {side_x + 20, sy + 8, 15, 15}, lat_fg)
 		sy += 40
 
 		max_sy := win.height - 74
@@ -1006,7 +991,7 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 				lbl = fmt.bprintf(app.sidebar_ch_labels[slot][:], "%s#  %s", star_p, ch.name)
 			}
 
-			add_button(app, c, ID_SIDEBAR_CH_BASE + dagda.Object_Id(slot), "sidebar.channel", "", {side_x + 10, sy^, side_w - 20, 30}, {
+			add_button(app, c, ID_SIDEBAR_CH_BASE + dagda.Object_Id(slot), "sidebar.channel", lbl, {side_x + 10, sy^, side_w - 20, 30}, {
 				fill          = row_bg,
 				hover         = t.bg_hover,
 				border        = row_bg,
@@ -1016,15 +1001,11 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 				align         = .Left,
 				inset         = btn_inset,
 			})
-			right_pad: f32 = (unread > 0 && !muted) ? 44 : 18
-			add_label(app, c, ID_SIDEBAR_CH_TXT_BASE + dagda.Object_Id(slot), "sidebar.channel_txt", lbl, {side_x + 10 + btn_inset, sy^ - 2, max(side_w - 10 - btn_inset - right_pad, 60), 30}, {
-				box = .None, color = txt_col, font_size = 13, align = .Left, valign = .Middle, inset = 0,
-			})
 			if is_active {
 				add_rect(app, c, ID_ACTIVE_CH_BAR, "sidebar.active_bar", {side_x + 10, sy^ + 5, 3, 20}, t.accent, radius = 2)
 			}
 			if is_private {
-				add_svg_icon(app, c, ID_SIDEBAR_LOCK_BASE + dagda.Object_Id(slot), "sidebar.lock", IMG_ICON_LOCK, {side_x + 20, sy^ + 8, 13, 13}, txt_col)
+				add_svg_icon(app, c, ID_SIDEBAR_LOCK_BASE + dagda.Object_Id(slot), "sidebar.lock", IMG_ICON_LOCK, {side_x + 20, sy^ + 9, 13, 13}, txt_col)
 			} else if is_dm {
 				peer_on := false
 				for a in app.client_state.actors {
@@ -1187,35 +1168,23 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 	// Header action buttons (clean right-aligned Pins / Search / Jam; Star lives left next to channel title like Slack).
 	bx := main_x + main_w - 16
 	bx -= 58
-	add_button(app, &c, ID_BTN_JAM, "header.jam", "", {bx, top_y + 14, 58, 30}, {
+	add_button(app, &c, ID_BTN_JAM, "header.jam", "Jam", {bx, top_y + 14, 58, 30}, {
 		fill = t.accent, hover = t.accent_hover, border = t.accent, text = {255, 255, 255, 255}, corner_radius = 8, font_size = 13,
 	})
-	add_label(app, &c, ID_BTN_JAM_TXT, "header.jam_txt", "Jam", {bx, top_y + 12, 58, 30}, {
-		box = .None, color = {255, 255, 255, 255}, font_size = 13, align = .Center, valign = .Middle, inset = 0,
-	})
 	bx -= 74
-	add_button(app, &c, ID_BTN_SEARCH, "header.search", "", {bx, top_y + 14, 66, 30}, {
+	add_button(app, &c, ID_BTN_SEARCH, "header.search", "Search", {bx, top_y + 14, 66, 30}, {
 		fill = app.right_panel == .Search ? t.bg_active : t.bg_surface, hover = t.bg_hover, border = t.border,
 		text = t.text_primary, corner_radius = 8, font_size = 13,
 	})
-	add_label(app, &c, ID_BTN_SEARCH_TXT, "header.search_txt", "Search", {bx, top_y + 12, 66, 30}, {
-		box = .None, color = t.text_primary, font_size = 13, align = .Center, valign = .Middle, inset = 0,
-	})
 	bx -= 60
-	add_button(app, &c, ID_BTN_PINS, "header.pins", "", {bx, top_y + 14, 52, 30}, {
+	add_button(app, &c, ID_BTN_PINS, "header.pins", "Pins", {bx, top_y + 14, 52, 30}, {
 		fill = app.right_panel == .Pins ? t.bg_active : t.bg_surface, hover = t.bg_hover, border = t.border,
 		text = t.text_primary, corner_radius = 8, font_size = 13,
 	})
-	add_label(app, &c, ID_BTN_PINS_TXT, "header.pins_txt", "Pins", {bx, top_y + 12, 52, 30}, {
-		box = .None, color = t.text_primary, font_size = 13, align = .Center, valign = .Middle, inset = 0,
-	})
 
-	add_button(app, &c, ID_BTN_STAR, "header.star", "", {main_x + 14, top_y + 7, 26, 26}, {
+	add_button(app, &c, ID_BTN_STAR, "header.star", is_starred ? "★" : "☆", {main_x + 14, top_y + 7, 26, 26}, {
 		fill = t.bg_header, hover = t.bg_hover, border = t.bg_header,
 		text = is_starred ? t.amber_star : t.text_muted, corner_radius = 6, font_size = 15,
-	})
-	add_label(app, &c, ID_BTN_STAR_TXT, "header.star_txt", is_starred ? "★" : "☆", {main_x + 14, top_y + 5, 26, 26}, {
-		box = .None, color = is_starred ? t.amber_star : t.text_muted, font_size = 15, align = .Center, valign = .Middle, inset = 0,
 	})
 	hdr_text_x := main_x + 46
 	hdr_text_w := max(bx - hdr_text_x - 12, 100)
@@ -1708,11 +1677,8 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 	add_svg_icon(app, &c, ID_COMPOSER_ATTACH_ICON, "composer.attach_icon", IMG_ICON_PLUS, {main_x + 29, comp_y + 28, 16, 16}, t.text_secondary)
 	add_el(app, &c, {info = {id = ID_COMPOSER_FIELD, role = "composer.input"}, kind = .Label, text = app.composer_text, bounds = {main_x + 66, comp_y + 14, main_w - 166, 44}})
 	send_lbl := is_editing ? "Save" : "Send"
-	add_button(app, &c, ID_COMPOSER_SEND, "composer.send", "", {main_x + main_w - 90, comp_y + 14, 74, 44}, {
+	add_button(app, &c, ID_COMPOSER_SEND, "composer.send", send_lbl, {main_x + main_w - 90, comp_y + 14, 74, 44}, {
 		fill = t.accent, hover = t.accent_hover, border = t.accent, text = {255, 255, 255, 255}, corner_radius = 8, font_size = 13,
-	})
-	add_label(app, &c, ID_COMPOSER_SEND_TXT, "composer.send_txt", send_lbl, {main_x + main_w - 90, comp_y + 12, 74, 44}, {
-		box = .None, color = {255, 255, 255, 255}, font_size = 13, align = .Center, valign = .Middle, inset = 0,
 	})
 	default_hint := "Enter to send  ·  ⌘U attach  ·  / commands  ·  ⌘/ shortcuts" when ODIN_OS == .Darwin else "Enter to send  ·  Ctrl+U attach  ·  / commands  ·  Ctrl+/ shortcuts"
 	hint_txt := "Enter to save  ·  Esc to cancel" if is_editing else default_hint

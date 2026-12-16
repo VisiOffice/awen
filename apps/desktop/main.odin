@@ -350,7 +350,7 @@ on_handle :: proc(ud: rawptr, id: dagda.Object_Id, action: dagda.Action) -> bool
 		enqueue_job(app, {kind = .Connect_Token, str1 = srv, str2 = tok, str3 = app.initial_ws_id, flag = true})
 		return true
 
-	case ID_WS_DROPDOWN_BTN:
+	case ID_WS_DROPDOWN_BTN, ID_WS_TITLE, ID_WS_STATUS, ID_WS_STATUS_DOT, ID_WS_CHEVRON_ICON, ID_WS_MARK_BG, ID_WS_MARK_TXT:
 		app.ws_picker_open = !app.ws_picker_open
 		if app.ws_picker_open {
 			app.emoji_picker_open = false
@@ -379,19 +379,19 @@ on_handle :: proc(ud: rawptr, id: dagda.Object_Id, action: dagda.Action) -> bool
 		}
 		return true
 
-	case ID_NAV_THREADS, ID_MENU_THREADS:
+	case ID_NAV_THREADS, ID_NAV_ICON_THREADS, ID_MENU_THREADS:
 		app.right_panel = app.right_panel == .Threads ? .None : .Threads
 		if app.right_panel == .Threads {
 			enqueue_job(app, {kind = .Load_Threads_List})
 		}
 		return true
-	case ID_NAV_ACTIVITY, ID_MENU_ACTIVITY:
+	case ID_NAV_ACTIVITY, ID_NAV_ICON_ACTIVITY, ID_MENU_ACTIVITY:
 		app.right_panel = app.right_panel == .Activity ? .None : .Activity
 		if app.right_panel == .Activity {
 			enqueue_job(app, {kind = .Load_Activity_List})
 		}
 		return true
-	case ID_NAV_LATER, ID_MENU_LATER:
+	case ID_NAV_LATER, ID_NAV_ICON_LATER, ID_MENU_LATER:
 		app.right_panel = app.right_panel == .Later ? .None : .Later
 		if app.right_panel == .Later {
 			enqueue_job(app, {kind = .Load_Bookmarks_List})
@@ -428,7 +428,7 @@ on_handle :: proc(ud: rawptr, id: dagda.Object_Id, action: dagda.Action) -> bool
 		_ = sdlhost.scroll_pin_to_bottom(ID_SCROLL_TIMELINE)
 		return true
 
-	case ID_COMPOSER_ATTACH:
+	case ID_COMPOSER_ATTACH, ID_COMPOSER_ATTACH_ICON:
 		return open_upload_file_dialog(app)
 	case ID_COMPOSER_SEND:
 		if submit_composer(app) {
@@ -483,10 +483,23 @@ on_handle :: proc(ud: rawptr, id: dagda.Object_Id, action: dagda.Action) -> bool
 		}
 	}
 
-	// Sidebar channel buttons.
+	// Sidebar channel buttons (plus decorative overlays: lock icon, DM avatar/dot, unread badge).
+	sidebar_slot := -1
 	if id >= ID_SIDEBAR_CH_BASE && id < ID_SIDEBAR_CH_BASE + dagda.Object_Id(app.sidebar_ch_count) {
-		slot := int(id - ID_SIDEBAR_CH_BASE)
-		cid := app.sidebar_ch_ids[slot]
+		sidebar_slot = int(id - ID_SIDEBAR_CH_BASE)
+	} else if id >= ID_SIDEBAR_LOCK_BASE && id < ID_SIDEBAR_LOCK_BASE + dagda.Object_Id(app.sidebar_ch_count) {
+		sidebar_slot = int(id - ID_SIDEBAR_LOCK_BASE)
+	} else if id >= ID_SIDEBAR_AV_BG_BASE && id < ID_SIDEBAR_AV_BG_BASE + dagda.Object_Id(app.sidebar_ch_count) {
+		sidebar_slot = int(id - ID_SIDEBAR_AV_BG_BASE)
+	} else if id >= ID_SIDEBAR_AV_TXT_BASE && id < ID_SIDEBAR_AV_TXT_BASE + dagda.Object_Id(app.sidebar_ch_count) {
+		sidebar_slot = int(id - ID_SIDEBAR_AV_TXT_BASE)
+	} else if id >= ID_SIDEBAR_DOT_BASE && id < ID_SIDEBAR_DOT_BASE + dagda.Object_Id(app.sidebar_ch_count) {
+		sidebar_slot = int(id - ID_SIDEBAR_DOT_BASE)
+	} else if id >= ID_SIDEBAR_UNREAD_BASE && id < ID_SIDEBAR_UNREAD_BASE + dagda.Object_Id(app.sidebar_ch_count * 2) {
+		sidebar_slot = int((id - ID_SIDEBAR_UNREAD_BASE) / 2)
+	}
+	if sidebar_slot >= 0 && sidebar_slot < app.sidebar_ch_count {
+		cid := app.sidebar_ch_ids[sidebar_slot]
 		if cid != "" {
 			_ = cancel_editing_message(app, focus_composer = false)
 			enqueue_job(app, {kind = .Select_Channel, str1 = cid})
@@ -1128,14 +1141,16 @@ init_menus_and_actions :: proc(app: ^Desktop_App) {
 		{prefix = ">", label = "Commands",        commands = true},
 	}
 	app.action_controls = {
-		{id = ID_SIDEBAR_JUMP,   action = "dagda.show_palette"},
-		{id = ID_MENU_SWITCHER,  action = "dagda.show_palette"},
-		{id = ID_MENU_SHORTCUTS, action = "dagda.show_keymap"},
-		{id = ID_MENU_SEARCH,    action = "awen.search"},
-		{id = ID_MENU_THREADS,   action = "awen.threads"},
-		{id = ID_MENU_ACTIVITY,  action = "awen.activity"},
-		{id = ID_MENU_LATER,     action = "awen.later"},
-		{id = ID_MENU_TOGGLE_SIDE, action = "awen.toggle_sidebar"},
+		{id = ID_SIDEBAR_JUMP,      action = "dagda.show_palette"},
+		{id = ID_SIDEBAR_JUMP_ICON, action = "dagda.show_palette"},
+		{id = ID_SIDEBAR_JUMP_KBD,  action = "dagda.show_palette"},
+		{id = ID_MENU_SWITCHER,     action = "dagda.show_palette"},
+		{id = ID_MENU_SHORTCUTS,    action = "dagda.show_keymap"},
+		{id = ID_MENU_SEARCH,       action = "awen.search"},
+		{id = ID_MENU_THREADS,      action = "awen.threads"},
+		{id = ID_MENU_ACTIVITY,     action = "awen.activity"},
+		{id = ID_MENU_LATER,        action = "awen.later"},
+		{id = ID_MENU_TOGGLE_SIDE,  action = "awen.toggle_sidebar"},
 	}
 	register_ui_svg_icons(app)
 

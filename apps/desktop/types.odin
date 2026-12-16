@@ -658,7 +658,7 @@ Desktop_App :: struct {
 	palette_labels:    [MAX_PALETTE_ROWS][96]u8,
 	palette_details:   [MAX_PALETTE_ROWS][64]u8,
 	palette_args:      [MAX_PALETTE_ROWS][96]u8,
-	action_controls:   [8]sdlhost.Action_Control,
+	action_controls:   [10]sdlhost.Action_Control,
 
 	// RFC 8252 loopback HTTP callback listener for Browser SSO.
 	sso_mu:            sync.Mutex,
