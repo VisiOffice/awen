@@ -26,7 +26,10 @@ AWEN_KEYMAP :: `{"bindings": [
 	{"keys": "primary-shift-d", "action": "awen.toggle_sidebar"},
 	{"keys": "alt-up",          "action": "awen.prev_channel"},
 	{"keys": "alt-down",        "action": "awen.next_channel"},
-	{"keys": "primary-shift-h", "action": "awen.jam"}
+	{"keys": "primary-shift-h", "action": "awen.jam"},
+	{"keys": "primary-e",       "action": "awen.edit_last_message"},
+	{"keys": "escape",          "context": "composer", "action": "awen.cancel_edit"},
+	{"keys": "escape",          "action": "awen.cancel_edit"}
 ]}`
 
 @(private = "file")
@@ -95,11 +98,118 @@ active_channel_id :: proc(app: ^Desktop_App) -> string {
 }
 
 @(private = "file")
+is_signed_in :: proc(app: ^Desktop_App) -> bool {
+	sync.mutex_lock(&app.job_mu)
+	defer sync.mutex_unlock(&app.job_mu)
+	return app.signed_in
+}
+
+@(private = "file")
+start_editing_message :: proc(app: ^Desktop_App, msg_id, channel_id, body: string) -> bool {
+	if msg_id == "" {
+		return false
+	}
+	app.editing_msg_id = copy_into(app.editing_msg_buf[:], msg_id)
+	app.editing_channel_id = copy_into(app.editing_channel_buf[:], channel_id)
+	app.composer_text = copy_into(app.composer_buf[:], body)
+	app.composer_caret = len(app.composer_text)
+	app.composer_dismiss = -1
+	_ = sdlhost.request_text_selection(ID_COMPOSER_FIELD, len(app.composer_text), len(app.composer_text))
+	return true
+}
+
+@(private = "file")
+cancel_editing_message :: proc(app: ^Desktop_App, focus_composer := true) -> bool {
+	if app.editing_msg_id == "" {
+		return false
+	}
+	app.editing_msg_id = ""
+	app.editing_channel_id = ""
+	app.composer_text = copy_into(app.composer_buf[:], "")
+	app.composer_caret = 0
+	app.composer_dismiss = -1
+	if focus_composer {
+		_ = sdlhost.request_text_selection(ID_COMPOSER_FIELD, 0, 0)
+	}
+	return true
+}
+
+@(private = "file")
+edit_last_own_message :: proc(app: ^Desktop_App) -> bool {
+	if !is_signed_in(app) || app.editing_msg_id != "" || len(strings.trim_space(app.composer_text)) > 0 {
+		return false
+	}
+	mid := ""
+	mcid := ""
+	mbody := ""
+	sync.mutex_lock(&app.client_state.mu)
+	if app.client_state.has_me && app.client_state.me.id != "" {
+		my_id := app.client_state.me.id
+		cid := app.client_state.active_channel_id
+		if cid == "" && len(app.client_state.channels) > 0 {
+			cid = app.client_state.channels[0].id
+		}
+		if msgs, ok := app.client_state.messages_by_channel[cid]; ok {
+			for i := len(msgs) - 1; i >= 0; i -= 1 {
+				m := msgs[i]
+				if m.author_id == my_id && m.deleted_at == 0 {
+					mid = strings.clone(m.id, context.temp_allocator)
+					mcid = strings.clone(m.channel_id, context.temp_allocator)
+					mbody = strings.clone(m.body, context.temp_allocator)
+					break
+				}
+			}
+		}
+	}
+	sync.mutex_unlock(&app.client_state.mu)
+	if mid == "" {
+		return false
+	}
+	return start_editing_message(app, mid, mcid, mbody)
+}
+
+@(private = "file")
 submit_composer :: proc(app: ^Desktop_App) -> bool {
 	text := strings.trim_space(app.composer_text)
 	if len(text) == 0 {
 		return false
 	}
+
+	// Inline edit mode: save edited message instead of posting a new one.
+	if app.editing_msg_id != "" {
+		mid := strings.clone(app.editing_msg_id, context.temp_allocator)
+		cid := app.editing_channel_id != "" ? strings.clone(app.editing_channel_id, context.temp_allocator) : active_channel_id(app)
+		now_ts := protocol.now_unix()
+		sync.mutex_lock(&app.client_state.mu)
+		if list, has := app.client_state.messages_by_channel[cid]; has {
+			for &m in list {
+				if m.id == mid {
+					m.body = strings.clone(text)
+					m.edited_at = now_ts
+					break
+				}
+			}
+		}
+		for _, tlist in app.client_state.thread_messages_by_root {
+			for &tm in tlist {
+				if tm.id == mid {
+					tm.body = strings.clone(text)
+					tm.edited_at = now_ts
+					break
+				}
+			}
+		}
+		sync.mutex_unlock(&app.client_state.mu)
+		sdlhost.scroll_invalidate_all(ID_SCROLL_TIMELINE)
+		enqueue_job(app, {kind = .Edit_Message, str1 = cid, str2 = mid, str3 = text})
+		app.editing_msg_id = ""
+		app.editing_channel_id = ""
+		app.composer_text = copy_into(app.composer_buf[:], "")
+		app.composer_caret = 0
+		app.composer_dismiss = -1
+		return true
+	}
+
 	cid := active_channel_id(app)
 
 	if !dispatch_slash_command(app, cid, text) {
@@ -160,6 +270,7 @@ step_channel :: proc(app: ^Desktop_App, delta: int) -> bool {
 	}
 	sync.mutex_unlock(&app.client_state.mu)
 	if next_id != "" {
+		_ = cancel_editing_message(app, focus_composer = false)
 		enqueue_job(app, {kind = .Select_Channel, str1 = next_id})
 		return true
 	}
@@ -211,6 +322,7 @@ on_handle :: proc(ud: rawptr, id: dagda.Object_Id, action: dagda.Action) -> bool
 		}
 		sync.mutex_unlock(&app.client_state.mu)
 		if next_ws != "" {
+			_ = cancel_editing_message(app, focus_composer = false)
 			enqueue_job(app, {kind = .Switch_Workspace, str1 = next_ws})
 		}
 		return true
@@ -265,7 +377,13 @@ on_handle :: proc(ud: rawptr, id: dagda.Object_Id, action: dagda.Action) -> bool
 		return true
 
 	case ID_COMPOSER_SEND:
-		return submit_composer(app)
+		if submit_composer(app) {
+			_ = sdlhost.request_text_selection(ID_COMPOSER_FIELD, 0, 0)
+			return true
+		}
+		return false
+	case ID_EDIT_CANCEL_BTN:
+		return cancel_editing_message(app)
 	case ID_RIGHT_CLOSE:
 		app.right_panel = .None
 		return true
@@ -288,6 +406,7 @@ on_handle :: proc(ud: rawptr, id: dagda.Object_Id, action: dagda.Action) -> bool
 		app.muted_global = !app.muted_global
 		return true
 	case ID_MENU_SIGNOUT:
+		_ = cancel_editing_message(app, focus_composer = false)
 		enqueue_job(app, {kind = .Sign_Out})
 		return true
 	case ID_MENU_OPEN:
@@ -303,6 +422,7 @@ on_handle :: proc(ud: rawptr, id: dagda.Object_Id, action: dagda.Action) -> bool
 		slot := int(id - ID_SIDEBAR_CH_BASE)
 		cid := app.sidebar_ch_ids[slot]
 		if cid != "" {
+			_ = cancel_editing_message(app, focus_composer = false)
 			enqueue_job(app, {kind = .Select_Channel, str1 = cid})
 			return true
 		}
@@ -314,6 +434,7 @@ on_handle :: proc(ud: rawptr, id: dagda.Object_Id, action: dagda.Action) -> bool
 		ch_id := app.right_item_ch[idx]
 		msg_id := app.right_item_msg[idx]
 		if ch_id != "" {
+			_ = cancel_editing_message(app, focus_composer = false)
 			enqueue_job(app, {kind = .Select_Channel, str1 = ch_id})
 			if app.right_panel == .Threads && msg_id != "" {
 				app.right_panel = .Thread
@@ -345,6 +466,7 @@ on_handle :: proc(ud: rawptr, id: dagda.Object_Id, action: dagda.Action) -> bool
 				}
 				sync.mutex_unlock(&app.client_state.mu)
 				if target_cid != "" {
+					_ = cancel_editing_message(app, focus_composer = false)
 					enqueue_job(app, {kind = .Select_Channel, str1 = target_cid})
 				}
 			}
@@ -352,11 +474,60 @@ on_handle :: proc(ud: rawptr, id: dagda.Object_Id, action: dagda.Action) -> bool
 		}
 	}
 
-	// Message quick action buttons (Reply / Pin / Save / 👍 React).
+	// Message quick action buttons (Edit / Del / Reply / Pin / Save / 👍 React).
 	for i in 0 ..< MAX_VISIBLE_MSGS {
 		rb := &app.row_bufs[i]
 		if rb.msg_id == "" {
 			continue
+		}
+		if rb.edit_btn_id != 0 && id == rb.edit_btn_id {
+			msg_body := ""
+			found := false
+			sync.mutex_lock(&app.client_state.mu)
+			if msgs, ok := app.client_state.messages_by_channel[rb.channel_id]; ok {
+				for m in msgs {
+					if m.id == rb.msg_id && m.deleted_at == 0 {
+						msg_body = strings.clone(m.body, context.temp_allocator)
+						found = true
+						break
+					}
+				}
+			}
+			sync.mutex_unlock(&app.client_state.mu)
+			if found {
+				return start_editing_message(app, rb.msg_id, rb.channel_id, msg_body)
+			}
+			return false
+		}
+		if rb.del_btn_id != 0 && id == rb.del_btn_id {
+			mid := strings.clone(rb.msg_id, context.temp_allocator)
+			cid := strings.clone(rb.channel_id, context.temp_allocator)
+			if app.editing_msg_id == mid {
+				_ = cancel_editing_message(app, focus_composer = false)
+			}
+			sync.mutex_lock(&app.client_state.mu)
+			if list, has := app.client_state.messages_by_channel[cid]; has {
+				for m, idx in list {
+					if m.id == mid {
+						ordered_remove(&list, idx)
+						app.client_state.messages_by_channel[cid] = list
+						break
+					}
+				}
+			}
+			for _, &tlist in app.client_state.thread_messages_by_root {
+				for tm, idx in tlist {
+					if tm.id == mid {
+						ordered_remove(&tlist, idx)
+						break
+					}
+				}
+			}
+			sync.mutex_unlock(&app.client_state.mu)
+			sdlhost.scroll_invalidate_all(ID_SCROLL_TIMELINE)
+			set_status_banner(app, "Message deleted")
+			enqueue_job(app, {kind = .Delete_Message, str1 = cid, str2 = mid})
+			return true
 		}
 		if id == rb.reply_btn_id {
 			app.right_panel = .Thread
@@ -438,17 +609,38 @@ on_action :: proc(ud: rawptr, inv: sdlhost.Action_Invocation) -> bool {
 		return true
 	case "awen.open_channel":
 		if inv.arg != "" {
+			_ = cancel_editing_message(app, focus_composer = false)
 			enqueue_job(app, {kind = .Select_Channel, str1 = inv.arg})
 			return true
 		}
 	case "awen.open_dm":
 		if inv.arg != "" {
+			_ = cancel_editing_message(app, focus_composer = false)
 			enqueue_job(app, {kind = .Open_DM_By_Handle, str1 = inv.arg})
 			return true
 		}
 	case "awen.sign_out":
+		_ = cancel_editing_message(app, focus_composer = false)
 		enqueue_job(app, {kind = .Sign_Out})
 		return true
+	case "awen.edit_last_message":
+		return edit_last_own_message(app)
+	case "awen.cancel_edit":
+		return cancel_editing_message(app)
+	}
+	return false
+}
+
+on_key :: proc(ud: rawptr, key: sdlhost.Key, mods: sdlhost.Key_Mods, repeat: bool) -> bool {
+	if repeat || mods != {} {
+		return false
+	}
+	app := (^Desktop_App)(ud)
+	#partial switch key {
+	case .Up:
+		return edit_last_own_message(app)
+	case .Escape:
+		return cancel_editing_message(app)
 	}
 	return false
 }
@@ -645,7 +837,7 @@ on_appearance :: proc(ud: rawptr, ap: dagda.System_Appearance) {
 }
 
 keep_text_focus :: proc(_: rawptr, hit: sdlhost.Hover_Event) -> bool {
-	return hit.has_target && (hit.target_id == ID_SIGNIN_REVEAL_BTN || hit.target_id == ID_COMPOSER_SEND)
+	return hit.has_target && (hit.target_id == ID_SIGNIN_REVEAL_BTN || hit.target_id == ID_COMPOSER_SEND || hit.target_id == ID_EDIT_CANCEL_BTN)
 }
 
 on_ready :: proc(ud: rawptr, handle: sdlhost.Rebuild_Handle) {
@@ -720,30 +912,37 @@ init_menus_and_actions :: proc(app: ^Desktop_App) {
 	}
 
 	app.actions = {
-		{name = "awen.search",         label = "Search Messages"},
-		{name = "awen.threads",        label = "Open Threads"},
-		{name = "awen.activity",       label = "Open Activity"},
-		{name = "awen.later",          label = "Open Saved for Later"},
-		{name = "awen.toggle_sidebar", label = "Toggle Sidebar"},
-		{name = "awen.prev_channel",   label = "Previous Channel"},
-		{name = "awen.next_channel",   label = "Next Channel"},
-		{name = "awen.jam",            label = "Start or Join Jam"},
-		{name = "awen.open_channel",   label = "Jump to Channel"},
-		{name = "awen.open_dm",        label = "Direct Message"},
-		{name = "awen.sign_out",       label = "Sign Out"},
+		{name = "awen.search",            label = "Search Messages"},
+		{name = "awen.threads",           label = "Open Threads"},
+		{name = "awen.activity",          label = "Open Activity"},
+		{name = "awen.later",             label = "Open Saved for Later"},
+		{name = "awen.toggle_sidebar",    label = "Toggle Sidebar"},
+		{name = "awen.prev_channel",      label = "Previous Channel"},
+		{name = "awen.next_channel",      label = "Next Channel"},
+		{name = "awen.jam",               label = "Start or Join Jam"},
+		{name = "awen.open_channel",      label = "Jump to Channel"},
+		{name = "awen.open_dm",           label = "Direct Message"},
+		{name = "awen.sign_out",          label = "Sign Out"},
+		{name = "awen.edit_last_message", label = "Edit Last Message"},
+		{name = "awen.cancel_edit",       label = "Cancel Editing Message"},
 	}
 	app.palette_info = {
-		{name = "awen.search",         category = "Navigation"},
-		{name = "awen.threads",        category = "Navigation"},
-		{name = "awen.activity",       category = "Navigation"},
-		{name = "awen.later",          category = "Navigation"},
-		{name = "awen.toggle_sidebar", category = "View"},
-		{name = "awen.prev_channel",   category = "Navigation"},
-		{name = "awen.next_channel",   category = "Navigation"},
-		{name = "awen.jam",            category = "Workspace"},
-		{name = "awen.open_channel",   category = "Navigation"},
-		{name = "awen.open_dm",        category = "Navigation"},
-		{name = "awen.sign_out",       category = "Account"},
+		{name = "awen.search",            category = "Navigation"},
+		{name = "awen.threads",           category = "Navigation"},
+		{name = "awen.activity",          category = "Navigation"},
+		{name = "awen.later",             category = "Navigation"},
+		{name = "awen.toggle_sidebar",    category = "View"},
+		{name = "awen.prev_channel",      category = "Navigation"},
+		{name = "awen.next_channel",      category = "Navigation"},
+		{name = "awen.jam",               category = "Workspace"},
+		{name = "awen.open_channel",      category = "Navigation"},
+		{name = "awen.open_dm",           category = "Navigation"},
+		{name = "awen.sign_out",          category = "Account"},
+		{name = "awen.edit_last_message", category = "Messages"},
+		{name = "awen.cancel_edit",       category = "Messages"},
+	}
+	app.key_contexts = {
+		{id = ID_COMPOSER_FIELD, name = "composer"},
 	}
 	app.palette_modes = {
 		{prefix = "#", label = "Jump to channel", action = "awen.open_channel"},
@@ -921,7 +1120,9 @@ main :: proc() {
 		menu_shortcuts           = app.menu_shortcuts[:],
 		actions                  = app.actions[:],
 		on_action                = on_action,
+		on_key                   = on_key,
 		action_controls          = app.action_controls[:],
+		key_contexts             = app.key_contexts[:],
 		keymap                   = AWEN_KEYMAP,
 		command_palette          = {
 			enabled = true,

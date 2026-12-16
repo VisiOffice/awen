@@ -295,6 +295,73 @@ process_net_job :: proc(app: ^Desktop_App, job: ^Net_Job) {
 		}
 		_ = sdlhost.request_rebuild(app.rebuild_handle)
 
+	case .Edit_Message:
+		msg, err := client.api_edit_message(&app.api, job.str2, job.str3)
+		if err != "" {
+			set_status_banner(app, "Edit failed: %s", err)
+			if job.str1 != "" {
+				_ = client.state_select_channel(&app.client_state, &app.api, job.str1)
+			}
+		} else {
+			ch_id := msg.channel_id != "" ? msg.channel_id : job.str1
+			sync.mutex_lock(&app.client_state.mu)
+			if list, has := app.client_state.messages_by_channel[ch_id]; has {
+				for &m in list {
+					if m.id == job.str2 {
+						m.body = msg.body
+						m.edited_at = msg.edited_at
+						if len(msg.unfurls) > 0 {
+							m.unfurls = msg.unfurls
+						}
+						break
+					}
+				}
+			}
+			for _, tlist in app.client_state.thread_messages_by_root {
+				for &tm in tlist {
+					if tm.id == job.str2 {
+						tm.body = msg.body
+						tm.edited_at = msg.edited_at
+						break
+					}
+				}
+			}
+			sync.mutex_unlock(&app.client_state.mu)
+			set_status_banner(app, "")
+		}
+		_ = sdlhost.request_rebuild(app.rebuild_handle)
+
+	case .Delete_Message:
+		err := client.api_delete_message(&app.api, job.str2)
+		if err != "" {
+			set_status_banner(app, "Delete failed: %s", err)
+			if job.str1 != "" {
+				_ = client.state_select_channel(&app.client_state, &app.api, job.str1)
+			}
+		} else {
+			sync.mutex_lock(&app.client_state.mu)
+			if list, has := app.client_state.messages_by_channel[job.str1]; has {
+				for m, idx in list {
+					if m.id == job.str2 {
+						ordered_remove(&list, idx)
+						app.client_state.messages_by_channel[job.str1] = list
+						break
+					}
+				}
+			}
+			for _, &tlist in app.client_state.thread_messages_by_root {
+				for tm, idx in tlist {
+					if tm.id == job.str2 {
+						ordered_remove(&tlist, idx)
+						break
+					}
+				}
+			}
+			sync.mutex_unlock(&app.client_state.mu)
+			set_status_banner(app, "Message deleted")
+		}
+		_ = sdlhost.request_rebuild(app.rebuild_handle)
+
 	case .Load_Thread:
 		if err := client.state_load_thread(&app.client_state, &app.api, job.str1, job.str2); err != "" {
 			set_status_banner(app, "Failed to load thread: %s", err)

@@ -938,10 +938,14 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 	active_ch, has_active, has_more, unread_div_row := snapshot_timeline(app)
 	is_starred := false
 	typing_txt := ""
+	my_id := ""
 	if has_active {
 		typer_ids := client.state_active_typers(&app.client_state, active_ch.id, protocol.now_unix(), context.temp_allocator)
 		sync.mutex_lock(&app.client_state.mu)
 		is_starred = app.client_state.starred_channel_ids[active_ch.id]
+		if app.client_state.has_me && app.client_state.me.id != "" {
+			my_id = strings.clone(app.client_state.me.id, context.temp_allocator)
+		}
 		if len(typer_ids) > 0 {
 			names := make([dynamic]string, 0, len(typer_ids), context.temp_allocator)
 			for tid in typer_ids {
@@ -965,6 +969,23 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 			}
 		}
 		sync.mutex_unlock(&app.client_state.mu)
+	} else {
+		sync.mutex_lock(&app.client_state.mu)
+		if app.client_state.has_me && app.client_state.me.id != "" {
+			my_id = strings.clone(app.client_state.me.id, context.temp_allocator)
+		}
+		sync.mutex_unlock(&app.client_state.mu)
+	}
+
+	// Auto-cancel inline edit mode if the target message disappeared (channel switch or remote delete).
+	if app.editing_msg_id != "" {
+		still_present := has_active && app.editing_channel_id == active_ch.id && (stable_row_id_for_msg(app.editing_msg_id) in app.timeline_id_to_idx)
+		if !still_present {
+			app.editing_msg_id = ""
+			app.editing_channel_id = ""
+			app.composer_text = string(app.composer_buf[:0])
+			app.composer_caret = 0
+		}
 	}
 
 	add_rect(app, &c, ID_BG_HEADER, "header.bg", {main_x, top_y, main_w, HEADER_H}, t.bg_header)
@@ -1031,11 +1052,13 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 
 	// 3. Variable-Height Virtualized Message Timeline (#340, #339, #341, #342).
 	typing_h: f32 = len(typing_txt) > 0 ? 22 : 0
+	is_editing := app.editing_msg_id != ""
+	edit_bar_h: f32 = is_editing ? EDIT_BANNER_H : 0
 	tl_vp := dagda.Rect{
 		x      = main_x + 8,
 		y      = tl_top + 4,
 		width  = main_w - 16,
-		height = max(win.height - COMPOSER_H - typing_h - tl_top - 10, 120),
+		height = max(win.height - COMPOSER_H - edit_bar_h - typing_h - tl_top - 10, 120),
 	}
 
 	vspec := dagda.Virtual_List_Spec{
@@ -1107,10 +1130,13 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 		footer_id     := base + 10
 		hairline_id   := base + 11
 
+		is_own := my_id != "" && item.msg.author_id == my_id
 		rb.reply_btn_id = ID_MSG_ACTION_BASE + dagda.Object_Id(i * 4 + 0)
 		rb.pin_btn_id = ID_MSG_ACTION_BASE + dagda.Object_Id(i * 4 + 1)
 		rb.save_btn_id = ID_MSG_ACTION_BASE + dagda.Object_Id(i * 4 + 2)
 		rb.react_btn_id = ID_MSG_ACTION_BASE + dagda.Object_Id(i * 4 + 3)
+		rb.edit_btn_id = is_own ? (ID_MSG_EDIT_BASE + dagda.Object_Id(i)) : 0
+		rb.del_btn_id = is_own ? (ID_MSG_DEL_BASE + dagda.Object_Id(i)) : 0
 
 		msg_y := y
 		msg_h := h
@@ -1167,9 +1193,11 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 		// to keep the author text dead-flush at content_x with zero right-edge clipping.
 		content_x: f32 = 60
 		content_w := max(row_w - content_x - 16, 160)
+		actions_reserve: f32 = is_own ? 264 : 188
+		header_right := row_w - actions_reserve
 		author_s := fmt.bprintf(rb.author_buf[:], "%s", item.author)
 		bold_w := math.ceil(sdlhost.measure_text(author_s, 14).width * 1.12) + 8
-		author_w := min(bold_w, max(content_w - 220, 110))
+		author_w := min(bold_w, max(header_right - content_x - 56, 64))
 		add_label(app, &c, author_id, "message.author", author_s, {content_x - 16, msg_y + 7, author_w + 32, 24}, {
 			box = .None, color = t.text_primary, font_size = 14, align = .Left, valign = .Middle, inset = 0,
 		}, rich = true)
@@ -1187,11 +1215,13 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 		bcast_s := " · also in thread" if item.msg.also_send_to_channel else ""
 		meta_s := fmt.bprintf(rb.meta_buf[:], "%s%s%s%s", ts_str, edited_s, pin_s, bcast_s)
 		meta_x := content_x + author_w + 2
-		meta_w := max(row_w - meta_x - 188, 60)
-		add_label(app, &c, meta_id, "message.meta", meta_s, {meta_x, msg_y + 10, meta_w, 20}, {
-			box = .None, color = t.text_muted, font_size = 11, align = .Left, valign = .Middle, inset = 0,
-		})
-		append_scroll_child(app, &child_n, meta_id)
+		meta_w := max(header_right - meta_x, 0)
+		if meta_w >= 28 {
+			add_label(app, &c, meta_id, "message.meta", meta_s, {meta_x, msg_y + 10, meta_w, 20}, {
+				box = .None, color = t.text_muted, font_size = 11, align = .Left, valign = .Middle, inset = 0,
+			})
+			append_scroll_child(app, &child_n, meta_id)
+		}
 
 		// Quiet borderless message action pills at top-right.
 		ax := row_w - 10
@@ -1217,6 +1247,20 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 			fill = row_bg, hover = t.bg_hover, border = row_bg, text = t.text_muted, corner_radius = 6, font_size = 11,
 		})
 		append_scroll_child(app, &child_n, rb.reply_btn_id)
+		if is_own {
+			ax -= 36
+			add_button(app, &c, rb.del_btn_id, "message.delete", "Del", {ax, msg_y + 8, 34, 22}, {
+				fill = row_bg, hover = t.bg_hover, border = row_bg, text = t.text_muted, corner_radius = 6, font_size = 11,
+			})
+			append_scroll_child(app, &child_n, rb.del_btn_id)
+			ax -= 40
+			is_this_editing := is_editing && app.editing_msg_id == item.msg.id
+			edit_bg := is_this_editing ? t.accent_soft : row_bg
+			add_button(app, &c, rb.edit_btn_id, "message.edit", "Edit", {ax, msg_y + 8, 38, 22}, {
+				fill = edit_bg, hover = t.bg_hover, border = edit_bg, text = is_this_editing ? t.accent_hover : t.text_muted, corner_radius = 6, font_size = 11,
+			})
+			append_scroll_child(app, &child_n, rb.edit_btn_id)
+		}
 
 		// Rich Markdown-stripped selectable message body (#341, #342).
 		// Selectable/rich labels apply 16pt horizontal + 12pt vertical field padding,
@@ -1281,6 +1325,12 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 		add_rect(app, &c, hairline_id, "message.hairline", {content_x, msg_y + msg_h - 1, max(row_w - content_x - 12, 80), 1}, t.border_subtle)
 		append_scroll_child(app, &child_n, hairline_id)
 	}
+	for i in vis_n ..< MAX_VISIBLE_MSGS {
+		app.row_bufs[i].msg_id = ""
+		app.row_bufs[i].channel_id = ""
+		app.row_bufs[i].edit_btn_id = 0
+		app.row_bufs[i].del_btn_id = 0
+	}
 
 	app.scroll_containers[0] = {
 		id           = ID_SCROLL_TIMELINE,
@@ -1298,10 +1348,22 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 		})
 	}
 
-	// 4. Typing Indicator Strip + Clean Framed Composer Bar.
+	// 4. Typing Indicator Strip + Inline Edit Banner + Clean Framed Composer Bar.
 	comp_y := win.height - COMPOSER_H
+	above_comp_y := comp_y
+	if is_editing {
+		above_comp_y -= EDIT_BANNER_H
+		add_rect(app, &c, ID_EDIT_BANNER_BG, "composer.edit_banner", {main_x, above_comp_y, main_w, EDIT_BANNER_H}, t.accent_soft, t.accent, 1, 0)
+		add_label(app, &c, ID_EDIT_BANNER_LBL, "composer.edit_label", "Editing message · Press Esc or click Cancel", {main_x + 18, above_comp_y + 4, max(main_w - 106, 120), 24}, {
+			box = .None, color = t.text_primary, font_size = 12, align = .Left, valign = .Middle, inset = 0,
+		})
+		add_button(app, &c, ID_EDIT_CANCEL_BTN, "composer.edit_cancel", "Cancel", {main_x + main_w - 82, above_comp_y + 4, 66, 24}, {
+			fill = t.bg_surface, hover = t.bg_hover, border = t.border, text = t.text_secondary, corner_radius = 6, font_size = 12,
+		})
+	}
 	if len(typing_txt) > 0 {
-		add_label(app, &c, ID_TYPING_LABEL, "composer.typing", typing_txt, {main_x + 18, comp_y - 22, main_w - 36, 20}, {
+		above_comp_y -= typing_h
+		add_label(app, &c, ID_TYPING_LABEL, "composer.typing", typing_txt, {main_x + 18, above_comp_y, main_w - 36, 20}, {
 			box = .None, color = t.text_muted, font_size = 11, align = .Left, valign = .Middle, inset = 0,
 		})
 	}
@@ -1309,10 +1371,12 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 	add_rect(app, &c, ID_DIVIDER_COMPOSER, "composer.divider", {main_x, comp_y, main_w, 1}, t.border)
 
 	add_el(app, &c, {info = {id = ID_COMPOSER_FIELD, role = "composer.input"}, kind = .Label, text = app.composer_text, bounds = {main_x + 16, comp_y + 12, main_w - 114, 44}})
-	add_button(app, &c, ID_COMPOSER_SEND, "composer.send", "Send", {main_x + main_w - 88, comp_y + 12, 72, 44}, {
+	send_lbl := is_editing ? "Save" : "Send"
+	add_button(app, &c, ID_COMPOSER_SEND, "composer.send", send_lbl, {main_x + main_w - 88, comp_y + 12, 72, 44}, {
 		fill = t.accent, hover = t.accent_hover, border = t.accent, text = {255, 255, 255, 255}, corner_radius = 8, font_size = 13,
 	})
-	hint_txt := "Enter to send · / commands · @ mentions · # channels · ⌘K switch · ⌘/ shortcuts" when ODIN_OS == .Darwin else "Enter to send · / commands · @ mentions · # channels · Ctrl+K switch · Ctrl+/ shortcuts"
+	default_hint := "Enter to send · / commands · @ mentions · # channels · ⌘K switch · ⌘/ shortcuts" when ODIN_OS == .Darwin else "Enter to send · / commands · @ mentions · # channels · Ctrl+K switch · Ctrl+/ shortcuts"
+	hint_txt := "Enter to save · Esc to cancel" if is_editing else default_hint
 	add_label(app, &c, ID_COMPOSER_HINT, "composer.hint", hint_txt, {main_x + 18, comp_y + 62, main_w - 36, 18}, {
 		box = .None, color = t.text_muted, font_size = 11, align = .Left, valign = .Middle, inset = 0,
 	})

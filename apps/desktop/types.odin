@@ -25,16 +25,17 @@ SIDEBAR_W     :: f32(256)
 RIGHT_PANEL_W :: f32(344)
 HEADER_H      :: f32(58)
 COMPOSER_H    :: f32(84)
+EDIT_BANNER_H :: f32(32)
 TRAY_ICON_SZ  :: 24
 
 // Fixed capacities for Dagda's borrowed App slices (host-thread refreshed in build_canvas).
 MAX_SIDEBAR_CHANNELS :: 64
 MAX_VISIBLE_MSGS     :: 48
 MAX_RIGHT_ITEMS      :: 40
-MAX_ELEMENTS         :: 760
-MAX_GRAPHICS         :: 280
-MAX_LABEL_STYLES     :: 460
-MAX_BUTTON_STYLES    :: 200
+MAX_ELEMENTS         :: 1200
+MAX_GRAPHICS         :: 400
+MAX_LABEL_STYLES     :: 520
+MAX_BUTTON_STYLES    :: 420
 MAX_SELECTABLE       :: 64
 MAX_WRAP             :: 128
 MAX_TEXT_LINKS       :: 256
@@ -145,6 +146,11 @@ ID_MENU_EDIT_FIND    :: dagda.Object_Id(111)
 ID_AUTOCOMPLETE_POP  :: dagda.Object_Id(150)
 ID_POPOVER_ITEM_BASE :: dagda.Object_Id(160) // 160..167
 
+// Inline edit mode banner IDs (200..219).
+ID_EDIT_BANNER_BG    :: dagda.Object_Id(200)
+ID_EDIT_BANNER_LBL   :: dagda.Object_Id(201)
+ID_EDIT_CANCEL_BTN   :: dagda.Object_Id(202)
+
 // Real-time typing indicator & unread divider IDs (350..369).
 ID_TYPING_LABEL      :: dagda.Object_Id(350)
 ID_UNREAD_DIV_L      :: dagda.Object_Id(351)
@@ -159,6 +165,8 @@ ID_RIGHT_CARD_BASE   :: dagda.Object_Id(2_200)
 ID_RIGHT_SUB_BASE    :: dagda.Object_Id(2_400)
 ID_INLINE_LINK_BASE  :: dagda.Object_Id(5_000)      // 5000..5255 clickable links/mentions/channels
 ID_MSG_ACTION_BASE   :: dagda.Object_Id(10_000)     // per visible msg actions: reply/pin/save/react
+ID_MSG_EDIT_BASE     :: dagda.Object_Id(12_000)     // per visible own msg edit pill
+ID_MSG_DEL_BASE      :: dagda.Object_Id(12_200)     // per visible own msg delete pill
 ID_MSG_CARD_BASE     :: dagda.Object_Id(20_000)     // 12 sub-elements per visible message row
 ID_MSG_ROW_BASE      :: dagda.Object_Id(1_000_000)  // stable virtual-list row IDs (hash of msg.id)
 
@@ -188,6 +196,8 @@ Net_Job_Kind :: enum {
 	Select_Channel,
 	Load_Older,
 	Send_Message,
+	Edit_Message,
+	Delete_Message,
 	Load_Thread,
 	Send_Thread_Reply,
 	Toggle_Star,
@@ -253,6 +263,8 @@ Msg_Row_Buf :: struct {
 	pin_btn_id:    dagda.Object_Id,
 	save_btn_id:   dagda.Object_Id,
 	react_btn_id:  dagda.Object_Id,
+	edit_btn_id:   dagda.Object_Id,
+	del_btn_id:    dagda.Object_Id,
 }
 
 // Snapshot of active channel messages taken on the host thread during build_canvas.
@@ -395,12 +407,16 @@ Desktop_App :: struct {
 	thread_broadcast: bool,
 
 	// Search & composer text storage (host-thread owned).
-	composer_text:     string,
-	composer_buf:      [2048]u8,
-	composer_focused:  bool,
-	composer_caret:    int,
-	composer_dismiss:  int,
-	thread_text:       string,
+	composer_text:       string,
+	composer_buf:        [2048]u8,
+	composer_focused:    bool,
+	composer_caret:      int,
+	composer_dismiss:    int,
+	editing_msg_id:      string,
+	editing_msg_buf:     [128]u8,
+	editing_channel_id:  string,
+	editing_channel_buf: [128]u8,
+	thread_text:         string,
 	thread_buf:        [1024]u8,
 	search_text:       string,
 	search_buf:        [256]u8,
@@ -487,7 +503,7 @@ Desktop_App :: struct {
 	styled_texts:      [MAX_STYLED_TEXTS]dagda.Styled_Text_Entry,
 	popovers:          [1]dagda.Popover,
 	scroll_containers: [1]dagda.Scroll_Container,
-	scroll_child_ids:  [MAX_VISIBLE_MSGS * 18 + 4]dagda.Object_Id,
+	scroll_child_ids:  [MAX_VISIBLE_MSGS * 24 + 4]dagda.Object_Id,
 
 	// Menus, keymap, command palette, tray, URL scheme.
 	app_menu_items:    [4]sdlhost.Menu_Item,
@@ -502,8 +518,9 @@ Desktop_App :: struct {
 	tray_icon_rgba:    [TRAY_ICON_SZ * TRAY_ICON_SZ * 4]u8,
 	tray_unread_rgba:  [TRAY_ICON_SZ * TRAY_ICON_SZ * 4]u8,
 	url_schemes:       [1]string,
-	actions:           [11]dagda.Named_Action,
-	palette_info:      [11]sdlhost.Palette_Action_Info,
+	actions:           [13]dagda.Named_Action,
+	palette_info:      [13]sdlhost.Palette_Action_Info,
+	key_contexts:      [1]sdlhost.Key_Context,
 	palette_modes:     [3]sdlhost.Palette_Mode,
 	palette_rows:      [MAX_PALETTE_ROWS]sdlhost.Palette_Row,
 	palette_labels:    [MAX_PALETTE_ROWS][96]u8,

@@ -214,10 +214,18 @@ test_state_apply_ws_events :: proc(t: ^testing.T) {
 	state_apply_ws_frame(&st, `{"op":"ephemeral","type":"presence.updated","actor_id":"a2","online":false,"payload":{"actor_id":"a2","online":false},"ts":7}`)
 	testing.expect(t, !st.online_actor_ids["a2"])
 
-	// 6. channel.updated with archived_at removes channel
-	state_apply_ws_frame(&st, `{"op":"event","event":{"seq":6,"id":"ev6","workspace_id":"ws1","channel_id":"ch_2","actor_id":"a1","type":"channel.updated","payload_json":"{\"id\":\"ch_2\",\"workspace_id\":\"ws1\",\"kind\":\"public\",\"name\":\"release\",\"topic\":\"Ship it\",\"archived_at\":999}","created_at":6}}`)
+	// 6. message.updated updates body and edited_at; message.deleted removes message
+	state_apply_ws_frame(&st, `{"op":"event","event":{"seq":6,"id":"ev6","workspace_id":"ws1","channel_id":"ch_2","actor_id":"a2","type":"message.updated","payload_json":"{\"id\":\"m1\",\"seq\":3,\"workspace_id\":\"ws1\",\"channel_id\":\"ch_2\",\"author_id\":\"a2\",\"body\":\"Hello Dagda (edited)\",\"edited_at\":55}","created_at":6}}`)
+	testing.expect_value(t, len(st.messages_by_channel["ch_2"]), 1)
+	testing.expect_value(t, st.messages_by_channel["ch_2"][0].body, "Hello Dagda (edited)")
+	testing.expect_value(t, st.messages_by_channel["ch_2"][0].edited_at, i64(55))
+	state_apply_ws_frame(&st, `{"op":"event","event":{"seq":7,"id":"ev7","workspace_id":"ws1","channel_id":"ch_2","actor_id":"a2","type":"message.deleted","payload_json":"{\"message_id\":\"m1\",\"channel_id\":\"ch_2\"}","created_at":7}}`)
+	testing.expect_value(t, len(st.messages_by_channel["ch_2"]), 0)
+
+	// 7. channel.updated with archived_at removes channel
+	state_apply_ws_frame(&st, `{"op":"event","event":{"seq":8,"id":"ev8","workspace_id":"ws1","channel_id":"ch_2","actor_id":"a1","type":"channel.updated","payload_json":"{\"id\":\"ch_2\",\"workspace_id\":\"ws1\",\"kind\":\"public\",\"name\":\"release\",\"topic\":\"Ship it\",\"archived_at\":999}","created_at":8}}`)
 	testing.expect_value(t, len(st.channels), 0)
-	testing.expect(t, state_version(&st) >= 6)
+	testing.expect(t, state_version(&st) >= 8)
 }
 
 @(test)
