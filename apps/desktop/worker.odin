@@ -18,7 +18,8 @@ open_external_url :: proc(url: string) {
 	when ODIN_OS == .Darwin {
 		_, _ = os.process_start({command = {"open", url}})
 	} else when ODIN_OS == .Windows {
-		_, _ = os.process_start({command = {"cmd", "/c", "start", "", url}})
+		// Not `cmd /c start`: cmd splits the URL at '&' (sign-out URLs carry query strings).
+		_, _ = os.process_start({command = {"rundll32", "url.dll,FileProtocolHandler", url}})
 	} else {
 		_, _ = os.process_start({command = {"xdg-open", url}})
 	}
@@ -205,6 +206,7 @@ connect_and_load_workspace :: proc(app: ^Desktop_App, server_url, token, workspa
 	sync.mutex_lock(&app.job_mu)
 	app.connecting = false
 	app.signed_in = true
+	app.signed_out_notice = false
 	// #43/#44 Sidebar & Polish
 	app.loading_history = false
 	app.switching_workspace = false
@@ -215,6 +217,45 @@ connect_and_load_workspace :: proc(app: ^Desktop_App, server_url, token, workspa
 	// Hydrate secondary workspace data (stars, presence, bookmarks, reminders, custom emoji,
 	// notification prefs, accounts console URL) in the background after the workspace is live.
 	enqueue_job(app, {kind = .Hydrate_Workspace_Extras, str1 = ws_id, str2 = ext_org_id})
+}
+
+// Clears this device's sign-in. notice = true when the session ended under us (a 401
+// from the server), so the sign-in screen explains what happened.
+sign_out_locally :: proc(app: ^Desktop_App, notice: bool) {
+	clear_all_pending_attachments(app)
+	clear_minted_agent_token(app)
+	// #36 Admin Tabs & Custom Emoji
+	admin_ext_reset_for_workspace(app)
+	// #32 Channel Details
+	ch_det_clear_state(app)
+	stop_ws_if_running(app)
+	_ = sdlhost.credential_delete(CRED_SERVICE, CRED_ACCOUNT)
+	client.api_client_destroy(&app.api)
+	_ = client.take_unauthorized() // the 401s that led here are handled
+	sync.mutex_lock(&app.job_mu)
+	app.signed_in = false
+	app.connecting = false
+	app.signed_out_notice = notice
+	// #43/#44 Sidebar & Polish
+	app.loading_history = false
+	app.switching_workspace = false
+	sync.mutex_unlock(&app.job_mu)
+	set_status_banner(app, "You've been signed out" if notice else "Signed out")
+	_ = sdlhost.request_rebuild(app.rebuild_handle)
+}
+
+// Called on the worker between jobs and on its 1 s idle tick.
+@(private = "file")
+check_session_still_valid :: proc(app: ^Desktop_App) {
+	if !client.take_unauthorized() {
+		return
+	}
+	sync.mutex_lock(&app.job_mu)
+	signed_in := app.signed_in
+	sync.mutex_unlock(&app.job_mu)
+	if signed_in {
+		sign_out_locally(app, notice = true)
+	}
 }
 
 worker_main :: proc(data: rawptr) {
@@ -228,6 +269,7 @@ worker_main :: proc(data: rawptr) {
 				if client.state_prune_expired_typers(&app.client_state, protocol.now_unix()) {
 					_ = sdlhost.request_rebuild(app.rebuild_handle)
 				}
+				check_session_still_valid(app)
 				sync.mutex_lock(&app.job_mu)
 			}
 		}
@@ -241,6 +283,7 @@ worker_main :: proc(data: rawptr) {
 
 		process_net_job(app, &job)
 		free_job(&job)
+		check_session_still_valid(app)
 		free_all(context.temp_allocator)
 	}
 	stop_ws_if_running(app)
@@ -1136,24 +1179,17 @@ process_net_job :: proc(app: ^Desktop_App, job: ^Net_Job) {
 		worker_mark_all_read(app, job.str1)
 
 	case .Sign_Out:
-		clear_all_pending_attachments(app)
-		clear_minted_agent_token(app)
-		// #36 Admin Tabs & Custom Emoji
-		admin_ext_reset_for_workspace(app)
-		// #32 Channel Details
-		ch_det_clear_state(app)
-		stop_ws_if_running(app)
-		_ = sdlhost.credential_delete(CRED_SERVICE, CRED_ACCOUNT)
-		client.api_client_destroy(&app.api)
-		sync.mutex_lock(&app.job_mu)
-		app.signed_in = false
-		app.connecting = false
-		// #43/#44 Sidebar & Polish
-		app.loading_history = false
-		app.switching_workspace = false
-		sync.mutex_unlock(&app.job_mu)
-		set_status_banner(app, "Signed out")
-		_ = sdlhost.request_rebuild(app.rebuild_handle)
+		// Sign out on the server (revokes this device's token), then at Accounts in the
+		// browser, which ends the Accounts session and signs the other apps out too.
+		signout_url := ""
+		if app.signed_in {
+			url, _ := client.api_logout(&app.api, context.temp_allocator)
+			signout_url = url
+		}
+		sign_out_locally(app, notice = false)
+		if signout_url != "" {
+			open_external_url(signout_url)
+		}
 
 	// #36 Admin Tabs & Custom Emoji
 	case .Load_Archived_Channels:

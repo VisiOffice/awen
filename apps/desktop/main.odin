@@ -370,6 +370,7 @@ on_handle :: proc(ud: rawptr, id: dagda.Object_Id, action: dagda.Action) -> bool
 		app.token_revealed = !app.token_revealed
 		return true
 	case ID_SIGNIN_SSO_BTN:
+		app.signed_out_notice = false
 		srv := strings.trim_space(app.server_url)
 		if srv == "" {
 			srv = "https://chat.visioffice.app"
@@ -590,6 +591,9 @@ on_handle :: proc(ud: rawptr, id: dagda.Object_Id, action: dagda.Action) -> bool
 	case ID_MENU_SIGNOUT:
 		_ = cancel_editing_message(app, focus_composer = false)
 		enqueue_job(app, {kind = .Sign_Out})
+		return true
+	case ID_MENU_ACCOUNT:
+		open_account_settings(app)
 		return true
 	case ID_MENU_OPEN:
 		_ = sdlhost.show_window()
@@ -896,6 +900,9 @@ on_action :: proc(ud: rawptr, inv: sdlhost.Action_Invocation) -> bool {
 	case "awen.sign_out":
 		_ = cancel_editing_message(app, focus_composer = false)
 		enqueue_job(app, {kind = .Sign_Out})
+		return true
+	case "awen.account_settings":
+		open_account_settings(app)
 		return true
 	case "awen.edit_last_message":
 		return edit_last_own_message(app)
@@ -1475,6 +1482,7 @@ init_menus_and_actions :: proc(app: ^Desktop_App) {
 		// Preferences Modal
 		{info = {id = ID_PREFS_MENU_ITEM, role = "menu.preferences"}, text = "&Preferences…", enabled = true},
 		{info = {id = ID_MENU_MUTE, role = "menu.mute"}, text = "&Mute Notifications", enabled = true},
+		{info = {id = ID_MENU_ACCOUNT, role = "menu.account"}, text = "&Account Settings…", enabled = true},
 		{info = {id = ID_MENU_SIGNOUT, role = "menu.signout"}, text = "&Sign Out", enabled = true},
 		{info = {id = ID_MENU_QUIT, role = "menu.quit"}, text = "&Quit Awen", enabled = true},
 	}
@@ -1529,6 +1537,7 @@ init_menus_and_actions :: proc(app: ^Desktop_App) {
 		{name = "awen.upload",            label = "Attach File"},
 		{name = "awen.open_channel",      label = "Jump to Channel"},
 		{name = "awen.open_dm",           label = "Direct Message"},
+		{name = "awen.account_settings",  label = "Account Settings"},
 		{name = "awen.sign_out",          label = "Sign Out"},
 		{name = "awen.edit_last_message", label = "Edit Last Message"},
 		{name = "awen.cancel_edit",       label = "Cancel Editing Message"},
@@ -1584,6 +1593,7 @@ init_menus_and_actions :: proc(app: ^Desktop_App) {
 		{name = "awen.upload",            category = "Composer"},
 		{name = "awen.open_channel",      category = "Navigation"},
 		{name = "awen.open_dm",           category = "Navigation"},
+		{name = "awen.account_settings",  category = "Account"},
 		{name = "awen.sign_out",          category = "Account"},
 		{name = "awen.edit_last_message", category = "Messages"},
 		{name = "awen.cancel_edit",       category = "Messages"},
