@@ -231,15 +231,18 @@ handle_fmt_button_click :: proc(app: ^Desktop_App, id: dagda.Object_Id) -> bool 
 	return false
 }
 
-// Renders the compact borderless mini formatting toolbar right beside the
-// composer hint line without increasing COMPOSER_H.
+// #40 Unified Composer: renders the compact borderless formatting buttons
+// inside the top formatting bar of the unified rounded composer card.
+// Permanent keyboard-shortcut hint strip is removed (discoverable via Ctrl+/ or ?).
 build_composer_formatting_strip :: proc(
 	app: ^Desktop_App,
 	c: ^Builder_Cursor,
 	tip_n: ^int,
-	main_x, comp_y, main_w: f32,
-	is_editing: bool,
+	bar_x, bar_y: f32,
 ) {
+	if !prefs_show_fmt_toolbar(app) {
+		return
+	}
 	t := app.theme
 	mod_s := "⌘" when ODIN_OS == .Darwin else "Ctrl+"
 
@@ -251,65 +254,38 @@ build_composer_formatting_strip :: proc(
 		tip:   string,
 	}
 	specs := [6]Fmt_Btn_Spec{
-		{ID_FMT_BOLD,   "composer.fmt_bold",   "B",   25, fmt.tprintf("Bold (%sB)", mod_s)},
-		{ID_FMT_ITALIC, "composer.fmt_italic", "I",   23, fmt.tprintf("Italic (%sI)", mod_s)},
-		{ID_FMT_STRIKE, "composer.fmt_strike", "S",   25, fmt.tprintf("Strikethrough (%sShift+X)", mod_s)},
-		{ID_FMT_CODE,   "composer.fmt_code",   "</>", 33, fmt.tprintf("Inline code (%sShift+C)", mod_s)},
-		{ID_FMT_QUOTE,  "composer.fmt_quote",  "“”",  26, "Blockquote (> )"},
-		{ID_FMT_BULLET, "composer.fmt_bullet", "•",   24, "Bulleted list (- )"},
+		{ID_FMT_BOLD,   "composer.fmt_bold",   "B",   26, fmt.tprintf("Bold (%sB)", mod_s)},
+		{ID_FMT_ITALIC, "composer.fmt_italic", "I",   24, fmt.tprintf("Italic (%sI)", mod_s)},
+		{ID_FMT_STRIKE, "composer.fmt_strike", "S",   26, fmt.tprintf("Strikethrough (%sShift+X)", mod_s)},
+		{ID_FMT_CODE,   "composer.fmt_code",   "</>", 34, fmt.tprintf("Inline code (%sShift+C)", mod_s)},
+		{ID_FMT_QUOTE,  "composer.fmt_quote",  "“”",  28, "Blockquote (> )"},
+		{ID_FMT_BULLET, "composer.fmt_bullet", "•",   26, "Bulleted list (- )"},
 	}
 
-	bx := main_x + 16
-	by := comp_y + 64
-	bh: f32 = 22
-	hint_x := main_x + 16
-	// Preferences Modal: honor "Show composer formatting toolbar"
-	if prefs_show_fmt_toolbar(app) {
-		btn_style := dagda.Button_Style{
-			fill          = t.bg_header,
-			hover         = t.bg_hover,
-			border        = t.bg_header,
-			text          = t.text_secondary,
-			corner_radius = 5,
-			font_size     = 12,
-			align         = .Center,
-		}
-
-		for sp in specs {
-			add_button(app, c, sp.id, sp.role, sp.label, {bx, by, sp.w, bh}, btn_style)
-			if tip_n^ < MAX_TOOLTIPS {
-				tip_s := fmt.bprintf(app.tooltip_bufs[tip_n^][:], "%s", sp.tip)
-				app.tooltips[tip_n^] = {id = sp.id, text = tip_s}
-				tip_n^ += 1
-			}
-			bx += sp.w + 3
-		}
-
-		// Subtle 1px divider between formatting strip and hint text.
-		sep_x := bx + 4
-		add_rect(app, c, ID_FMT_SEP, "composer.fmt_sep", {sep_x, by + 4, 1, 14}, t.border)
-		hint_x = sep_x + 10
+	clear_col := dagda.Color{0, 0, 0, 0}
+	hover_col := dagda.Color{255, 255, 255, 18} if t.is_dark else dagda.Color{15, 23, 42, 14}
+	btn_style := dagda.Button_Style{
+		fill          = clear_col,
+		hover         = hover_col,
+		border        = clear_col,
+		text          = t.text_secondary,
+		corner_radius = 6,
+		font_size     = 12,
+		align         = .Center,
 	}
 
-	hint_w := max(main_x + main_w - 16 - hint_x, 80)
-	hint_txt: string
-	enter_sends := prefs_enter_sends(app)
-	if is_editing {
-		hint_txt = "Enter save · Shift+Enter newline · Esc cancel" if enter_sends else ("⌘Enter save · Enter newline · Esc cancel" when ODIN_OS == .Darwin else "Ctrl+Enter save · Enter newline · Esc cancel")
-	} else if !enter_sends {
-		if hint_w >= 390 {
-			hint_txt = "⌘Enter send · Enter newline · ⌘U attach · ⌘/ shortcuts" when ODIN_OS == .Darwin else "Ctrl+Enter send · Enter newline · Ctrl+U attach · Ctrl+/ shortcuts"
-		} else {
-			hint_txt = "⌘Enter send · Enter newline" when ODIN_OS == .Darwin else "Ctrl+Enter send · Enter newline"
+	bx := bar_x
+	by := bar_y
+	bh: f32 = 24
+	for sp in specs {
+		add_button(app, c, sp.id, sp.role, sp.label, {bx, by, sp.w, bh}, btn_style)
+		if tip_n^ < MAX_TOOLTIPS {
+			tip_s := fmt.bprintf(app.tooltip_bufs[tip_n^][:], "%s", sp.tip)
+			app.tooltips[tip_n^] = {id = sp.id, text = tip_s}
+			tip_n^ += 1
 		}
-	} else if hint_w >= 390 {
-		hint_txt = "Enter send · Shift+Enter newline · ⌘U attach · ⌘/ shortcuts" when ODIN_OS == .Darwin else "Enter send · Shift+Enter newline · Ctrl+U attach · Ctrl+/ shortcuts"
-	} else {
-		hint_txt = "Enter send · Shift+Enter newline"
+		bx += sp.w + 3
 	}
-	add_label(app, c, ID_COMPOSER_HINT, "composer.hint", hint_txt, {hint_x, by + 2, hint_w, 18}, {
-		box = .None, color = t.text_muted, font_size = 11, align = .Left, valign = .Middle, inset = 0,
-	})
 }
 
 // ============================================================================

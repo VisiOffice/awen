@@ -119,6 +119,8 @@ apply_scheme :: proc(app: ^Desktop_App, scheme: controls.Scheme) {
 	app.tokens = controls.tokens(scheme)
 	app.palette = controls.palette_of(app.tokens)
 	app.palette.field_selection = dagda.Color{79, 70, 229, 255}
+	// #40 Unified Composer: keep seamless composer field colors synced with active theme
+	sync_composer_field_colors(app)
 }
 
 @(private = "file")
@@ -737,6 +739,11 @@ on_handle :: proc(ud: rawptr, id: dagda.Object_Id, action: dagda.Action) -> bool
 		}
 	}
 
+	// #40 Unified Composer: @ mention & 😊 emoji toolbar buttons
+	if handle_unified_composer_click(app, id) {
+		return true
+	}
+
 	// #35 Formatting, Block Markdown & Hotkeys
 	if handle_fmt_button_click(app, id) {
 		return true
@@ -1301,7 +1308,11 @@ on_popover :: proc(ud: rawptr, ev: sdlhost.Popover_Event) -> bool {
 	case .Highlight:
 		return false
 	case .Dismiss:
-		app.composer_dismiss = app.ac_token_at
+		// #40 Unified Composer: don't poison composer_dismiss on transient Anchor_Hidden
+		// while request_text_selection is focusing ID_COMPOSER_FIELD from @ / 😊 clicks.
+		if ev.reason != .Anchor_Hidden {
+			app.composer_dismiss = app.ac_token_at
+		}
 		return true
 	case .Accept:
 		idx := int(ev.item_id - ID_POPOVER_ITEM_BASE)
@@ -1380,8 +1391,8 @@ on_appearance :: proc(ud: rawptr, ap: dagda.System_Appearance) {
 }
 
 keep_text_focus :: proc(_: rawptr, hit: sdlhost.Hover_Event) -> bool {
-	// #35 Formatting, Block Markdown & Hotkeys
-	return hit.has_target && (hit.target_id == ID_SIGNIN_REVEAL_BTN || hit.target_id == ID_COMPOSER_SEND || hit.target_id == ID_EDIT_CANCEL_BTN || is_fmt_toolbar_id(hit.target_id))
+	// #35 Formatting, Block Markdown & Hotkeys + #40 Unified Composer
+	return hit.has_target && (hit.target_id == ID_SIGNIN_REVEAL_BTN || hit.target_id == ID_COMPOSER_SEND || hit.target_id == ID_EDIT_CANCEL_BTN || is_fmt_toolbar_id(hit.target_id) || is_unified_composer_keep_focus_id(hit.target_id))
 }
 
 on_ready :: proc(ud: rawptr, handle: sdlhost.Rebuild_Handle) {
@@ -1796,6 +1807,8 @@ main :: proc() {
 		{id = ID_FWD_NOTE_FLD,      text = "Add a note (optional)…"},
 	}
 	app.url_schemes = {URL_SCHEME}
+	// #40 Unified Composer: initialize seamless composer field colors & placeholder color
+	sync_composer_field_colors(app)
 
 	// Pre-populate first frame layout so initial slice descriptors are populated.
 	_ = build_canvas(app)
@@ -1831,6 +1844,8 @@ main :: proc() {
 		wrap_text_targets        = app.wrap_targets[:],
 		selectable_text_targets  = app.selectable_targets[:],
 		field_styles             = app.field_styles[:],
+		// #40 Unified Composer: transparent seamless ID_COMPOSER_FIELD
+		field_editing_colors     = app.composer_field_colors[:],
 		masked_fields            = app.masked_fields[:],
 		text_placeholders        = app.placeholders[:],
 		text_links               = app.text_links[:],

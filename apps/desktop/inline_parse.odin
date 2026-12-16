@@ -363,10 +363,10 @@ detect_composer_token :: proc(text: string, caret: int) -> (kind: Autocomplete_K
 				return .Channel, i, text[i + 1:c]
 			}
 			return .None, -1, ""
-		// #36 Admin Tabs & Custom Emoji: :slug: autocomplete trigger
+		// #36 Admin Tabs & Custom Emoji + #40 Unified Composer: :slug: autocomplete trigger
 		case ':':
 			if i == 0 || text[i - 1] == ' ' || text[i - 1] == '\n' {
-				if c - (i + 1) >= 1 && strings.index_byte(text[i + 1:c], ':') < 0 {
+				if strings.index_byte(text[i + 1:c], ':') < 0 {
 					return .Emoji, i, text[i + 1:c]
 				}
 			}
@@ -381,6 +381,9 @@ refresh_composer_autocomplete :: proc(app: ^Desktop_App) {
 	app.ac_kind = .None
 	app.ac_count = 0
 	app.ac_token_at = -1
+	// #40 Unified Composer: clear previous frame's autocomplete label/insert buffers so shorter rows never show stale tail bytes.
+	app.ac_labels = {}
+	app.ac_inserts = {}
 	if !app.signed_in || !app.composer_focused {
 		return
 	}
@@ -439,7 +442,7 @@ refresh_composer_autocomplete :: proc(app: ^Desktop_App) {
 			}
 		}
 		sync.mutex_unlock(&app.client_state.mu)
-	// #36 Admin Tabs & Custom Emoji: :slug: autocomplete
+	// #36 Admin Tabs & Custom Emoji + #40 Unified Composer: :slug: autocomplete
 	case .Emoji:
 		items := cemoji_collect_sorted(app, context.temp_allocator)
 		for ce in items {
@@ -453,5 +456,6 @@ refresh_composer_autocomplete :: proc(app: ^Desktop_App) {
 				app.ac_count += 1
 			}
 		}
+		composer_append_standard_emoji_ac(app, q)
 	}
 }

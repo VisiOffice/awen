@@ -22,6 +22,10 @@ IMG_ICON_FORWARD    :: u64(11)
 IMG_ICON_MORE       :: u64(12)
 // Preferences Modal
 IMG_ICON_GEAR       :: u64(13)
+// #40 Unified Composer
+IMG_ICON_SEND       :: u64(14)
+IMG_ICON_SMILE      :: u64(15)
+IMG_ICON_AT         :: u64(16)
 
 // Clean filled/stroked 20x20 Lucide-style SVGs rasterized and tinted by Dagda's SVG engine.
 @(private = "file")
@@ -116,6 +120,27 @@ SVG_GEAR_STR :: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" wid
 	`d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>` +
 	`</svg>`
 
+// #40 Unified Composer
+@(private = "file")
+SVG_SEND_STR :: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24">` +
+	`<path fill="#ffffff" stroke="none" ` +
+	`d="M3.4 20.4l17.45-7.48a1 1 0 0 0 0-1.84L3.4 3.6a1 1 0 0 0-1.39.91L2 9.12c0 .5.37.93.87.99L16.5 12 2.87 13.88c-.5.07-.87.5-.87 1l.01 4.61a1 1 0 0 0 1.39.91z"/>` +
+	`</svg>`
+
+@(private = "file")
+SVG_SMILE_STR :: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24">` +
+	`<circle fill="none" stroke="#ffffff" stroke-width="2.0" cx="12" cy="12" r="9.5"/>` +
+	`<path fill="none" stroke="#ffffff" stroke-width="2.0" stroke-linecap="round" stroke-linejoin="round" d="M8.5 14.5s1.4 2 3.5 2 3.5-2 3.5-2"/>` +
+	`<circle fill="#ffffff" stroke="none" cx="9" cy="9.5" r="1.35"/>` +
+	`<circle fill="#ffffff" stroke="none" cx="15" cy="9.5" r="1.35"/>` +
+	`</svg>`
+
+@(private = "file")
+SVG_AT_STR :: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24">` +
+	`<circle fill="none" stroke="#ffffff" stroke-width="2.1" cx="12" cy="12" r="4"/>` +
+	`<path fill="none" stroke="#ffffff" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8"/>` +
+	`</svg>`
+
 // Populates the reserved trailing slots of app.dagda_images with monochrome SVG icons.
 register_ui_svg_icons :: proc(app: ^Desktop_App) {
 	base := MAX_CACHED_IMAGES
@@ -135,6 +160,10 @@ register_ui_svg_icons :: proc(app: ^Desktop_App) {
 	app.dagda_images[base + 11] = {id = IMG_ICON_MORE,       format = .SVG, bytes = transmute([]byte)string(SVG_MORE_STR)}
 	// Preferences Modal
 	app.dagda_images[base + 12] = {id = IMG_ICON_GEAR,       format = .SVG, bytes = transmute([]byte)string(SVG_GEAR_STR)}
+	// #40 Unified Composer
+	app.dagda_images[base + 13] = {id = IMG_ICON_SEND,       format = .SVG, bytes = transmute([]byte)string(SVG_SEND_STR)}
+	app.dagda_images[base + 14] = {id = IMG_ICON_SMILE,      format = .SVG, bytes = transmute([]byte)string(SVG_SMILE_STR)}
+	app.dagda_images[base + 15] = {id = IMG_ICON_AT,         format = .SVG, bytes = transmute([]byte)string(SVG_AT_STR)}
 }
 
 // Emits a crisp monochrome tinted SVG icon element (non-interactive; safe to layer over buttons).

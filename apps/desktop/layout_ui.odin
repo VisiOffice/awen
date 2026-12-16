@@ -851,6 +851,8 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 		reset_msg_hover_state(app)
 		app.popovers[4] = {}
 		app.scroll_containers[0] = {}
+		// #40 Unified Composer: restore default field_focus_border when signed out
+		sync_composer_field_colors(app)
 		build_signin_screen(app, &c, win, top_y)
 		// Preferences Modal: render LAST so overlay sits on top even on sign-in screen
 		if app.prefs.open {
@@ -1430,12 +1432,15 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 	pending_n := pending_attachments_count_for_channel(app, active_cid)
 	pending_h := pending_n > 0 ? PENDING_BAR_H : f32(0)
 
+	// #40 Unified Composer: dynamic auto-growing composer height
+	comp_h := compute_composer_total_height(app, main_w)
+
 	// Hover Pill: full-width timeline viewport so hovered row highlights span edge-to-edge.
 	tl_vp := dagda.Rect{
 		x      = main_x,
 		y      = tl_top + 4,
 		width  = main_w,
-		height = max(win.height - COMPOSER_H - edit_bar_h - pending_h - typing_h - tl_top - 10, 120),
+		height = max(win.height - comp_h - edit_bar_h - pending_h - typing_h - tl_top - 10, 120),
 	}
 
 	is_compact_density := prefs_density(app) == .Compact
@@ -1930,8 +1935,9 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 		})
 	}
 
-	// 4. Stacked Composer Aux Strips (Edit Banner + Pending Attachments + Typing Indicator) + Composer Bar.
-	comp_y := win.height - COMPOSER_H
+	// 4. Stacked Composer Aux Strips (Edit Banner + Pending Attachments + Typing Indicator) + Unified Composer Card.
+	// #40 Unified Composer
+	comp_y := win.height - comp_h
 	above_comp_y := comp_y
 	if is_editing {
 		above_comp_y -= EDIT_BANNER_H
@@ -1964,47 +1970,7 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 		app.placeholders[2].text = "Message channel…"
 	}
 
-	add_rect(app, &c, ID_BG_COMPOSER, "composer.bg", {main_x, comp_y, main_w, COMPOSER_H}, t.bg_header)
-	add_rect(app, &c, ID_DIVIDER_COMPOSER, "composer.divider", {main_x, comp_y, main_w, 1}, t.border)
-
-	// Icon buttons draw background .Rectangle + .Image SVG FIRST, then transparent .Button ON TOP
-	// so clicking dead-center on the icon always hits .Button (Dagda actions_for(.Image) == {}).
-	comp_clear := dagda.Color{0, 0, 0, 0}
-	comp_glass_hover := dagda.Color{255, 255, 255, 22} if t.is_dark else dagda.Color{15, 23, 42, 16}
-	attach_rect := dagda.Rect{main_x + 16, comp_y + 14, 42, 44}
-	add_rect(app, &c, ID_COMPOSER_ATTACH_BG, "composer.attach_bg", attach_rect, t.bg_surface, t.border, 1, 8)
-	add_svg_icon(app, &c, ID_COMPOSER_ATTACH_ICON, "composer.attach_icon", IMG_ICON_PLUS, {main_x + 29, comp_y + 28, 16, 16}, t.text_secondary)
-	add_button(app, &c, ID_COMPOSER_ATTACH, "composer.attach", "", attach_rect, {
-		fill = comp_clear, hover = comp_glass_hover, border = comp_clear, text = comp_clear, corner_radius = 8, font_size = 16,
-	})
-	if tip_n < MAX_TOOLTIPS {
-		app.tooltips[tip_n] = {id = ID_COMPOSER_ATTACH, text = "Attach file (Ctrl+U)" when ODIN_OS != .Darwin else "Attach file (⌘U)"}
-		tip_n += 1
-	}
-	// #34 Search, Schedule, Forward & Drafts: subtle Schedule button beside Send
-	add_el(app, &c, {info = {id = ID_COMPOSER_FIELD, role = "composer.input"}, kind = .Label, text = app.composer_text, bounds = {main_x + 66, comp_y + 14, max(main_w - 216, 120), 44}})
-	sched_open := app.right_panel == .Scheduled
-	sched_rect := dagda.Rect{main_x + main_w - 142, comp_y + 14, 44, 44}
-	add_rect(app, &c, ID_COMPOSER_SCHED_BG, "composer.schedule_bg", sched_rect, sched_open ? t.accent_soft : t.bg_surface, sched_open ? t.accent : t.border, 1, 8)
-	add_svg_icon(app, &c, ID_COMPOSER_SCHED_ICON, "composer.schedule_icon", IMG_ICON_CLOCK, {main_x + main_w - 128, comp_y + 28, 16, 16}, sched_open ? t.accent_hover : t.text_secondary)
-	add_button(app, &c, ID_COMPOSER_SCHEDULE, "composer.schedule", "", sched_rect, {
-		fill          = comp_clear,
-		hover         = comp_glass_hover,
-		border        = comp_clear,
-		text          = comp_clear,
-		corner_radius = 8,
-		font_size     = 15,
-	})
-	if tip_n < MAX_TOOLTIPS {
-		app.tooltips[tip_n] = {id = ID_COMPOSER_SCHEDULE, text = "Schedule message for later"}
-		tip_n += 1
-	}
-	send_lbl := is_editing ? "Save" : "Send"
-	add_button(app, &c, ID_COMPOSER_SEND, "composer.send", send_lbl, {main_x + main_w - 90, comp_y + 14, 74, 44}, {
-		fill = t.accent, hover = t.accent_hover, border = t.accent, text = {255, 255, 255, 255}, corner_radius = 8, font_size = 13,
-	})
-	// #35 Formatting, Block Markdown & Hotkeys
-	build_composer_formatting_strip(app, &c, &tip_n, main_x, comp_y, main_w, is_editing)
+	build_unified_composer(app, &c, &tip_n, main_x, comp_y, main_w, pending_n, is_editing)
 
 	// 5. Caret-anchored /, @, # Autocomplete Popover (#346).
 	refresh_composer_autocomplete(app)

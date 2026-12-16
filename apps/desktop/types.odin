@@ -34,8 +34,8 @@ TRAY_ICON_SZ  :: 24
 
 // Fixed capacities for Dagda's borrowed App slices (host-thread refreshed in build_canvas).
 MAX_RAIL_WORKSPACES         :: 9
-// Hover Pill (+3 icons) + Preferences Modal (+1 gear icon)
-NUM_UI_ICONS                :: 13
+// Hover Pill (+3 icons) + Preferences Modal (+1 gear icon) + #40 Unified Composer (+3 icons)
+NUM_UI_ICONS                :: 16
 MAX_TOOLTIPS                :: 36
 MAX_ADMIN_AGENTS            :: 16
 MAX_DM_PICKER_ROWS          :: 32
@@ -923,6 +923,8 @@ Desktop_App :: struct {
 	wrap_targets:      [MAX_WRAP]dagda.Object_Id,
 	selectable_targets:[MAX_SELECTABLE]dagda.Object_Id,
 	field_styles:      [20]dagda.Field_Style,
+	// #40 Unified Composer: per-field seamless transparent styling for ID_COMPOSER_FIELD
+	composer_field_colors: [1]sdlhost.Field_Editing_Colors,
 	masked_fields:     [1]dagda.Masked_Field,
 	placeholders:      [20]sdlhost.Text_Placeholder,
 	text_links:        [MAX_TEXT_LINKS]dagda.Text_Link,
