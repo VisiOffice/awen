@@ -51,6 +51,18 @@ struct MessageApprovalLabel: View {
     }
 }
 
+struct ProactiveMessageBadge: View {
+    var body: some View {
+        Text("unprompted")
+            .font(.caption2.weight(.medium))
+            .padding(.horizontal, 6)
+            .padding(.vertical, 1)
+            .background(Color.secondary.opacity(0.16), in: Capsule())
+            .foregroundStyle(.secondary)
+            .accessibilityLabel("Unprompted agent message")
+    }
+}
+
 // MARK: - Live Agent Status Bar
 
 struct AgentLiveStatusBar: View {
@@ -339,6 +351,305 @@ struct AgentDraftCardView: View {
         } catch {
             actionError = error.localizedDescription
         }
+    }
+}
+
+// MARK: - Agent Suggestion Card
+
+struct AgentSuggestionCardView: View {
+    @Environment(AppStore.self) private var store
+    let suggestion: AgentSuggestion
+    var showThreadLink: Bool = false
+    var onInspectAgent: ((Actor) -> Void)?
+    var onOpenThread: ((String) -> Void)?
+
+    @State private var busyAction: BusyAction?
+    @State private var actionError: String?
+
+    private enum BusyAction {
+        case accept
+        case dismiss
+    }
+
+    private var agent: Actor? {
+        store.actorsById[suggestion.agentActorId]
+    }
+
+    private var displayName: String {
+        agent?.displayName ?? suggestion.agentActorId
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top, spacing: 10) {
+                Button {
+                    inspectAgent()
+                } label: {
+                    Circle()
+                        .fill(Color.cyan.opacity(0.22))
+                        .frame(width: 32, height: 32)
+                        .overlay(
+                            Image(systemName: "cpu")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.cyan)
+                        )
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Inspect \(displayName)")
+
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Button {
+                            inspectAgent()
+                        } label: {
+                            Text(displayName)
+                                .font(.subheadline.bold())
+                                .foregroundStyle(.primary)
+                        }
+                        .buttonStyle(.plain)
+
+                        AgentAIBadge()
+
+                        HStack(spacing: 3) {
+                            Image(systemName: "sparkles")
+                                .font(.system(size: 9, weight: .semibold))
+                            Text("Suggestion")
+                                .font(.caption2.weight(.semibold))
+                        }
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Color.purple.opacity(0.2), in: Capsule())
+                        .foregroundStyle(.purple)
+
+                        Spacer(minLength: 4)
+
+                        if suggestion.createdAt > 0 {
+                            Text(Date(timeIntervalSince1970: TimeInterval(suggestion.createdAt)), style: .time)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
+                    if showThreadLink, let rootId = suggestion.normalizedThreadRootId, let onOpenThread {
+                        Button {
+                            onOpenThread(rootId)
+                        } label: {
+                            Label("In thread", systemImage: "bubble.right")
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+
+            if let actionError {
+                Text(actionError)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+            }
+
+            Text(suggestion.summary)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.primary)
+                .textSelection(.enabled)
+
+            if !suggestion.proposedAction.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("PROPOSED ACTION")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    Text(.init(suggestion.proposedAction))
+                        .font(.subheadline)
+                        .foregroundStyle(.primary)
+                        .textSelection(.enabled)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(10)
+                .background(Color.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(Color.white.opacity(0.1), lineWidth: 1)
+                )
+            }
+
+            if store.canResolveDrafts {
+                HStack(spacing: 8) {
+                    Button {
+                        Task { await performAccept() }
+                    } label: {
+                        if busyAction == .accept {
+                            ProgressView()
+                                .controlSize(.small)
+                        } else {
+                            HStack(spacing: 4) {
+                                Image(systemName: "checkmark")
+                                Text("Do it")
+                            }
+                            .font(.caption.weight(.semibold))
+                            .lineLimit(1)
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.green)
+                    .controlSize(.small)
+                    .disabled(busyAction != nil)
+
+                    Button {
+                        Task { await performDismiss() }
+                    } label: {
+                        if busyAction == .dismiss {
+                            ProgressView()
+                                .controlSize(.small)
+                        } else {
+                            HStack(spacing: 4) {
+                                Image(systemName: "xmark")
+                                Text("Not now")
+                            }
+                            .font(.caption.weight(.medium))
+                            .lineLimit(1)
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(.primary)
+                    .controlSize(.small)
+                    .disabled(busyAction != nil)
+
+                    Spacer()
+                }
+            }
+        }
+        .padding(12)
+        .background(Color.purple.opacity(0.08), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(Color.purple.opacity(0.42), lineWidth: 1)
+        )
+    }
+
+    private func inspectAgent() {
+        if let agent {
+            if let onInspectAgent {
+                onInspectAgent(agent)
+            } else {
+                store.inspectedAgent = agent
+            }
+        }
+    }
+
+    private func handleSuggestionError(_ error: Error) {
+        if case let AwenAPIError.httpError(status, message) = error {
+            let lower = message.lowercased()
+            if status == 409 {
+                if lower.contains("expired") {
+                    store.removeStaleSuggestion(id: suggestion.id, channelId: suggestion.channelId)
+                    store.showNotice("That suggestion has expired.")
+                    return
+                }
+                if lower.contains("already resolved") {
+                    store.removeStaleSuggestion(id: suggestion.id, channelId: suggestion.channelId)
+                    store.showNotice("That suggestion was already handled.")
+                    return
+                }
+                if lower.contains("paused") {
+                    actionError = "This agent is currently paused. Resume it before running this suggestion."
+                    return
+                }
+                actionError = message
+                return
+            }
+            if status == 403 {
+                actionError = lower.contains("no longer a member")
+                    ? "This agent is no longer a member of this channel."
+                    : "You don't have permission to resolve this suggestion."
+                return
+            }
+            if status == 404 {
+                store.removeStaleSuggestion(id: suggestion.id, channelId: suggestion.channelId)
+                return
+            }
+        }
+        actionError = error.localizedDescription
+    }
+
+    private func performAccept() async {
+        actionError = nil
+        busyAction = .accept
+        defer { busyAction = nil }
+        do {
+            _ = try await store.acceptSuggestion(suggestion)
+        } catch {
+            handleSuggestionError(error)
+        }
+    }
+
+    private func performDismiss() async {
+        actionError = nil
+        busyAction = .dismiss
+        defer { busyAction = nil }
+        do {
+            try await store.dismissSuggestion(suggestion)
+        } catch {
+            handleSuggestionError(error)
+        }
+    }
+}
+
+struct AcceptedSuggestionRowView: View {
+    @Environment(AppStore.self) private var store
+    let notice: AcceptedSuggestionNotice
+    var onInspectAgent: ((Actor) -> Void)?
+
+    private var agent: Actor? {
+        store.actorsById[notice.agentActorId]
+    }
+
+    private var displayName: String {
+        agent?.displayName ?? notice.agentActorId
+    }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "sparkles")
+                .font(.caption)
+                .foregroundStyle(.purple)
+
+            Button {
+                if let agent {
+                    if let onInspectAgent {
+                        onInspectAgent(agent)
+                    } else {
+                        store.inspectedAgent = agent
+                    }
+                }
+            } label: {
+                Text("\(displayName) will work on: \(notice.summary)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+            }
+            .buttonStyle(.plain)
+
+            Spacer(minLength: 4)
+
+            Button {
+                store.dismissAcceptedSuggestionNotice(id: notice.id, channelId: notice.channelId)
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Dismiss notice")
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(Color.purple.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(Color.purple.opacity(0.24), lineWidth: 1)
+        )
     }
 }
 

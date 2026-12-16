@@ -13,6 +13,7 @@ struct AgentProfileSheetView: View {
     @State private var isTogglingPause = false
     @State private var showEditSheet = false
     @State private var automationCount: Int?
+    @State private var channelOverrideCount: Int?
 
     private var profile: AgentProfile? {
         store.agentProfilesById[agent.id]
@@ -273,6 +274,22 @@ struct AgentProfileSheetView: View {
                         .disabled(isTogglingPause)
 
                         NavigationLink {
+                            AgentChannelAutonomyView(agent: agent) { count in
+                                channelOverrideCount = count
+                            }
+                        } label: {
+                            HStack {
+                                Label("Channel Autonomy", systemImage: "number.circle")
+                                Spacer()
+                                if let channelOverrideCount, channelOverrideCount > 0 {
+                                    Text("\(channelOverrideCount) override\(channelOverrideCount == 1 ? "" : "s")")
+                                        .font(.subheadline)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+
+                        NavigationLink {
                             AgentAutomationsView(agent: agent) { count in
                                 automationCount = count
                             }
@@ -328,6 +345,9 @@ struct AgentProfileSheetView: View {
         }
         if canManage, let list = try? await store.listAutomations(agentActorId: agent.id) {
             automationCount = list.count
+        }
+        if canManage, let autonomyList = try? await store.listAgentAutonomy(actorId: agent.id) {
+            channelOverrideCount = autonomyList.overrides.count
         }
     }
 
@@ -1163,6 +1183,198 @@ struct AgentAutomationFormSheet: View {
             }
             onSaved(saved)
             dismiss()
+        } catch {
+            errorText = error.localizedDescription
+        }
+    }
+}
+
+// MARK: - Per-Channel Autonomy Overrides
+
+struct AgentChannelAutonomyView: View {
+    @Environment(AppStore.self) private var store
+    let agent: Actor
+    var onOverrideCountChanged: ((Int) -> Void)?
+
+    @State private var overridesByChannelId: [String: String] = [:]
+    @State private var privateMemberChannelIds: Set<String> = []
+    @State private var profileAutonomy: String = AgentAutonomy.onRequest.rawValue
+    @State private var isLoading = false
+    @State private var savingChannelId: String?
+    @State private var errorText: String?
+
+    private var candidateChannels: [Channel] {
+        store.channels
+            .filter { ch in
+                guard (ch.archivedAt ?? 0) == 0 else { return false }
+                if ch.kind == "public" { return true }
+                if ch.kind == "private" {
+                    return privateMemberChannelIds.contains(ch.id) || overridesByChannelId[ch.id] != nil
+                }
+                return overridesByChannelId[ch.id] != nil
+            }
+            .sorted { a, b in
+                let aHas = overridesByChannelId[a.id] != nil
+                let bHas = overridesByChannelId[b.id] != nil
+                if aHas != bHas { return aHas }
+                return a.name.localizedCaseInsensitiveCompare(b.name) == .orderedAscending
+            }
+    }
+
+    var body: some View {
+        Group {
+            if isLoading && candidateChannels.isEmpty {
+                ProgressView("Loading channel autonomy…")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if candidateChannels.isEmpty && errorText == nil {
+                ContentUnavailableView(
+                    "No Channels",
+                    systemImage: "number.circle",
+                    description: Text("Add \(agent.displayName) to a channel to customize how proactive it is per channel.")
+                )
+            } else {
+                List {
+                    if let errorText {
+                        Section {
+                            Label(errorText, systemImage: "exclamationmark.triangle.fill")
+                                .font(.footnote)
+                                .foregroundStyle(.red)
+                        }
+                    }
+
+                    Section {
+                        ForEach(candidateChannels) { ch in
+                            channelRow(ch)
+                        }
+                    } header: {
+                        Text("Channels (\(candidateChannels.count))")
+                    } footer: {
+                        Text("Profile default is \(AgentAutonomy.displayName(for: profileAutonomy)). Choose an option below to override how proactive \(agent.displayName) is in a specific channel.")
+                    }
+                }
+                .tint(.primary)
+            }
+        }
+        .navigationTitle("Channel Autonomy")
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        #endif
+        .task {
+            await load()
+        }
+        .refreshable {
+            await load()
+        }
+    }
+
+    @ViewBuilder
+    private func channelRow(_ ch: Channel) -> some View {
+        let currentOverride = overridesByChannelId[ch.id] ?? ""
+        let effective = currentOverride.isEmpty ? profileAutonomy : currentOverride
+        let isSaving = savingChannelId == ch.id
+
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Image(systemName: ch.isPrivate ? "lock.fill" : "number")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Text(ch.name)
+                    .font(.subheadline.bold())
+                if !currentOverride.isEmpty {
+                    Text("Override")
+                        .font(.caption2.weight(.semibold))
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1)
+                        .background(Color.purple.opacity(0.2), in: Capsule())
+                        .foregroundStyle(.purple)
+                }
+                Spacer()
+                if isSaving {
+                    ProgressView()
+                        .controlSize(.small)
+                }
+            }
+
+            HStack {
+                Text("Effective: \(AgentAutonomy.displayName(for: effective))")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Picker(
+                    "Autonomy",
+                    selection: Binding(
+                        get: { overridesByChannelId[ch.id] ?? "" },
+                        set: { newValue in
+                            Task { await updateAutonomy(channelId: ch.id, nextValue: newValue) }
+                        }
+                    )
+                ) {
+                    Text("Default (\(AgentAutonomy.displayName(for: profileAutonomy)))").tag("")
+                    ForEach(AgentAutonomy.allCases) { opt in
+                        Text(opt.displayName).tag(opt.rawValue)
+                    }
+                }
+                .pickerStyle(.menu)
+                .labelsHidden()
+                .disabled(isSaving || agent.isRevoked)
+            }
+        }
+        .padding(.vertical, 2)
+    }
+
+    private func load() async {
+        isLoading = true
+        errorText = nil
+        defer { isLoading = false }
+        if let prof = store.agentProfilesById[agent.id] {
+            profileAutonomy = prof.autonomy
+        }
+        do {
+            let list = try await store.listAgentAutonomy(actorId: agent.id)
+            profileAutonomy = list.profileAutonomy
+            var map: [String: String] = [:]
+            for ov in list.overrides {
+                map[ov.channelId] = ov.autonomy
+            }
+            overridesByChannelId = map
+            onOverrideCountChanged?(map.count)
+        } catch {
+            errorText = error.localizedDescription
+        }
+
+        let privateChannels = store.channels.filter { ($0.archivedAt ?? 0) == 0 && $0.kind == "private" }
+        var memberIds: Set<String> = []
+        await withTaskGroup(of: (String, Bool).self) { group in
+            for ch in privateChannels {
+                group.addTask {
+                    let members = (try? await store.listChannelMembersDirect(channelId: ch.id)) ?? []
+                    return (ch.id, members.contains(where: { $0.actor.id == agent.id }))
+                }
+            }
+            for await (cid, isMember) in group {
+                if isMember { memberIds.insert(cid) }
+            }
+        }
+        privateMemberChannelIds = memberIds
+    }
+
+    private func updateAutonomy(channelId: String, nextValue: String) async {
+        savingChannelId = channelId
+        errorText = nil
+        defer { savingChannelId = nil }
+        do {
+            let resp = try await store.setAgentChannelAutonomy(
+                actorId: agent.id,
+                channelId: channelId,
+                autonomy: nextValue.isEmpty ? nil : nextValue
+            )
+            profileAutonomy = resp.profileAutonomy
+            if let ov = resp.override, !ov.isEmpty {
+                overridesByChannelId[channelId] = ov
+            } else {
+                overridesByChannelId.removeValue(forKey: channelId)
+            }
+            onOverrideCountChanged?(overridesByChannelId.count)
         } catch {
             errorText = error.localizedDescription
         }
