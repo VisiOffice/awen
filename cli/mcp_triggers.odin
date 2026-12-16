@@ -1,5 +1,6 @@
 package cli
 
+import "base:runtime"
 import "core:encoding/json"
 import "core:fmt"
 import "core:math"
@@ -14,8 +15,11 @@ import "core:time"
 import "awen:protocol"
 
 DEFAULT_MCP_TRIGGER_WAIT_SECS :: i64(30)
-MAX_MCP_TRIGGER_WAIT_SECS :: i64(60)
-MAX_CLIENT_HEADER_CHARS :: 64
+MAX_MCP_TRIGGER_WAIT_SECS     :: i64(60)
+MAX_CLIENT_HEADER_CHARS       :: 64
+DEFAULT_MCP_RPC_TIMEOUT       :: 30 * time.Second
+MCP_LONG_POLL_TIMEOUT_BUFFER  :: 15 * time.Second
+MCP_CLIENT_REPORT_TIMEOUT     :: 2 * time.Second
 
 // Sanitizes a client identifier for safe inclusion in the `X-Awen-Client` HTTP header.
 sanitize_client_header :: proc(raw: string, allocator := context.temp_allocator) -> string {
@@ -26,7 +30,7 @@ sanitize_client_header :: proc(raw: string, allocator := context.temp_allocator)
 	b := strings.builder_make(0, min(len(trimmed), MAX_CLIENT_HEADER_CHARS * 4), allocator)
 	count := 0
 	for r in trimmed {
-		if r < 0x20 || r == 0x7f {
+		if r < 0x20 || (r >= 0x7f && r <= 0x9f) {
 			continue
 		}
 		if count >= MAX_CLIENT_HEADER_CHARS {
@@ -87,6 +91,9 @@ client_request_cancellable :: proc(
 	if request_handle_is_cancelled(handle) {
 		return 0, "", "request cancelled", true
 	}
+	if !is_safe_http_path(path) {
+		return 0, "", "invalid characters in request path", false
+	}
 
 	sock, derr := net.dial_tcp(c.host, c.port)
 	if derr != nil {
@@ -116,9 +123,8 @@ client_request_cancellable :: proc(
 		net.close(sock)
 	}
 
-	if recv_timeout > 0 {
-		_ = net.set_option(sock, .Receive_Timeout, recv_timeout)
-	}
+	effective_timeout := recv_timeout if recv_timeout > 0 else DEFAULT_MCP_RPC_TIMEOUT
+	_ = net.set_option(sock, .Receive_Timeout, effective_timeout)
 
 	auth_hdr := fmt.tprintf("Authorization: Bearer %s\r\n", c.token) if c.token != "" else ""
 	clean_client := sanitize_client_header(c.client_name, context.temp_allocator)
@@ -143,9 +149,16 @@ client_request_cancellable :: proc(
 
 	raw := make([dynamic]byte, 0, 4096, allocator)
 	tmp: [4096]byte
+	timed_out := false
 	for {
 		n, rerr := net.recv_tcp(sock, tmp[:])
-		if rerr != nil || n <= 0 {
+		if rerr != nil {
+			if rerr == .Timeout {
+				timed_out = true
+			}
+			break
+		}
+		if n <= 0 {
 			break
 		}
 		append(&raw, ..tmp[:n])
@@ -153,6 +166,9 @@ client_request_cancellable :: proc(
 
 	if request_handle_is_cancelled(handle) {
 		return 0, "", "request cancelled", true
+	}
+	if timed_out && len(raw) == 0 {
+		return 0, "", "request timed out", false
 	}
 
 	text := string(raw[:])
@@ -228,7 +244,8 @@ execute_mcp_trigger_tool :: proc(
 			return true, mcp_json_err(werr), true, false
 		}
 		path := fmt.tprintf("/v1/agents/me/triggers?wait=%d", wait_secs)
-		status, body, err, was_cancelled := client_request_cancellable(client, "GET", path, "", handle)
+		poll_timeout := time.Duration(wait_secs) * time.Second + MCP_LONG_POLL_TIMEOUT_BUFFER
+		status, body, err, was_cancelled := client_request_cancellable(client, "GET", path, "", handle, poll_timeout)
 		if was_cancelled {
 			return true, "", false, true
 		}
@@ -267,7 +284,7 @@ execute_mcp_trigger_tool :: proc(
 		status, body, err, was_cancelled := client_request_cancellable(
 			client,
 			"POST",
-			fmt.tprintf("/v1/agents/me/triggers/%s/ack", url_encode_query(id)),
+			fmt.tprintf("/v1/agents/me/triggers/%s/ack", url_encode_path_segment(id)),
 			string(pb),
 			handle,
 		)
@@ -300,7 +317,7 @@ execute_mcp_trigger_tool :: proc(
 		status, body, err, was_cancelled := client_request_cancellable(
 			client,
 			"POST",
-			fmt.tprintf("/v1/channels/%s/messages", ch),
+			fmt.tprintf("/v1/channels/%s/messages", url_encode_path_segment(ch)),
 			string(pb),
 			handle,
 		)
@@ -325,19 +342,23 @@ Mcp_Inflight :: struct {
 }
 
 Mcp_Server :: struct {
-	client:        Client,
-	stdout_mu:     sync.Mutex,
-	state_mu:      sync.Mutex,
-	done_cond:     sync.Cond,
-	client_name:   string,
-	in_flight:     map[string]^Mcp_Inflight, // key: id_json
-	active_calls:  int,
-	shutting_down: bool,
+	client:                   Client,
+	stdout_mu:                sync.Mutex,
+	state_mu:                 sync.Mutex,
+	done_cond:                sync.Cond,
+	client_name:              string,
+	client_name_from_env:     bool,
+	client_identity_reported: bool,
+	out_file:                 ^os.File, // defaults to os.stdout when nil
+	in_flight:                map[string]^Mcp_Inflight, // key: id_json
+	active_calls:             int,
+	shutting_down:            bool,
 }
 
 @(private)
 Mcp_Call_Job :: struct {
 	srv:       ^Mcp_Server,
+	allocator: runtime.Allocator,
 	client:    Client,
 	id_json:   string,
 	tool_name: string,
@@ -348,6 +369,8 @@ Mcp_Call_Job :: struct {
 mcp_server_init :: proc(srv: ^Mcp_Server, client: Client) {
 	srv.client = client
 	srv.client_name = sanitize_client_header(client.client_name, context.allocator)
+	srv.client_name_from_env = srv.client_name != ""
+	srv.client_identity_reported = false
 	srv.in_flight = make(map[string]^Mcp_Inflight)
 }
 
@@ -362,8 +385,28 @@ mcp_write_line :: proc(srv: ^Mcp_Server, line: string) {
 	}
 	sync.mutex_lock(&srv.stdout_mu)
 	defer sync.mutex_unlock(&srv.stdout_mu)
+	target := srv.out_file if srv.out_file != nil else os.stdout
+	if target == nil {
+		return
+	}
 	out := strings.concatenate({line, "\n"}, context.temp_allocator)
-	_, _ = os.write_string(os.stdout, out)
+	data := transmute([]byte)out
+	written := 0
+	for written < len(data) {
+		n, err := os.write(target, data[written:])
+		if n > 0 {
+			written += n
+		}
+		if err != nil {
+			if err == .Short_Write && n > 0 {
+				continue
+			}
+			break
+		}
+		if n <= 0 {
+			break
+		}
+	}
 }
 
 @(private)
@@ -429,7 +472,18 @@ mcp_report_client_identity :: proc(srv: ^Mcp_Server, client_name: string) {
 	}
 	// Best-effort quick report so server records client identity immediately on MCP initialize.
 	// Errors are intentionally ignored so `initialize` never fails if the server is temporarily unreachable.
-	_, _, _, _ = client_request_cancellable(c, "POST", "/v1/agents/me/client", string(pb), nil, 2 * time.Second)
+	_, _, _, _ = client_request_cancellable(c, "POST", "/v1/agents/me/client", string(pb), nil, MCP_CLIENT_REPORT_TIMEOUT)
+}
+
+@(private)
+mcp_clear_client_identity :: proc(srv: ^Mcp_Server) {
+	if srv.client.token == "" {
+		return
+	}
+	c := srv.client
+	c.client_name = "" // Omit X-Awen-Client so we never re-record right before clearing.
+	// Best-effort quick clear on clean shutdown (stdin EOF).
+	_, _, _, _ = client_request_cancellable(c, "DELETE", "/v1/agents/me/client", "", nil, MCP_CLIENT_REPORT_TIMEOUT)
 }
 
 @(private)
@@ -480,18 +534,22 @@ mcp_tool_call_worker :: proc(job: ^Mcp_Call_Job) {
 	if cur, exists := srv.in_flight[job.id_json]; exists && cur == job.inflight {
 		delete_key(&srv.in_flight, job.id_json)
 	}
+	sync.mutex_unlock(&srv.state_mu)
+
+	alloc := job.allocator
+	delete(job.client.client_name, alloc)
+	delete(job.id_json, alloc)
+	delete(job.tool_name, alloc)
+	delete(job.args_json, alloc)
+	free(job.inflight, alloc)
+	free(job, alloc)
+
+	sync.mutex_lock(&srv.state_mu)
 	srv.active_calls -= 1
 	if srv.active_calls <= 0 {
 		sync.cond_broadcast(&srv.done_cond)
 	}
 	sync.mutex_unlock(&srv.state_mu)
-
-	delete(job.client.client_name)
-	delete(job.id_json)
-	delete(job.tool_name)
-	delete(job.args_json)
-	free(job.inflight)
-	free(job)
 }
 
 @(private)
@@ -508,6 +566,9 @@ mcp_dispatch_tool_call :: proc(srv: ^Mcp_Server, id_json: string, tool_name: str
 
 	sync.mutex_lock(&srv.state_mu)
 	current_client_name := strings.clone(srv.client_name, context.allocator)
+	if current_client_name != "" && srv.client.token != "" {
+		srv.client_identity_reported = true
+	}
 	owned_id := strings.clone(id_json, context.allocator)
 	inflight := new(Mcp_Inflight)
 	inflight.id_json = owned_id
@@ -524,6 +585,7 @@ mcp_dispatch_tool_call :: proc(srv: ^Mcp_Server, id_json: string, tool_name: str
 
 	job := new(Mcp_Call_Job)
 	job.srv = srv
+	job.allocator = context.allocator
 	job.client = srv.client
 	job.client.client_name = current_client_name
 	job.id_json = owned_id
@@ -574,19 +636,25 @@ mcp_handle_line_async :: proc(srv: ^Mcp_Server, line: string) {
 
 	switch method {
 	case "initialize":
-		reported := mcp_extract_initialize_client_name(obj)
-		if reported != "" {
-			sync.mutex_lock(&srv.state_mu)
-			delete(srv.client_name)
-			srv.client_name = strings.clone(reported, context.allocator)
-			sync.mutex_unlock(&srv.state_mu)
-		} else {
-			sync.mutex_lock(&srv.state_mu)
+		init_name := mcp_extract_initialize_client_name(obj)
+		reported := ""
+		sync.mutex_lock(&srv.state_mu)
+		if srv.client_name_from_env {
+			// Explicit AWEN_CLIENT_NAME overrides MCP clientInfo.name.
 			reported = strings.clone(srv.client_name, context.temp_allocator)
-			sync.mutex_unlock(&srv.state_mu)
+		} else if init_name != "" {
+			delete(srv.client_name)
+			srv.client_name = strings.clone(init_name, context.allocator)
+			reported = init_name
+		} else if srv.client_name != "" {
+			reported = strings.clone(srv.client_name, context.temp_allocator)
 		}
-		if reported != "" {
+		sync.mutex_unlock(&srv.state_mu)
+		if reported != "" && srv.client.token != "" {
 			mcp_report_client_identity(srv, reported)
+			sync.mutex_lock(&srv.state_mu)
+			srv.client_identity_reported = true
+			sync.mutex_unlock(&srv.state_mu)
 		}
 		mcp_write_line(
 			srv,
@@ -639,17 +707,23 @@ mcp_handle_line_async :: proc(srv: ^Mcp_Server, line: string) {
 	}
 }
 
-// Cancels any in-flight long-poll calls on stdin EOF and waits for active worker threads to drain.
+// Cancels all in-flight calls on stdin EOF, waits for active worker threads to drain,
+// and best-effort clears the reported client identity on the server.
 mcp_shutdown_and_drain :: proc(srv: ^Mcp_Server) {
 	sync.mutex_lock(&srv.state_mu)
 	srv.shutting_down = true
 	for _, entry in srv.in_flight {
-		if entry != nil && entry.is_long_poll {
+		if entry != nil {
 			cancel_request_handle(&entry.handle)
 		}
 	}
 	for srv.active_calls > 0 {
 		sync.cond_wait(&srv.done_cond, &srv.state_mu)
 	}
+	should_clear := srv.client_identity_reported
 	sync.mutex_unlock(&srv.state_mu)
+
+	if should_clear {
+		mcp_clear_client_identity(srv)
+	}
 }

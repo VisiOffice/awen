@@ -452,14 +452,30 @@ def main():
         assert rc == 0, f"expected clean exit code 0 on stdin EOF, got {rc}"
         assert shutdown_elapsed < 2.0, f"shutdown blocked on long-poll ({shutdown_elapsed:.2f}s)"
 
-        # 14. Second MCP session with AWEN_CLIENT_NAME fallback (no clientInfo.name) updates identity
+        # Clean shutdown clears reported client_name on the server
+        st, prof_after_eof = http_json(base_url, "GET", f"/v1/agents/{agent_id}/profile", token=human_token)
+        assert st == 200 and not prof_after_eof.get("client_name"), (
+            f"expected client_name cleared after clean MCP shutdown, got {prof_after_eof}"
+        )
+
+        # 14. Second MCP session with AWEN_CLIENT_NAME overrides MCP clientInfo.name
         mcp2 = McpClient(base_url, agent_token, extra_env={"AWEN_CLIENT_NAME": "Codex"})
         try:
-            mcp2.send({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05"}})
+            mcp2.send(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "initialize",
+                    "params": {
+                        "protocolVersion": "2024-11-05",
+                        "clientInfo": {"name": "Claude Code", "version": "1.0.0"},
+                    },
+                }
+            )
             r = mcp2.recv(timeout=3.0)
             assert r["id"] == 1
             st, prof2 = http_json(base_url, "GET", f"/v1/agents/{agent_id}/profile", token=human_token)
-            assert st == 200 and prof2.get("client_name") == "Codex", f"expected Codex, got {prof2}"
+            assert st == 200 and prof2.get("client_name") == "Codex", f"expected Codex override, got {prof2}"
         finally:
             mcp2.terminate()
 

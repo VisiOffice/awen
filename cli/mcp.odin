@@ -210,20 +210,35 @@ execute_mcp_tool_cancellable :: proc(
 
 	switch tool_name {
 	case "awen_list_channels":
-		ws := arg_str(args, "workspace_id")
-		status, body, err, cancelled = client_request_cancellable(client, "GET", fmt.tprintf("/v1/workspaces/%s/channels", ws), "", handle)
+		ws := strings.trim_space(arg_str(args, "workspace_id"))
+		if ws == "" {
+			return mcp_json_err("workspace_id is required"), true, false
+		}
+		status, body, err, cancelled = client_request_cancellable(
+			client,
+			"GET",
+			fmt.tprintf("/v1/workspaces/%s/channels", url_encode_path_segment(ws)),
+			"",
+			handle,
+		)
 
 	case "awen_read_messages":
-		ch := arg_str(args, "channel_id")
-		root := arg_str(args, "thread_root_id")
-		path := fmt.tprintf("/v1/channels/%s/messages", ch)
+		ch := strings.trim_space(arg_str(args, "channel_id"))
+		if ch == "" {
+			return mcp_json_err("channel_id is required"), true, false
+		}
+		root := strings.trim_space(arg_str(args, "thread_root_id"))
+		path := fmt.tprintf("/v1/channels/%s/messages", url_encode_path_segment(ch))
 		if root != "" {
 			path = fmt.tprintf("%s?thread_root_id=%s", path, url_encode_query(root))
 		}
 		status, body, err, cancelled = client_request_cancellable(client, "GET", path, "", handle)
 
 	case "awen_send_message":
-		ch := arg_str(args, "channel_id")
+		ch := strings.trim_space(arg_str(args, "channel_id"))
+		if ch == "" {
+			return mcp_json_err("channel_id is required"), true, false
+		}
 		Payload :: struct {
 			body:           string `json:"body"`,
 			thread_root_id: string `json:"thread_root_id,omitempty"`,
@@ -232,29 +247,56 @@ execute_mcp_tool_cancellable :: proc(
 			Payload{body = arg_str(args, "body"), thread_root_id = arg_str(args, "thread_root_id")},
 			allocator = context.temp_allocator,
 		)
-		status, body, err, cancelled = client_request_cancellable(client, "POST", fmt.tprintf("/v1/channels/%s/messages", ch), string(pb), handle)
+		status, body, err, cancelled = client_request_cancellable(
+			client,
+			"POST",
+			fmt.tprintf("/v1/channels/%s/messages", url_encode_path_segment(ch)),
+			string(pb),
+			handle,
+		)
 
 	case "awen_search":
-		ws := arg_str(args, "workspace_id")
+		ws := strings.trim_space(arg_str(args, "workspace_id"))
+		if ws == "" {
+			return mcp_json_err("workspace_id is required"), true, false
+		}
 		q := url_encode_query(arg_str(args, "query"))
-		ch := arg_str(args, "channel_id")
-		path := fmt.tprintf("/v1/workspaces/%s/search?q=%s", ws, q)
+		ch := strings.trim_space(arg_str(args, "channel_id"))
+		path := fmt.tprintf("/v1/workspaces/%s/search?q=%s", url_encode_path_segment(ws), q)
 		if ch != "" {
 			path = fmt.tprintf("%s&channel_id=%s", path, url_encode_query(ch))
 		}
 		status, body, err, cancelled = client_request_cancellable(client, "GET", path, "", handle)
 
 	case "awen_start_jam":
-		ch := arg_str(args, "channel_id")
+		ch := strings.trim_space(arg_str(args, "channel_id"))
+		if ch == "" {
+			return mcp_json_err("channel_id is required"), true, false
+		}
 		Payload :: struct {
 			title: string `json:"title,omitempty"`,
 		}
 		pb, _ := json.marshal(Payload{title = arg_str(args, "title")}, allocator = context.temp_allocator)
-		status, body, err, cancelled = client_request_cancellable(client, "POST", fmt.tprintf("/v1/channels/%s/jams", ch), string(pb), handle)
+		status, body, err, cancelled = client_request_cancellable(
+			client,
+			"POST",
+			fmt.tprintf("/v1/channels/%s/jams", url_encode_path_segment(ch)),
+			string(pb),
+			handle,
+		)
 
 	case "awen_get_jam_transcripts":
-		jid := arg_str(args, "jam_id")
-		status, body, err, cancelled = client_request_cancellable(client, "GET", fmt.tprintf("/v1/jams/%s/transcripts", jid), "", handle)
+		jid := strings.trim_space(arg_str(args, "jam_id"))
+		if jid == "" {
+			return mcp_json_err("jam_id is required"), true, false
+		}
+		status, body, err, cancelled = client_request_cancellable(
+			client,
+			"GET",
+			fmt.tprintf("/v1/jams/%s/transcripts", url_encode_path_segment(jid)),
+			"",
+			handle,
+		)
 
 	case "awen_create_draft":
 		Payload :: struct {

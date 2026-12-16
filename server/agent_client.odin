@@ -13,7 +13,8 @@ import "awen:protocol"
 // Held in memory (like WebSocket presence and `agent.status`), surfaced on
 // `GET /v1/agents/:actor_id/profile` (`client_name`) and `GET /v1/workspaces/:ws/presence` (`agent_clients`).
 
-MAX_AGENT_CLIENT_NAME_CHARS :: 64
+MAX_AGENT_CLIENT_NAME_CHARS  :: 64
+DEFAULT_AGENT_CLIENT_TTL_SECS :: i64(15 * 60) // 15 minutes
 
 Agent_Client_Info :: struct {
 	actor_id:     string `json:"actor_id"`,
@@ -26,12 +27,24 @@ Agent_Client_Info :: struct {
 Agent_Client_Tracker :: struct {
 	mu:        sync.Mutex,
 	allocator: runtime.Allocator,
+	ttl_secs:  i64,
 	entries:   map[string]Agent_Client_Info, // key: agent actor_id
 }
 
-agent_client_tracker_init :: proc(t: ^Agent_Client_Tracker) {
+agent_client_tracker_init :: proc(t: ^Agent_Client_Tracker, ttl_secs: i64 = DEFAULT_AGENT_CLIENT_TTL_SECS) {
 	t.allocator = context.allocator
+	t.ttl_secs = ttl_secs if ttl_secs > 0 else DEFAULT_AGENT_CLIENT_TTL_SECS
 	t.entries = make(map[string]Agent_Client_Info, 0, t.allocator)
+}
+
+@(private)
+agent_client_ttl :: proc(t: ^Agent_Client_Tracker) -> i64 {
+	return t.ttl_secs if t.ttl_secs > 0 else DEFAULT_AGENT_CLIENT_TTL_SECS
+}
+
+@(private)
+agent_client_is_expired :: proc(info: Agent_Client_Info, now: i64, ttl_secs: i64) -> bool {
+	return info.last_seen_at > 0 && (now - info.last_seen_at) >= ttl_secs
 }
 
 @(private)
@@ -57,7 +70,7 @@ agent_client_tracker_destroy :: proc(t: ^Agent_Client_Tracker) {
 	t.entries = nil
 }
 
-// Sanitizes a reported client name: trims whitespace, strips control characters (including CR/LF),
+// Sanitizes a reported client name: trims whitespace, strips C0/C1 control characters (including CR/LF),
 // and clamps to MAX_AGENT_CLIENT_NAME_CHARS runes.
 sanitize_agent_client_name :: proc(raw: string, allocator := context.temp_allocator) -> string {
 	trimmed := strings.trim_space(raw)
@@ -67,7 +80,7 @@ sanitize_agent_client_name :: proc(raw: string, allocator := context.temp_alloca
 	b := strings.builder_make(0, min(len(trimmed), MAX_AGENT_CLIENT_NAME_CHARS * 4), allocator)
 	count := 0
 	for r in trimmed {
-		if r < 0x20 || r == 0x7f {
+		if r < 0x20 || (r >= 0x7f && r <= 0x9f) {
 			continue
 		}
 		if count >= MAX_AGENT_CLIENT_NAME_CHARS {
@@ -99,13 +112,15 @@ agent_client_record :: proc(
 	}
 
 	now := now_override if now_override > 0 else protocol.now_unix()
+	ttl := agent_client_ttl(t)
 	alloc := client_tracker_alloc(t)
 
 	sync.mutex_lock(&t.mu)
 	defer sync.mutex_unlock(&t.mu)
 
 	if prev, exists := t.entries[actor_id]; exists {
-		changed = prev.client_name != clean
+		expired := agent_client_is_expired(prev, now, ttl)
+		changed = expired || prev.client_name != clean
 		connected_at := prev.connected_at
 		if changed {
 			delete(prev.client_name, alloc)
@@ -142,10 +157,23 @@ agent_client_record :: proc(
 	}, true, true
 }
 
-agent_client_get :: proc(t: ^Agent_Client_Tracker, actor_id: string, allocator := context.temp_allocator) -> string {
+agent_client_get :: proc(
+	t: ^Agent_Client_Tracker,
+	actor_id: string,
+	allocator := context.temp_allocator,
+	now_override: i64 = 0,
+) -> string {
+	now := now_override if now_override > 0 else protocol.now_unix()
+	ttl := agent_client_ttl(t)
+	alloc := client_tracker_alloc(t)
 	sync.mutex_lock(&t.mu)
 	defer sync.mutex_unlock(&t.mu)
 	if info, ok := t.entries[actor_id]; ok {
+		if agent_client_is_expired(info, now, ttl) {
+			delete_key(&t.entries, info.actor_id)
+			free_agent_client_info(info, alloc)
+			return ""
+		}
 		return strings.clone(info.client_name, allocator)
 	}
 	return ""
@@ -174,11 +202,20 @@ agent_client_map_for_workspace :: proc(
 	t: ^Agent_Client_Tracker,
 	workspace_id: string,
 	allocator := context.temp_allocator,
+	now_override: i64 = 0,
 ) -> map[string]string {
+	now := now_override if now_override > 0 else protocol.now_unix()
+	ttl := agent_client_ttl(t)
+	alloc := client_tracker_alloc(t)
 	sync.mutex_lock(&t.mu)
 	defer sync.mutex_unlock(&t.mu)
+	stale_keys := make([dynamic]string, context.temp_allocator)
 	out: map[string]string
-	for _, info in t.entries {
+	for k, info in t.entries {
+		if agent_client_is_expired(info, now, ttl) {
+			append(&stale_keys, k)
+			continue
+		}
 		if info.workspace_id == workspace_id && info.client_name != "" {
 			if out == nil {
 				out = make(map[string]string, 4, allocator)
@@ -186,7 +223,57 @@ agent_client_map_for_workspace :: proc(
 			out[strings.clone(info.actor_id, allocator)] = strings.clone(info.client_name, allocator)
 		}
 	}
+	for k in stale_keys {
+		if info, ok := t.entries[k]; ok {
+			delete_key(&t.entries, k)
+			free_agent_client_info(info, alloc)
+		}
+	}
 	return out
+}
+
+// Evicts expired agent client entries and broadcasts empty `agent.client_updated` frames
+// so connected clients clear stale "runs on <client>" indicators.
+server_expire_stale_agent_clients :: proc(srv: ^Server, now_override: i64 = 0) -> int {
+	now := now_override if now_override > 0 else protocol.now_unix()
+	ttl := agent_client_ttl(&srv.agent_clients)
+	alloc := client_tracker_alloc(&srv.agent_clients)
+
+	Expired_Client :: struct {
+		workspace_id: string,
+		actor_id:     string,
+	}
+	expired := make([dynamic]Expired_Client, context.temp_allocator)
+
+	{
+		sync.mutex_lock(&srv.agent_clients.mu)
+		defer sync.mutex_unlock(&srv.agent_clients.mu)
+
+		stale_keys := make([dynamic]string, context.temp_allocator)
+		for k, info in srv.agent_clients.entries {
+			if agent_client_is_expired(info, now, ttl) {
+				append(&stale_keys, k)
+			}
+		}
+		for k in stale_keys {
+			if info, ok := srv.agent_clients.entries[k]; ok {
+				append(
+					&expired,
+					Expired_Client{
+						workspace_id = strings.clone(info.workspace_id, context.temp_allocator),
+						actor_id     = strings.clone(info.actor_id, context.temp_allocator),
+					},
+				)
+				delete_key(&srv.agent_clients.entries, k)
+				free_agent_client_info(info, alloc)
+			}
+		}
+	}
+
+	for item in expired {
+		hub_broadcast_agent_client(&srv.hub, item.workspace_id, item.actor_id, "")
+	}
+	return len(expired)
 }
 
 // Broadcasts an ephemeral `agent.client_updated` frame to workspace WebSocket sessions

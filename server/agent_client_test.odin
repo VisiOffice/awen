@@ -266,9 +266,10 @@ test_agent_client_identity_header_endpoint_profile_presence_and_revoke :: proc(t
 test_agent_client_name_sanitization_and_ws_broadcast :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
 
-	// Unit checks on sanitization
+	// Unit checks on sanitization (C0 + C1 control chars)
 	testing.expect_value(t, sanitize_agent_client_name("  Claude Code \r\n\t "), "Claude Code")
-	testing.expect_value(t, sanitize_agent_client_name("\x00\x01\x1f"), "")
+	testing.expect_value(t, sanitize_agent_client_name("\x00\x01\x1f\x7f\u0080\u0085\u009f"), "")
+	testing.expect_value(t, sanitize_agent_client_name("Claude\u009b Code"), "Claude Code")
 	long_raw := strings.repeat("x", 100, context.temp_allocator)
 	testing.expect_value(t, len(sanitize_agent_client_name(long_raw)), MAX_AGENT_CLIENT_NAME_CHARS)
 
@@ -340,4 +341,207 @@ test_agent_client_name_sanitization_and_ws_broadcast :: proc(t: ^testing.T) {
 		}
 	}
 	testing.expect(t, got_update, "expected agent.client_updated WS ephemeral frame")
+}
+
+@(test)
+test_agent_client_delete_with_header_does_not_rerecord :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	srv := new(Server)
+	defer free(srv)
+
+	err := server_init(srv, Config{host = "127.0.0.1", port = 0})
+	testing.expect_value(t, err, "")
+	server_start_async(srv)
+	defer server_stop(srv)
+
+	port := srv.bound_port
+
+	st, body, ok := test_http_call(
+		port,
+		"POST",
+		"/v1/auth/bootstrap",
+		"",
+		`{"slug":"del-hdr","workspace_name":"Del Hdr","handle":"alice","display_name":"Alice"}`,
+	)
+	testing.expect(t, ok)
+	testing.expect_value(t, st, 201)
+	boot: Bootstrap_Result
+	testing.expect(t, json.unmarshal(transmute([]byte)body, &boot, allocator = context.temp_allocator) == nil)
+
+	st, body, ok = test_http_call(
+		port,
+		"POST",
+		fmt.tprintf("/v1/workspaces/%s/agents", boot.workspace.id),
+		boot.token,
+		`{"handle":"coder","display_name":"Coder","runtime":"external"}`,
+	)
+	testing.expect(t, ok)
+	testing.expect_value(t, st, 201)
+	agent: Agent_Result
+	testing.expect(t, json.unmarshal(transmute([]byte)body, &agent, allocator = context.temp_allocator) == nil)
+
+	ws_sock := agent_status_dial_ws(t, port, boot.token)
+	defer net.close(ws_sock)
+
+	// Case 1: DELETE with X-Awen-Client when nothing is recorded -> must NOT record or emit WS update.
+	st, _, ok = test_http_call_with_client_hdr(port, "DELETE", "/v1/agents/me/client", agent.token, "SpuriousClient", "")
+	testing.expect(t, ok)
+	testing.expect_value(t, st, 200)
+	testing.expect_value(t, agent_client_get(&srv.agent_clients, agent.actor.id), "")
+
+	saw_spurious := false
+	for _ in 0 ..< 3 {
+		_ = net.set_option(ws_sock, .Receive_Timeout, 150 * time.Millisecond)
+		frame, fok := protocol.read_ws_frame(ws_sock, context.temp_allocator)
+		if !fok {
+			break
+		}
+		if strings.contains(string(frame.payload), `"type":"agent.client_updated"`) {
+			saw_spurious = true
+			break
+		}
+	}
+	testing.expect(t, !saw_spurious, "DELETE with X-Awen-Client on empty state must not emit agent.client_updated")
+
+	// Case 2: Record "Claude Code", drain its WS frame, then DELETE with X-Awen-Client: "OtherClient".
+	// Should clear cleanly and NEVER broadcast "OtherClient".
+	st, _, ok = test_http_call(port, "POST", "/v1/agents/me/client", agent.token, `{"client_name":"Claude Code"}`)
+	testing.expect(t, ok)
+	testing.expect_value(t, st, 200)
+	for _ in 0 ..< 5 {
+		_ = net.set_option(ws_sock, .Receive_Timeout, 300 * time.Millisecond)
+		frame, fok := protocol.read_ws_frame(ws_sock, context.temp_allocator)
+		if !fok {
+			break
+		}
+		if strings.contains(string(frame.payload), `"client_name":"Claude Code"`) {
+			break
+		}
+	}
+
+	st, _, ok = test_http_call_with_client_hdr(port, "DELETE", "/v1/agents/me/client", agent.token, "OtherClient", "")
+	testing.expect(t, ok)
+	testing.expect_value(t, st, 200)
+	testing.expect_value(t, agent_client_get(&srv.agent_clients, agent.actor.id), "")
+
+	saw_other := false
+	saw_clear := false
+	for _ in 0 ..< 5 {
+		_ = net.set_option(ws_sock, .Receive_Timeout, 250 * time.Millisecond)
+		frame, fok := protocol.read_ws_frame(ws_sock, context.temp_allocator)
+		if !fok {
+			break
+		}
+		msg := string(frame.payload)
+		if strings.contains(msg, `"OtherClient"`) {
+			saw_other = true
+		}
+		if strings.contains(msg, `"type":"agent.client_updated"`) && strings.contains(msg, `"client_name":""`) {
+			saw_clear = true
+		}
+	}
+	testing.expect(t, !saw_other, "DELETE with X-Awen-Client must not record or broadcast header value")
+	testing.expect(t, saw_clear, "DELETE should still broadcast empty client_name clear")
+}
+
+@(test)
+test_agent_client_ttl_expiry_on_read_and_sweep :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	// Unit tests on Agent_Client_Tracker TTL eviction on read
+	tracker: Agent_Client_Tracker
+	agent_client_tracker_init(&tracker, ttl_secs = 60)
+	defer agent_client_tracker_destroy(&tracker)
+
+	info, changed, ok := agent_client_record(&tracker, "agt_1", "ws_1", "Claude Code", now_override = 1000)
+	testing.expect(t, ok)
+	testing.expect(t, changed)
+	testing.expect_value(t, info.connected_at, i64(1000))
+	testing.expect_value(t, info.last_seen_at, i64(1000))
+
+	// Still valid before TTL expires
+	testing.expect_value(t, agent_client_get(&tracker, "agt_1", context.temp_allocator, now_override = 1059), "Claude Code")
+	m_before := agent_client_map_for_workspace(&tracker, "ws_1", context.temp_allocator, now_override = 1059)
+	testing.expect_value(t, m_before["agt_1"], "Claude Code")
+
+	// Expired at now = 1060 -> agent_client_get returns "" and evicts
+	testing.expect_value(t, agent_client_get(&tracker, "agt_1", context.temp_allocator, now_override = 1060), "")
+	testing.expect_value(t, len(tracker.entries), 0)
+
+	// Re-record and verify workspace snapshot evicts stale entries on read
+	_, changed, ok = agent_client_record(&tracker, "agt_1", "ws_1", "Codex", now_override = 2000)
+	testing.expect(t, ok && changed)
+	_, _, ok = agent_client_record(&tracker, "agt_2", "ws_1", "Claude Code", now_override = 2040)
+	testing.expect(t, ok)
+
+	m_partial := agent_client_map_for_workspace(&tracker, "ws_1", context.temp_allocator, now_override = 2060)
+	testing.expect_value(t, len(m_partial), 1)
+	testing.expect_value(t, m_partial["agt_2"], "Claude Code")
+	testing.expect_value(t, len(tracker.entries), 1)
+
+	// Re-recording an expired entry before eviction treats it as changed and resets connected_at
+	info2, changed2, ok2 := agent_client_record(&tracker, "agt_2", "ws_1", "Claude Code", now_override = 2200)
+	testing.expect(t, ok2)
+	testing.expect(t, changed2, "re-recording after TTL expiry should report changed=true")
+	testing.expect_value(t, info2.connected_at, i64(2200))
+
+	// Integration test: server_expire_stale_agent_clients broadcasts empty client_name over WS
+	srv := new(Server)
+	defer free(srv)
+	err := server_init(srv, Config{host = "127.0.0.1", port = 0})
+	testing.expect_value(t, err, "")
+	srv.agent_clients.ttl_secs = 60
+	server_start_async(srv)
+	defer server_stop(srv)
+
+	port := srv.bound_port
+	st, body, hok := test_http_call(
+		port,
+		"POST",
+		"/v1/auth/bootstrap",
+		"",
+		`{"slug":"ttl-ws","workspace_name":"TTL WS","handle":"bob","display_name":"Bob"}`,
+	)
+	testing.expect(t, hok && st == 201)
+	boot: Bootstrap_Result
+	testing.expect(t, json.unmarshal(transmute([]byte)body, &boot, allocator = context.temp_allocator) == nil)
+
+	st, body, hok = test_http_call(
+		port,
+		"POST",
+		fmt.tprintf("/v1/workspaces/%s/agents", boot.workspace.id),
+		boot.token,
+		`{"handle":"watcher","display_name":"Watcher","runtime":"external"}`,
+	)
+	testing.expect(t, hok && st == 201)
+	agent: Agent_Result
+	testing.expect(t, json.unmarshal(transmute([]byte)body, &agent, allocator = context.temp_allocator) == nil)
+
+	ws_sock := agent_status_dial_ws(t, port, boot.token)
+	defer net.close(ws_sock)
+
+	_, _, rok := agent_client_record(&srv.agent_clients, agent.actor.id, boot.workspace.id, "Claude Code", now_override = 5000)
+	testing.expect(t, rok)
+
+	testing.expect_value(t, server_expire_stale_agent_clients(srv, now_override = 5059), 0)
+	testing.expect_value(t, server_expire_stale_agent_clients(srv, now_override = 5060), 1)
+	testing.expect_value(t, agent_client_get(&srv.agent_clients, agent.actor.id, context.temp_allocator, now_override = 5060), "")
+
+	got_clear := false
+	for _ in 0 ..< 5 {
+		_ = net.set_option(ws_sock, .Receive_Timeout, 500 * time.Millisecond)
+		frame, fok := protocol.read_ws_frame(ws_sock, context.temp_allocator)
+		if !fok {
+			break
+		}
+		msg := string(frame.payload)
+		if strings.contains(msg, `"type":"agent.client_updated"`) &&
+			strings.contains(msg, agent.actor.id) &&
+			strings.contains(msg, `"client_name":""`) {
+			got_clear = true
+			break
+		}
+	}
+	testing.expect(t, got_clear, "expected server_expire_stale_agent_clients to broadcast empty client_name")
 }
