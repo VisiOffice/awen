@@ -1247,9 +1247,11 @@ on_text_commit :: proc(ud: rawptr, id: dagda.Object_Id, new_text: string) -> boo
 on_text_selection :: proc(ud: rawptr, sel: sdlhost.Text_Selection) -> bool {
 	app := (^Desktop_App)(ud)
 	focused := sel.active && sel.id == ID_COMPOSER_FIELD
-	// #35 Formatting, Block Markdown & Hotkeys
-	changed := focused != app.composer_focused || sel.caret != app.composer_caret || sel.anchor != app.composer_anchor
+	th_focused := sel.active && sel.id == ID_THREAD_FIELD
+	// #35 Formatting, Block Markdown & Hotkeys + P2 Thread Composer Focus
+	changed := focused != app.composer_focused || th_focused != app.polish.thread_focused || sel.caret != app.composer_caret || sel.anchor != app.composer_anchor
 	app.composer_focused = focused
+	app.polish.thread_focused = th_focused
 	if focused {
 		app.composer_anchor = sel.anchor
 		app.composer_caret = sel.caret
@@ -1437,8 +1439,8 @@ on_appearance :: proc(ud: rawptr, ap: dagda.System_Appearance) {
 }
 
 keep_text_focus :: proc(_: rawptr, hit: sdlhost.Hover_Event) -> bool {
-	// #35 Formatting, Block Markdown & Hotkeys + #40 Unified Composer
-	return hit.has_target && (hit.target_id == ID_SIGNIN_REVEAL_BTN || hit.target_id == ID_COMPOSER_SEND || hit.target_id == ID_EDIT_CANCEL_BTN || is_fmt_toolbar_id(hit.target_id) || is_unified_composer_keep_focus_id(hit.target_id))
+	// #35 Formatting, Block Markdown & Hotkeys + #40 Unified Composer + P2 Thread Composer
+	return hit.has_target && (hit.target_id == ID_SIGNIN_REVEAL_BTN || hit.target_id == ID_COMPOSER_SEND || hit.target_id == ID_EDIT_CANCEL_BTN || hit.target_id == ID_THREAD_SEND || hit.target_id == ID_THREAD_BROADCAST || is_fmt_toolbar_id(hit.target_id) || is_unified_composer_keep_focus_id(hit.target_id))
 }
 
 on_ready :: proc(ud: rawptr, handle: sdlhost.Rebuild_Handle) {
@@ -1649,6 +1651,7 @@ init_menus_and_actions :: proc(app: ^Desktop_App) {
 		{id = ID_PREFS_MENU_ITEM,   action = "awen.preferences"},
 	}
 	register_ui_svg_icons(app)
+	init_ui_transitions(app)
 
 	build_awen_tray_icon(app.tray_icon_rgba[:], {79, 70, 229, 255}, {255, 255, 255, 255}, {239, 68, 68, 255}, false)
 	build_awen_tray_icon(app.tray_unread_rgba[:], {79, 70, 229, 255}, {255, 255, 255, 255}, {239, 68, 68, 255}, true)
@@ -1882,8 +1885,12 @@ main :: proc() {
 		user_data                = app,
 		canvas                   = build_canvas,
 		handle                   = on_handle,
-		// Hover Pill
+		// Hover Pill + P2 Focus Reveal & Cursor Audit
 		on_hover                 = on_hover,
+		on_focus_change          = on_focus_change,
+		pointer_shape            = on_pointer_shape,
+		transitions              = app.polish.transitions[:],
+		reduced_motion           = .Auto,
 		on_ready                 = on_ready,
 		on_appearance            = on_appearance,
 		rebuild_handle           = &handle_storage,

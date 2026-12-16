@@ -514,7 +514,7 @@ Msg_Row_Buf :: struct {
 	initials_buf:   [4]u8,
 	author_buf:     [96]u8,
 	author_span:    [1]dagda.Text_Style_Span,
-	meta_buf:       [64]u8,
+	meta_buf:       [96]u8,
 	body_buf:       [MAX_MSG_BODY_BUF]u8,
 	unfurl_site:    [64]u8,
 	unfurl_title:   [140]u8,
@@ -799,6 +799,8 @@ Desktop_App :: struct {
 	prefs:                     Prefs_State,
 	// #41/#42 Header & Responsive
 	hdr:                       Header_Responsive_State,
+	// Final P2 UI Polish
+	polish:                    Polish_P2_State,
 	// #34 Search, Schedule, Forward & Drafts
 	search_chip_in_buf:        [48]u8,
 	scheduled_messages:        [dynamic]protocol.Scheduled_Message,
@@ -935,8 +937,8 @@ Desktop_App :: struct {
 	wrap_targets:      [MAX_WRAP]dagda.Object_Id,
 	selectable_targets:[MAX_SELECTABLE]dagda.Object_Id,
 	field_styles:      [21]dagda.Field_Style,
-	// #40 Unified Composer: per-field seamless transparent styling for ID_COMPOSER_FIELD
-	composer_field_colors: [1]sdlhost.Field_Editing_Colors,
+	// #40 Unified Composer + P2 Thread Composer: per-field seamless transparent styling
+	composer_field_colors: [2]sdlhost.Field_Editing_Colors,
 	masked_fields:     [1]dagda.Masked_Field,
 	placeholders:      [21]sdlhost.Text_Placeholder,
 	text_links:        [MAX_TEXT_LINKS]dagda.Text_Link,
