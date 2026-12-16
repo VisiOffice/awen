@@ -466,8 +466,6 @@ store_run_automation_now :: proc(
 		)
 	}
 
-	// TODO(#62): Turn this into a durable trigger in the `agent_triggers` inbox so both
-	// the hosted agent runtime (#53) and external MCP consumers (#58) consume and ack it reliably.
 	payload := protocol.Agent_Automation_Due{
 		automation_id  = updated.id,
 		workspace_id   = updated.workspace_id,
@@ -486,6 +484,19 @@ store_run_automation_now :: proc(
 		updated.agent_actor_id,
 		"agent.automation_due",
 		payload,
+	)
+	_, _ = enqueue_agent_trigger_locked(
+		s,
+		updated.agent_actor_id,
+		"automation_run",
+		updated.channel_id,
+		"",
+		"",
+		evt.seq,
+		0,
+		automation_id = updated.id,
+		prompt        = updated.prompt,
+		now_override  = now,
 	)
 
 	_ = record_audit_log_locked(
@@ -577,8 +588,6 @@ server_deliver_due_automations :: proc(srv: ^Server, now_override: i64 = 0) -> (
 				)
 			}
 
-			// TODO(#62): Turn this into a durable trigger in the `agent_triggers` inbox so both
-			// the hosted agent runtime (#53) and external MCP consumers (#58) consume and ack it reliably.
 			payload := protocol.Agent_Automation_Due{
 				automation_id  = updated.id,
 				workspace_id   = updated.workspace_id,
@@ -598,13 +607,27 @@ server_deliver_due_automations :: proc(srv: ^Server, now_override: i64 = 0) -> (
 				"agent.automation_due",
 				payload,
 			)
+			_, _ = enqueue_agent_trigger_locked(
+				&srv.store,
+				updated.agent_actor_id,
+				"automation_run",
+				updated.channel_id,
+				"",
+				"",
+				evt.seq,
+				0,
+				automation_id = updated.id,
+				prompt        = updated.prompt,
+				now_override  = now,
+			)
 			append(&due_items, Due_Automation{auto = updated, evt = evt})
 		}
 	}
 
-	// Broadcast due automation events to the target agent's connected WebSocket sessions.
+	// Broadcast due automation events and durable trigger notifications to the target agent.
 	for item in due_items {
 		hub_broadcast_event_to_actor(&srv.hub, item.evt, item.auto.agent_actor_id)
+		server_notify_triggers_for_seq(srv, item.evt.seq)
 		delivered += 1
 	}
 

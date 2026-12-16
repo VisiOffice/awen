@@ -1131,6 +1131,7 @@ handle_channels_route :: proc(srv: ^Server, req: Http_Request, actor: protocol.A
 			}
 			if !dup {
 				hub_broadcast_event(&srv.hub, evt)
+				server_notify_triggers_for_seq(srv, evt.seq)
 				push_dispatch_message_wake(srv, msg)
 				unfurl_dispatch_message(srv, msg)
 			}

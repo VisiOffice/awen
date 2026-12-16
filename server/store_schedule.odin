@@ -389,6 +389,7 @@ server_deliver_due_scheduled :: proc(srv: ^Server) -> (delivered_messages: int, 
 		)
 		if err == "" && !dup {
 			hub_broadcast_event(&srv.hub, evt)
+			server_notify_triggers_for_seq(srv, evt.seq)
 			push_dispatch_message_wake(srv, msg)
 			delivered_messages += 1
 		}
@@ -416,6 +417,7 @@ schedule_delivery_loop :: proc(srv: ^Server) {
 		_, _ = server_deliver_due_scheduled(srv)
 		_ = server_expire_stale_agent_statuses(srv)
 		_ = server_deliver_due_automations(srv)
+		_ = server_requeue_expired_triggers(srv)
 		free_all(context.temp_allocator)
 	}
 }

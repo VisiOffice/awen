@@ -11,6 +11,8 @@ handle_agents_route :: proc(srv: ^Server, req: Http_Request, actor: protocol.Act
 			return handle_agent_profile_route(srv, req, actor, segs)
 		case "drafts":
 			return handle_agent_drafts_route(srv, req, actor, segs)
+		case "triggers":
+			return handle_agent_triggers_route(srv, req, actor, segs)
 		}
 	}
 	return json_error(404, "not found")
