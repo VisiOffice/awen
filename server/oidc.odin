@@ -973,6 +973,8 @@ sync_visioffice_orgs :: proc(srv: ^Server, user: protocol.User) -> (min_session_
 	revoked_actors := store_sync_external_orgs(&srv.store, user, specs)
 	if len(revoked_actors) > 0 {
 		hub_disconnect_actors(&srv.hub, revoked_actors)
+		agent_client_clear_actors(&srv.agent_clients, revoked_actors)
+		write_token_cache_invalidate_actors(&srv.write_tokens, revoked_actors)
 	}
 	return min_session_max_age
 }
@@ -998,6 +1000,8 @@ ensure_org_membership_fresh :: proc(srv: ^Server, user: protocol.User, ws: proto
 	if resp.status == 403 || resp.status == 404 {
 		revoked := store_revoke_user_workspace_member(&srv.store, user.id, ws.id)
 		hub_disconnect_actors(&srv.hub, revoked)
+		agent_client_clear_actors(&srv.agent_clients, revoked)
+		write_token_cache_invalidate_actors(&srv.write_tokens, revoked)
 		return false
 	}
 	if resp.status == 200 {
@@ -1006,6 +1010,8 @@ ensure_org_membership_fresh :: proc(srv: ^Server, user: protocol.User, ws: proto
 			if len(parsed.organisations) == 0 {
 				revoked := store_revoke_user_workspace_member(&srv.store, user.id, ws.id)
 				hub_disconnect_actors(&srv.hub, revoked)
+				agent_client_clear_actors(&srv.agent_clients, revoked)
+				write_token_cache_invalidate_actors(&srv.write_tokens, revoked)
 				return false
 			}
 			store_touch_workspace_verified(&srv.store, ws.id, user.id, parsed.organisations[0].role)

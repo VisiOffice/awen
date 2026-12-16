@@ -22,6 +22,9 @@ export const DEFAULT_AGENT_ALLOWED_TOOLS: readonly string[] = [
   "react",
   "set_status",
   "create_draft",
+  "create_suggestion",
+  "search_pages",
+  "read_page",
 ];
 
 export const AGENT_TOOL_OPTIONS: readonly AgentToolOption[] = [
@@ -62,6 +65,24 @@ export const AGENT_TOOL_OPTIONS: readonly AgentToolOption[] = [
     defaultSafe: true,
   },
   {
+    id: "create_suggestion",
+    label: "Suggest actions",
+    description: "Offer a suggestion card that a person can accept or dismiss",
+    defaultSafe: true,
+  },
+  {
+    id: "search_pages",
+    label: "Search pages",
+    description: "Search VisiWrite pages the agent and the person asking can both read",
+    defaultSafe: true,
+  },
+  {
+    id: "read_page",
+    label: "Read pages",
+    description: "Read a VisiWrite page the agent and the person asking can both read",
+    defaultSafe: true,
+  },
+  {
     id: "post_message",
     label: "Post messages",
     description: "Post top-level messages directly to channels without approval",
@@ -77,6 +98,30 @@ export const AGENT_TOOL_OPTIONS: readonly AgentToolOption[] = [
     id: "create_automation",
     label: "Create automations",
     description: "Create or modify scheduled recurring automations",
+    defaultSafe: false,
+  },
+  {
+    id: "edit_page",
+    label: "Edit pages",
+    description: "Make small, sourced edits to VisiWrite pages",
+    defaultSafe: false,
+  },
+  {
+    id: "create_page",
+    label: "Create pages",
+    description: "Create new VisiWrite pages, with links to the source messages",
+    defaultSafe: false,
+  },
+  {
+    id: "page_history",
+    label: "Page history",
+    description: "Read a VisiWrite page's change history",
+    defaultSafe: false,
+  },
+  {
+    id: "undo_page_change",
+    label: "Undo own page edits",
+    description: "Undo the agent's own changes to a VisiWrite page",
     defaultSafe: false,
   },
 ];
@@ -145,9 +190,9 @@ export const RUNTIME_OPTIONS: ReadonlyArray<{
 ];
 
 export const MODEL_SUGGESTIONS: readonly string[] = [
-  "anthropic/claude-sonnet-4-6",
-  "openai/gpt-4o",
-  "google/gemini-2.5-pro",
+  "anthropic/claude-opus-5-5",
+  "anthropic/claude-sonnet-5-5",
+  "anthropic/claude-haiku-5-5",
 ];
 
 export const CRON_PRESETS: ReadonlyArray<{ label: string; schedule: string }> = [

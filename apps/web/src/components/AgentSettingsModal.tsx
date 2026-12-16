@@ -672,7 +672,7 @@ export function AgentSettingsModal({
                   <label>Model (provider/model)</label>
                   <input
                     className="input"
-                    placeholder="Blank = workspace default (e.g. anthropic/claude-sonnet-4-6)"
+                    placeholder="Blank = workspace default (e.g. anthropic/claude-opus-5-5)"
                     value={model}
                     disabled={isRevoked}
                     onChange={(e) => {

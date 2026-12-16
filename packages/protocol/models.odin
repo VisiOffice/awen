@@ -84,6 +84,7 @@ Agent_Profile :: struct {
 	created_at:        i64             `json:"created_at"`,
 	updated_at:        i64             `json:"updated_at"`,
 	client_name:       string          `json:"client_name,omitempty"`, // runtime client reported by external agents
+	accounts_agent_id: Maybe(string)   `json:"accounts_agent_id"`, // nil = not linked to an Accounts agent
 }
 
 Channel_Notif_Pref :: struct {
