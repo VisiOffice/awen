@@ -2,7 +2,7 @@ import AwenKit
 import SwiftUI
 
 /// Shown at the bottom of a channel's timeline when it has loaded and has no messages:
-/// a big channel header plus quick actions to set it up (topic, people, Jam).
+/// a big channel header plus quick actions to set it up (topic, people, Sync).
 struct ChannelEmptyStateView: View {
     @Environment(AppStore.self) private var store
     let channel: Channel
@@ -200,48 +200,90 @@ struct ChannelAddPeopleSheet: View {
     let channel: Channel
 
     @State private var added: Set<String> = []
+    @State private var addingIds: Set<String> = []
+    @State private var isLoadingMembers = true
+    @State private var errorText: String?
 
     private var candidates: [Actor] {
+        guard !isLoadingMembers else { return [] }
         let memberIds = Set(store.channelMembers.map { $0.actor.id })
         return store.actors
-            .filter { !$0.isRevoked && !memberIds.contains($0.id) && $0.id != store.me?.id }
+            .filter { !$0.isRevoked && !memberIds.contains($0.id) && !added.contains($0.id) && $0.id != store.me?.id }
             .sorted { $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending }
     }
 
     var body: some View {
         NavigationStack {
-            Group {
-                if candidates.isEmpty && added.isEmpty {
-                    ContentUnavailableView(
-                        "Everyone's already here",
-                        systemImage: "person.2",
-                        description: Text("Invite more people to the workspace to add them to #\(channel.name).")
-                    )
-                } else {
-                    List(candidates) { actor in
+            VStack(spacing: 0) {
+                if let errorText {
+                    HStack(spacing: 8) {
+                        Text(errorText)
+                            .font(.footnote)
+                            .foregroundStyle(.red)
+                        Spacer()
                         Button {
-                            Task {
-                                await store.addChannelMember(channelId: channel.id, actorId: actor.id)
-                                added.insert(actor.id)
-                            }
+                            errorText = nil
                         } label: {
-                            HStack(spacing: 10) {
-                                Circle()
-                                    .fill(store.isActorOnline(actor.id) ? Color.green : Color.gray.opacity(0.45))
-                                    .frame(width: 8, height: 8)
-                                Text(actor.displayName)
-                                    .foregroundStyle(.primary)
-                                if actor.isAgent {
-                                    Text("AI")
-                                        .font(.caption2.bold())
-                                        .padding(.horizontal, 5)
-                                        .padding(.vertical, 1)
-                                        .background(Color.indigo.opacity(0.3), in: Capsule())
+                            Image(systemName: "xmark")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .background(Color.red.opacity(0.12))
+                }
+
+                Group {
+                    if isLoadingMembers {
+                        ProgressView()
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else if candidates.isEmpty {
+                        ContentUnavailableView(
+                            "Everyone's already here",
+                            systemImage: "person.2",
+                            description: Text("Everyone in this workspace is already in this channel.")
+                        )
+                    } else {
+                        List(candidates) { actor in
+                            Button {
+                                errorText = nil
+                                addingIds.insert(actor.id)
+                                Task {
+                                    let ok = await store.addChannelMember(channelId: channel.id, actorId: actor.id)
+                                    addingIds.remove(actor.id)
+                                    if ok {
+                                        added.insert(actor.id)
+                                    } else {
+                                        errorText = store.errorMessage ?? "Couldn't add \(actor.displayName)."
+                                    }
                                 }
-                                Spacer()
-                                Image(systemName: "plus.circle")
-                                    .foregroundStyle(.secondary)
+                            } label: {
+                                HStack(spacing: 10) {
+                                    Circle()
+                                        .fill(store.isActorOnline(actor.id) ? Color.green : Color.gray.opacity(0.45))
+                                        .frame(width: 8, height: 8)
+                                    Text(actor.displayName)
+                                        .foregroundStyle(.primary)
+                                    if actor.isAgent {
+                                        Text("AI")
+                                            .font(.caption2.bold())
+                                            .padding(.horizontal, 5)
+                                            .padding(.vertical, 1)
+                                            .background(Color.indigo.opacity(0.3), in: Capsule())
+                                    }
+                                    Spacer()
+                                    if addingIds.contains(actor.id) {
+                                        ProgressView()
+                                            .controlSize(.small)
+                                    } else {
+                                        Image(systemName: "plus.circle")
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
                             }
+                            .disabled(addingIds.contains(actor.id))
                         }
                     }
                 }
@@ -253,7 +295,11 @@ struct ChannelAddPeopleSheet: View {
                     Button("Done") { dismiss() }
                 }
             }
-            .task { await store.loadChannelDetails(channelId: channel.id) }
+            .task(id: channel.id) {
+                isLoadingMembers = true
+                await store.loadChannelDetails(channelId: channel.id)
+                isLoadingMembers = false
+            }
         }
     }
 }

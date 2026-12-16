@@ -83,6 +83,7 @@ Agent_Profile :: struct {
 	allowed_tools:     Maybe([]string) `json:"allowed_tools"`, // nil = safe default set
 	created_at:        i64             `json:"created_at"`,
 	updated_at:        i64             `json:"updated_at"`,
+	client_name:       string          `json:"client_name,omitempty"`, // runtime client reported by external agents
 }
 
 Channel_Notif_Pref :: struct {
@@ -416,6 +417,41 @@ Agent_Automation_Due :: struct {
 	timezone:       string `json:"timezone"`,
 	triggered_at:   i64    `json:"triggered_at"`,
 	manual:         bool   `json:"manual,omitempty"`,
+}
+
+Agent_Trigger :: struct {
+	id:             string `json:"id"`,
+	workspace_id:   string `json:"workspace_id"`,
+	agent_actor_id: string `json:"agent_actor_id"`,
+	kind:           string `json:"kind"`, // "mention" | "dm" | "thread_reply" | "suggestion_accepted" | "automation_run"
+	channel_id:     string `json:"channel_id"`,
+	thread_root_id: string `json:"thread_root_id,omitempty"`,
+	message_id:     string `json:"message_id,omitempty"`,
+	automation_id:  string `json:"automation_id,omitempty"`,
+	prompt:         string `json:"prompt,omitempty"`,
+	source_seq:     i64    `json:"source_seq"`,
+	hop_count:      i32    `json:"hop_count"`,
+	state:          string `json:"state"`, // "pending" | "claimed" | "done" | "failed" | "dropped"
+	claimed_at:     i64    `json:"claimed_at,omitempty"`,
+	completed_at:   i64    `json:"completed_at,omitempty"`,
+	created_at:     i64    `json:"created_at"`,
+}
+
+Agent_Trigger_Context :: struct {
+	channel_id:     string         `json:"channel_id"`,
+	channel_name:   string         `json:"channel_name"`,
+	channel_kind:   string         `json:"channel_kind"`,
+	channel_topic:  string         `json:"channel_topic,omitempty"`,
+	thread_root_id: string         `json:"thread_root_id,omitempty"`,
+	message:        Maybe(Message) `json:"message,omitempty"`,
+	author:         Maybe(Actor)   `json:"author,omitempty"`,
+	prompt:         string         `json:"prompt,omitempty"`,
+	automation_id:  string         `json:"automation_id,omitempty"`,
+}
+
+Agent_Trigger_Delivery :: struct {
+	trigger: Maybe(Agent_Trigger)         `json:"trigger"`,
+	ctx:     Maybe(Agent_Trigger_Context) `json:"context,omitempty"`,
 }
 
 now_unix :: proc() -> i64 {

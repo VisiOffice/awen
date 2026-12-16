@@ -1147,6 +1147,9 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 	app.msg_pill.pill_visible = false
 	active_pill_mid := active_pill_msg_id(app)
 	scroll_off, _ := sdlhost.scroll_offset_of(ID_SCROLL_TIMELINE)
+	// Bottom-anchor like Slack/Discord: when the history is shorter than the
+	// viewport, push every row down so the newest message sits just above the composer.
+	bottom_pad := max(tl_vp.height - vis.total_height, 0)
 	has_hovered_pill := false
 	hovered_pill_item: Timeline_Item
 	hovered_pill_is_own := false
@@ -1187,7 +1190,7 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 		rb.fwd_btn_id = 0
 		rb.link_btn_id = 0
 
-		msg_y := y
+		msg_y := y + bottom_pad
 		msg_h := h
 		// #41/#42 Header & Responsive: calibrated 12px date/unread divider labels
 		if len(item.date_label) > 0 {

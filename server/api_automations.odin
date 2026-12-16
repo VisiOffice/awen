@@ -207,6 +207,7 @@ handle_automations_route :: proc(
 			return json_error(automation_error_status(serr), serr)
 		}
 		hub_broadcast_event_to_actor(&srv.hub, evt, updated.agent_actor_id)
+		server_notify_triggers_for_seq(srv, evt.seq)
 		Resp :: struct {
 			automation: protocol.Agent_Automation `json:"automation"`,
 			event:      protocol.Event            `json:"event"`,

@@ -6,6 +6,7 @@ import {
   Check,
   Hash,
   Lock,
+  PauseCircle,
   Plus,
   RefreshCw,
   ScrollText,
@@ -16,7 +17,8 @@ import {
   X,
 } from "lucide-react";
 import type { AwenApi } from "../lib/api";
-import type { Actor, AuditLogEntry, Channel, Workspace } from "../lib/types";
+import { formatAutonomy, formatSendMode } from "../lib/agents";
+import type { Actor, AgentProfile, AuditLogEntry, Channel, Workspace } from "../lib/types";
 
 type AdminTab = "agents" | "archived" | "audit" | "settings";
 
@@ -38,6 +40,8 @@ function actionLabel(action: string): { label: string; tone: "neutral" | "warn" 
   switch (action) {
     case "agent.created":
       return { label: "Agent Spawned", tone: "ok" };
+    case "agent.profile_updated":
+      return { label: "Agent Updated", tone: "neutral" };
     case "actor.revoked":
       return { label: "Actor Revoked", tone: "danger" };
     case "message.moderated_delete":
@@ -60,7 +64,11 @@ export function AdminModal({
   isAdmin,
   actors,
   actorsById,
+  agentProfilesById = {},
+  pausedAgentIds,
   onOpenSpawnAgent,
+  onOpenAgentSettings,
+  onInspectAgent,
   onActorRevoked,
   onChannelUnarchived,
   onWorkspaceUpdated,
@@ -72,7 +80,11 @@ export function AdminModal({
   isAdmin: boolean;
   actors: Actor[];
   actorsById: Record<string, Actor>;
+  agentProfilesById?: Record<string, AgentProfile>;
+  pausedAgentIds?: Set<string>;
   onOpenSpawnAgent: () => void;
+  onOpenAgentSettings?: (agent: Actor) => void;
+  onInspectAgent?: (actorId: string) => void;
   onActorRevoked: (revokedActorIds: string[]) => void;
   onChannelUnarchived: (ch: Channel) => void;
   onWorkspaceUpdated: (ws: Workspace) => void;
@@ -314,8 +326,12 @@ export function AdminModal({
               ) : (
                 agents.map((agent) => {
                   const owner = agent.owner_actor_id ? actorsById[agent.owner_actor_id] : undefined;
+                  const profile = agentProfilesById[agent.id];
                   const isActive = agent.status === "active";
-                  const canRevoke =
+                  const isPaused =
+                    isActive &&
+                    (profile ? !profile.enabled : Boolean(pausedAgentIds?.has(agent.id)));
+                  const canManage =
                     isActive &&
                     Boolean(me && (isAdmin || agent.owner_actor_id === me.id));
                   return (
@@ -325,11 +341,24 @@ export function AdminModal({
                       </div>
                       <div className="admin-row-main">
                         <div className="admin-row-top">
-                          <span className="admin-row-name">{agent.display_name}</span>
+                          <button
+                            type="button"
+                            className="admin-row-name author-link"
+                            onClick={() => onInspectAgent?.(agent.id)}
+                          >
+                            {agent.display_name}
+                          </button>
                           <code className="admin-code">@{agent.handle}</code>
-                          <span className={`admin-status-badge ${isActive ? "active" : "revoked"}`}>
-                            {isActive ? "Active" : "Revoked"}
-                          </span>
+                          <span className="badge badge-agent">AI</span>
+                          {!isActive ? (
+                            <span className="admin-status-badge revoked">Revoked</span>
+                          ) : isPaused ? (
+                            <span className="badge badge-paused">
+                              <PauseCircle size={10} /> Paused
+                            </span>
+                          ) : (
+                            <span className="admin-status-badge active">Active</span>
+                          )}
                         </div>
                         <div className="admin-row-meta">
                           <span>
@@ -338,22 +367,43 @@ export function AdminModal({
                               {owner ? `${owner.display_name} (@${owner.handle})` : agent.owner_actor_id || "—"}
                             </strong>
                           </span>
+                          {profile && (
+                            <>
+                              <span>·</span>
+                              <span>{formatAutonomy(profile.autonomy)}</span>
+                              <span>·</span>
+                              <span>{formatSendMode(profile.send_mode)}</span>
+                            </>
+                          )}
                           <span>·</span>
                           <span>Created {formatTimestamp(agent.created_at)}</span>
                         </div>
                       </div>
-                      {canRevoke && (
-                        <button
-                          type="button"
-                          className="btn btn-danger"
-                          style={{ padding: "6px 10px", fontSize: 12 }}
-                          disabled={revokingId === agent.id}
-                          onClick={() => void handleRevokeAgent(agent)}
-                        >
-                          <UserX size={13} />
-                          <span>{revokingId === agent.id ? "Revoking..." : "Revoke"}</span>
-                        </button>
-                      )}
+                      <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+                        {canManage && onOpenAgentSettings && (
+                          <button
+                            type="button"
+                            className="btn"
+                            style={{ padding: "6px 10px", fontSize: 12 }}
+                            onClick={() => onOpenAgentSettings(agent)}
+                          >
+                            <Settings size={13} />
+                            <span>Settings</span>
+                          </button>
+                        )}
+                        {canManage && (
+                          <button
+                            type="button"
+                            className="btn btn-danger"
+                            style={{ padding: "6px 10px", fontSize: 12 }}
+                            disabled={revokingId === agent.id}
+                            onClick={() => void handleRevokeAgent(agent)}
+                          >
+                            <UserX size={13} />
+                            <span>{revokingId === agent.id ? "Revoking..." : "Revoke"}</span>
+                          </button>
+                        )}
+                      </div>
                     </div>
                   );
                 })

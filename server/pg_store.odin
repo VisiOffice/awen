@@ -22,6 +22,7 @@ MIGRATION_0013_SQL :: #load("../schema/migrations/0013_device_token_sid.sql", st
 MIGRATION_0014_SQL :: #load("../schema/migrations/0014_agent_profiles.sql", string)
 MIGRATION_0015_SQL :: #load("../schema/migrations/0015_agent_drafts.sql", string)
 MIGRATION_0016_SQL :: #load("../schema/migrations/0016_agent_automations.sql", string)
+MIGRATION_0017_SQL :: #load("../schema/migrations/0017_agent_triggers.sql", string)
 
 pg_run_migrations :: proc(conn: ^pq.PGconn) -> string {
 	if err := pq.exec_sql(conn, INITIAL_MIGRATION_SQL); err != "" {
@@ -69,7 +70,10 @@ pg_run_migrations :: proc(conn: ^pq.PGconn) -> string {
 	if err := pq.exec_sql(conn, MIGRATION_0015_SQL); err != "" {
 		return err
 	}
-	return pq.exec_sql(conn, MIGRATION_0016_SQL)
+	if err := pq.exec_sql(conn, MIGRATION_0016_SQL); err != "" {
+		return err
+	}
+	return pq.exec_sql(conn, MIGRATION_0017_SQL)
 }
 
 pg_exec_checked :: proc(conn: ^pq.PGconn, sql: string, params: []pq.Param) -> string {
@@ -858,6 +862,11 @@ store_hydrate_from_pg :: proc(s: ^Store) -> string {
 			}
 			s.agent_automations[auto.id] = auto
 		}
+	}
+
+	// 10j. Agent triggers
+	if err := hydrate_agent_triggers_from_pg(s); err != "" {
+		return err
 	}
 
 	// 11. Events

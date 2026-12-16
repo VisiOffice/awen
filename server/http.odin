@@ -39,6 +39,9 @@ Config :: struct {
 	disable_unfurl_fetch:  bool,
 	enable_unfurl_in_test: bool,
 	agent_status_ttl_secs: i64,
+	trigger_claim_timeout_secs: i64,
+	trigger_max_hops:           i32,
+	runtime_secret:             string,
 }
 
 Server :: struct {
@@ -56,6 +59,8 @@ Server :: struct {
 	storage_thr:    ^thread.Thread,
 	schedule_thr:   ^thread.Thread,
 	agent_statuses: Agent_Status_Tracker,
+	trigger_notifier: Trigger_Notifier,
+	agent_clients:    Agent_Client_Tracker,
 }
 
 Http_Request :: struct {
@@ -128,9 +133,13 @@ server_init :: proc(srv: ^Server, cfg: Config) -> string {
 	if err := store_init(&srv.store, cfg.database_url); err != "" {
 		return err
 	}
+	if srv.cfg.trigger_max_hops > 0 {
+		srv.store.trigger_max_hops = srv.cfg.trigger_max_hops
+	}
 	hub_init(&srv.hub)
 	rate_limiter_init(&srv.rate_limiter)
 	agent_status_tracker_init(&srv.agent_statuses, srv.cfg.agent_status_ttl_secs)
+	agent_client_tracker_init(&srv.agent_clients)
 
 	addr, aok := net.parse_ip4_address(srv.cfg.host)
 	if !aok {
@@ -139,6 +148,7 @@ server_init :: proc(srv: ^Server, cfg: Config) -> string {
 	ep := net.Endpoint{address = addr, port = srv.cfg.port}
 	sock, lerr := net.listen_tcp(ep)
 	if lerr != nil {
+		agent_client_tracker_destroy(&srv.agent_clients)
 		agent_status_tracker_destroy(&srv.agent_statuses)
 		rate_limiter_destroy(&srv.rate_limiter)
 		hub_destroy(&srv.hub)
@@ -158,6 +168,7 @@ server_init :: proc(srv: ^Server, cfg: Config) -> string {
 
 	if oerr := oidc_init(&srv.oidc, srv.cfg); oerr != "" {
 		net.close(srv.listen_sock)
+		agent_client_tracker_destroy(&srv.agent_clients)
 		agent_status_tracker_destroy(&srv.agent_statuses)
 		rate_limiter_destroy(&srv.rate_limiter)
 		hub_destroy(&srv.hub)
@@ -168,6 +179,7 @@ server_init :: proc(srv: ^Server, cfg: Config) -> string {
 	if aerr := apns_signer_init_from_config(&srv.apns_signer, srv.cfg.push); aerr != "" {
 		oidc_destroy(&srv.oidc)
 		net.close(srv.listen_sock)
+		agent_client_tracker_destroy(&srv.agent_clients)
 		agent_status_tracker_destroy(&srv.agent_statuses)
 		rate_limiter_destroy(&srv.rate_limiter)
 		hub_destroy(&srv.hub)
@@ -193,6 +205,7 @@ server_run_blocking :: proc(srv: ^Server) {
 
 server_stop :: proc(srv: ^Server) {
 	sync.atomic_store(&srv.running, false)
+	trigger_notifier_wake(&srv.trigger_notifier)
 	_ = net.shutdown(srv.listen_sock, .Both)
 	net.close(srv.listen_sock)
 	if srv.accept_thr != nil {
@@ -219,6 +232,7 @@ server_stop :: proc(srv: ^Server) {
 	}
 	apns_signer_destroy(&srv.apns_signer)
 	oidc_destroy(&srv.oidc)
+	agent_client_tracker_destroy(&srv.agent_clients)
 	agent_status_tracker_destroy(&srv.agent_statuses)
 	rate_limiter_destroy(&srv.rate_limiter)
 	hub_destroy(&srv.hub)
@@ -411,7 +425,7 @@ write_http_response :: proc(sock: net.TCP_Socket, resp: Http_Response) {
 	b := strings.builder_make(0, 512, context.temp_allocator)
 	fmt.sbprintf(
 		&b,
-		"HTTP/1.1 %d %s\r\nContent-Type: %s\r\nContent-Length: %d\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: Authorization, Content-Type, X-Awen-Workspace\r\nAccess-Control-Allow-Methods: GET, POST, PUT, PATCH, DELETE, OPTIONS\r\nConnection: close\r\n",
+		"HTTP/1.1 %d %s\r\nContent-Type: %s\r\nContent-Length: %d\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: Authorization, Content-Type, X-Awen-Workspace, X-Awen-Client\r\nAccess-Control-Allow-Methods: GET, POST, PUT, PATCH, DELETE, OPTIONS\r\nConnection: close\r\n",
 		resp.status,
 		status_reason(resp.status),
 		ct,
