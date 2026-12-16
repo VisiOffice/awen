@@ -19,6 +19,7 @@ can_resolve_draft_locked :: proc(
 	s: ^Store,
 	resolver: protocol.Actor,
 	draft: protocol.Agent_Draft,
+	require_channel_access: bool,
 ) -> (
 	ok: bool,
 	err_msg: string,
@@ -31,6 +32,10 @@ can_resolve_draft_locked :: proc(
 
 	is_owner := aok && agent.owner_actor_id != "" && resolver.id == agent.owner_actor_id
 	is_member := cok && can_access_channel_locked(s, resolver, ch)
+
+	if require_channel_access && !is_member {
+		return false, "forbidden: channel access required to send draft"
+	}
 
 	// TODO(#52): When agent profiles support a per-agent "owner_only" draft approval policy,
 	// check the agent profile here and restrict resolution to is_owner when enabled.
@@ -58,6 +63,9 @@ store_create_draft :: proc(
 	if actor.kind != "agent" {
 		return {}, {}, "forbidden: only agent actors can create drafts"
 	}
+	if !agent_is_enabled_locked(s, actor.id) {
+		return {}, {}, "agent is paused"
+	}
 
 	clean_ch := strings.trim_space(channel_id)
 	if clean_ch == "" {
@@ -67,8 +75,11 @@ store_create_draft :: proc(
 	if !ok || ch.workspace_id != actor.workspace_id {
 		return {}, {}, "channel not found"
 	}
-	if !can_access_channel_locked(s, actor, ch) {
+	if _, is_mem := s.members[member_key(ch.id, actor.id)]; !is_mem {
 		return {}, {}, "forbidden: agent is not a member of channel"
+	}
+	if ch.archived_at != 0 {
+		return {}, {}, "channel is archived"
 	}
 
 	if strings.trim_space(body) == "" {
@@ -176,7 +187,7 @@ store_send_draft :: proc(
 		return {}, {}, {}, "draft not found"
 	}
 
-	allowed, perm_err := can_resolve_draft_locked(s, resolver, draft)
+	allowed, perm_err := can_resolve_draft_locked(s, resolver, draft, true)
 	if !allowed {
 		return {}, {}, {}, perm_err
 	}
@@ -186,12 +197,18 @@ store_send_draft :: proc(
 	}
 
 	agent, aok := s.actors[draft.agent_actor_id]
-	if !aok || agent.status != "active" {
+	if !aok || agent.status != "active" || agent.status == "revoked" {
 		return {}, {}, {}, "agent actor is not active"
 	}
 	ch, cok := s.channels[draft.channel_id]
-	if !cok {
+	if !cok || ch.workspace_id != resolver.workspace_id {
 		return {}, {}, {}, "channel not found"
+	}
+	if ch.archived_at != 0 {
+		return {}, {}, {}, "channel is archived"
+	}
+	if _, agent_is_mem := s.members[member_key(ch.id, draft.agent_actor_id)]; !agent_is_mem {
+		return {}, {}, {}, "forbidden: agent is no longer a member of channel"
 	}
 
 	final_body := draft.body
@@ -306,7 +323,7 @@ store_discard_draft :: proc(
 		return {}, {}, "draft not found"
 	}
 
-	allowed, perm_err := can_resolve_draft_locked(s, resolver, found)
+	allowed, perm_err := can_resolve_draft_locked(s, resolver, found, false)
 	if !allowed {
 		return {}, {}, perm_err
 	}
@@ -330,7 +347,11 @@ store_discard_draft :: proc(
 	}
 
 	evt = append_event_locked(s, found.workspace_id, found.channel_id, resolver.id, "agent.draft_resolved", found)
-	return found, evt, ""
+	resp := found
+	if ch, cok := s.channels[found.channel_id]; !cok || !can_access_channel_locked(s, resolver, ch) {
+		resp.body = ""
+	}
+	return resp, evt, ""
 }
 
 // Broadcasts a channel-scoped event strictly to connected WebSocket clients who are members of that channel.
@@ -395,7 +416,7 @@ draft_error_status :: proc(serr: string) -> int {
 	if strings.has_prefix(serr, "forbidden") {
 		return 403
 	}
-	if strings.has_prefix(serr, "conflict") {
+	if strings.has_prefix(serr, "conflict") || serr == "agent is paused" {
 		return 409
 	}
 	if strings.contains(serr, "not found") {
@@ -471,7 +492,7 @@ handle_drafts_route :: proc(srv: ^Server, req: Http_Request, actor: protocol.Act
 		if serr != "" {
 			return json_error(draft_error_status(serr), serr)
 		}
-		hub_broadcast_event(&srv.hub, msg_evt)
+		hub_broadcast_event_to_channel_members(srv, msg_evt)
 		push_dispatch_message_wake(srv, res.message)
 		unfurl_dispatch_message(srv, res.message)
 		hub_broadcast_event_to_channel_members(srv, resolved_evt)
