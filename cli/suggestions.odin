@@ -89,7 +89,7 @@ run_suggestions_cmd :: proc(client: Client, args: []string) {
 			fmt.eprintln(`{"error":"usage: awen suggestions list <channel_id>"}`)
 			os.exit(1)
 		}
-		st, body, err := client_request(client, "GET", fmt.tprintf("/v1/channels/%s/suggestions", args[1]))
+		st, body, err := client_request(client, "GET", fmt.tprintf("/v1/channels/%s/suggestions", url_encode_path_segment(args[1])))
 		emit_and_exit(st, body, err)
 
 	case "accept":
@@ -97,7 +97,7 @@ run_suggestions_cmd :: proc(client: Client, args: []string) {
 			fmt.eprintln(`{"error":"usage: awen suggestions accept <suggestion_id>"}`)
 			os.exit(1)
 		}
-		st, body, err := client_request(client, "POST", fmt.tprintf("/v1/suggestions/%s/accept", args[1]), "{}")
+		st, body, err := client_request(client, "POST", fmt.tprintf("/v1/suggestions/%s/accept", url_encode_path_segment(args[1])), "{}")
 		emit_and_exit(st, body, err)
 
 	case "dismiss":
@@ -105,7 +105,7 @@ run_suggestions_cmd :: proc(client: Client, args: []string) {
 			fmt.eprintln(`{"error":"usage: awen suggestions dismiss <suggestion_id>"}`)
 			os.exit(1)
 		}
-		st, body, err := client_request(client, "POST", fmt.tprintf("/v1/suggestions/%s/dismiss", args[1]), "{}")
+		st, body, err := client_request(client, "POST", fmt.tprintf("/v1/suggestions/%s/dismiss", url_encode_path_segment(args[1])), "{}")
 		emit_and_exit(st, body, err)
 	}
 
@@ -115,11 +115,15 @@ run_suggestions_cmd :: proc(client: Client, args: []string) {
 
 run_agents_autonomy_cmd :: proc(client: Client, args: []string) {
 	if len(args) >= 2 && args[0] == "list" {
-		st, body, err := client_request(client, "GET", fmt.tprintf("/v1/agents/%s/autonomy", args[1]))
+		st, body, err := client_request(client, "GET", fmt.tprintf("/v1/agents/%s/autonomy", url_encode_path_segment(args[1])))
 		emit_and_exit(st, body, err)
 	}
 	if len(args) >= 3 && args[0] == "get" {
-		st, body, err := client_request(client, "GET", fmt.tprintf("/v1/agents/%s/channels/%s/autonomy", args[1], args[2]))
+		st, body, err := client_request(
+			client,
+			"GET",
+			fmt.tprintf("/v1/agents/%s/channels/%s/autonomy", url_encode_path_segment(args[1]), url_encode_path_segment(args[2])),
+		)
 		emit_and_exit(st, body, err)
 	}
 	if len(args) >= 4 && args[0] == "set" {
@@ -127,11 +131,20 @@ run_agents_autonomy_cmd :: proc(client: Client, args: []string) {
 			autonomy: string `json:"autonomy"`,
 		}
 		pb, _ := json.marshal(Payload{autonomy = args[3]}, allocator = context.temp_allocator)
-		st, body, err := client_request(client, "PUT", fmt.tprintf("/v1/agents/%s/channels/%s/autonomy", args[1], args[2]), string(pb))
+		st, body, err := client_request(
+			client,
+			"PUT",
+			fmt.tprintf("/v1/agents/%s/channels/%s/autonomy", url_encode_path_segment(args[1]), url_encode_path_segment(args[2])),
+			string(pb),
+		)
 		emit_and_exit(st, body, err)
 	}
 	if len(args) >= 3 && args[0] == "clear" {
-		st, body, err := client_request(client, "DELETE", fmt.tprintf("/v1/agents/%s/channels/%s/autonomy", args[1], args[2]))
+		st, body, err := client_request(
+			client,
+			"DELETE",
+			fmt.tprintf("/v1/agents/%s/channels/%s/autonomy", url_encode_path_segment(args[1]), url_encode_path_segment(args[2])),
+		)
 		emit_and_exit(st, body, err)
 	}
 	fmt.eprintln(`{"error":"usage: awen agents autonomy list <actor_id> | get <actor_id> <channel_id> | set <actor_id> <channel_id> <on_request|suggest|act> | clear <actor_id> <channel_id>"}`)

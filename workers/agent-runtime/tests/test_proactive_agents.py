@@ -267,6 +267,92 @@ def test_suggest_mode_exposes_create_suggestion_and_withholds_reply_tools() -> N
     assert "reply_in_thread" not in names
     assert "post_message" not in names
     assert "create_draft" not in names
+    assert "start_jam" not in names
+
+    # Opt-in start_jam is also withheld in suggest mode.
+    jam_specs = build_exposed_tools(
+        {"allowed_tools": ["read_messages", "start_jam"]},
+        proactive_mode="suggest",
+    )
+    jam_names = {s.name for s in jam_specs}
+    assert "start_jam" not in jam_names
+    assert "read_messages" in jam_names
+    assert "create_suggestion" in jam_names
+
+    # An allowlist containing only reply tools still grants create_suggestion in suggest mode,
+    # whereas an explicit empty allowlist [] grants no tools.
+    reply_only = {
+        s.name
+        for s in build_exposed_tools({"allowed_tools": ["reply_in_thread"]}, proactive_mode="suggest")
+    }
+    assert reply_only == {"create_suggestion"}
+    assert build_exposed_tools({"allowed_tools": []}, proactive_mode="suggest") == []
+
+
+@pytest.mark.asyncio
+async def test_proactive_autonomy_api_error_fails_closed() -> None:
+    class _FailingAutonomyClient:
+        def __init__(self) -> None:
+            self.acked: list[tuple[str, str, str]] = []
+
+        async def get_profile(self, agent_id: str) -> dict[str, Any]:
+            return {
+                "enabled": True,
+                "runtime": "hosted",
+                "autonomy": "act",
+                "send_mode": "direct",
+                "model": "fake/should-not-run",
+            }
+
+        async def get_channel_autonomy(self, agent_id: str, channel_id: str) -> dict[str, Any]:
+            raise RuntimeError("autonomy endpoint unavailable")
+
+        async def ack_trigger(self, agent_id: str, trigger_id: str, result: str) -> None:
+            self.acked.append((agent_id, trigger_id, result))
+
+        async def set_status(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
+            return {}
+
+    fake = FakeProvider(
+        scripts={
+            "rel-never": [make_text_response(json.dumps({"relevant": True, "reason": "yes"}))],
+            "should-not-run": [make_text_response("MUST NOT RUN")],
+        }
+    )
+    cfg = RuntimeConfig(
+        awen_url="http://127.0.0.1:1",
+        runtime_secret=RUNTIME_SECRET,
+        relevance_model="fake/rel-never",
+        retry_base_delay_secs=0.0,
+    )
+    registry = ProviderRegistry(cfg, overrides={"fake": fake})
+    client = _FailingAutonomyClient()
+    delivery = {
+        "trigger": {
+            "id": "trg_fail_closed",
+            "kind": "channel_activity",
+            "agent_actor_id": "agt_1",
+            "workspace_id": "ws_1",
+            "channel_id": "ch_1",
+        },
+        "context": {
+            "channel_id": "ch_1",
+            "channel_name": "general",
+            "effective_autonomy": "",
+        },
+    }
+
+    res = await handle_trigger(
+        client=client,  # type: ignore[arg-type]
+        providers=registry,
+        config=cfg,
+        actor={"id": "agt_1", "workspace_id": "ws_1", "handle": "helper"},
+        delivery=delivery,
+    )
+    assert res.outcome == "skipped"
+    assert res.ack_result == "done"
+    assert client.acked == [("agt_1", "trg_fail_closed", "done")]
+    assert len(fake.calls) == 0
 
 
 # --- End-to-end tests against real build/awen-server with FakeProvider ---

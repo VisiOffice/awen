@@ -18,6 +18,7 @@ import "awen:protocol"
 DEFAULT_SUGGESTION_TTL_SECS :: i64(24 * 60 * 60)
 DEFAULT_PROACTIVE_NOISE_BUDGET :: 5
 DEFAULT_PROACTIVE_DEBOUNCE_SECS :: i64(15)
+MAX_PROACTIVE_BATCH_MESSAGES :: 50
 MAX_SUGGESTION_SUMMARY_BYTES :: 1024
 MAX_SUGGESTION_ACTION_BYTES :: 8 * 1024
 
@@ -280,13 +281,13 @@ agent_has_only_proactive_claimed_trigger_locked :: proc(s: ^Store, agent_actor_i
 // Checks whether a proactive message/draft by `actor` in `channel_id` is allowed.
 // If `explicit_proactive` is false, checks whether the agent is currently executing an active
 // `channel_activity` trigger in `channel_id`. Returns `(is_proactive, err_msg)`.
-store_check_proactive_post_allowed :: proc(
+// Caller holds `s.mu`.
+check_proactive_post_allowed_locked :: proc(
 	s: ^Store,
 	actor: protocol.Actor,
 	channel_id: string,
 	explicit_proactive: bool,
-	client_nonce := "",
-	now_override: i64 = 0,
+	now: i64,
 ) -> (
 	is_proactive: bool,
 	err_msg: string,
@@ -294,17 +295,6 @@ store_check_proactive_post_allowed :: proc(
 	if actor.kind != "agent" {
 		return false, ""
 	}
-	sync.mutex_lock(&s.mu)
-	defer sync.mutex_unlock(&s.mu)
-
-	// Allow idempotent retry of an already-recorded message nonce without failing budget.
-	if client_nonce != "" {
-		nk := fmt.tprintf("%s:%s", actor.id, client_nonce)
-		if _, dup := s.nonce_index[nk]; dup {
-			return false, ""
-		}
-	}
-
 	is_proactive = explicit_proactive || agent_has_only_proactive_claimed_trigger_locked(s, actor.id, channel_id)
 	if !is_proactive {
 		return false, ""
@@ -318,7 +308,6 @@ store_check_proactive_post_allowed :: proc(
 		return true, "forbidden: agent autonomy is suggest for this channel; create a suggestion instead"
 	}
 
-	now := now_override if now_override > 0 else protocol.now_unix()
 	used := proactive_noise_used_today_locked(s, actor.id, channel_id, now)
 	budget := effective_noise_budget_locked(s)
 	if used >= budget {
@@ -328,22 +317,19 @@ store_check_proactive_post_allowed :: proc(
 }
 
 // Records a proactive message or draft against the daily channel noise budget (Memory + Postgres).
-store_record_proactive_post :: proc(
+// Caller holds `s.mu`.
+record_proactive_post_locked :: proc(
 	s: ^Store,
 	actor: protocol.Actor,
 	channel_id: string,
 	thread_root_id: string,
 	kind: string, // "message" | "draft"
 	target_id: string,
-	now_override: i64 = 0,
+	now: i64,
 ) {
 	if actor.kind != "agent" {
 		return
 	}
-	now := now_override if now_override > 0 else protocol.now_unix()
-	sync.mutex_lock(&s.mu)
-	defer sync.mutex_unlock(&s.mu)
-
 	rec := Proactive_Post_Record{
 		id             = protocol.new_id("pnp"),
 		workspace_id   = strings.clone(actor.workspace_id),
@@ -374,6 +360,55 @@ store_record_proactive_post :: proc(
 	}
 }
 
+store_check_proactive_post_allowed :: proc(
+	s: ^Store,
+	actor: protocol.Actor,
+	channel_id: string,
+	explicit_proactive: bool,
+	client_nonce := "",
+	now_override: i64 = 0,
+) -> (
+	is_proactive: bool,
+	err_msg: string,
+) {
+	if actor.kind != "agent" {
+		return false, ""
+	}
+	sync.mutex_lock(&s.mu)
+	defer sync.mutex_unlock(&s.mu)
+
+	// Allow idempotent retry of an already-recorded message nonce without failing budget.
+	if client_nonce != "" {
+		nk := fmt.tprintf("%s:%s", actor.id, client_nonce)
+		if _, dup := s.nonce_index[nk]; dup {
+			return false, ""
+		}
+	}
+
+	now := now_override if now_override > 0 else protocol.now_unix()
+	return check_proactive_post_allowed_locked(s, actor, channel_id, explicit_proactive, now)
+}
+
+// Records a proactive message or draft against the daily channel noise budget (Memory + Postgres).
+store_record_proactive_post :: proc(
+	s: ^Store,
+	actor: protocol.Actor,
+	channel_id: string,
+	thread_root_id: string,
+	kind: string, // "message" | "draft"
+	target_id: string,
+	now_override: i64 = 0,
+) {
+	if actor.kind != "agent" {
+		return
+	}
+	now := now_override if now_override > 0 else protocol.now_unix()
+	sync.mutex_lock(&s.mu)
+	defer sync.mutex_unlock(&s.mu)
+
+	record_proactive_post_locked(s, actor, channel_id, thread_root_id, kind, target_id, now)
+}
+
 // --- Per-Channel Autonomy Overrides ---
 
 store_get_agent_channel_autonomy :: proc(
@@ -394,7 +429,7 @@ store_get_agent_channel_autonomy :: proc(
 		return {}, "agent not found"
 	}
 	ch, cok := s.channels[channel_id]
-	if !cok || ch.workspace_id != requester.workspace_id {
+	if !cok || ch.workspace_id != requester.workspace_id || !can_access_channel_locked(s, requester, ch) {
 		return {}, "channel not found"
 	}
 
@@ -436,9 +471,14 @@ store_list_agent_channel_autonomy :: proc(
 	prof, _ := agent_profile_get_locked(s, target.id, allocator)
 	out := make([dynamic]protocol.Agent_Channel_Autonomy, 0, 4, allocator)
 	for _, ov in s.agent_channel_autonomy {
-		if ov.agent_actor_id == target.id && ov.workspace_id == target.workspace_id {
-			append(&out, ov)
+		if ov.agent_actor_id != target.id || ov.workspace_id != target.workspace_id {
+			continue
 		}
+		ch, cok := s.channels[ov.channel_id]
+		if !cok || !can_access_channel_locked(s, requester, ch) {
+			continue
+		}
+		append(&out, ov)
 	}
 	slice.sort_by(out[:], proc(a, b: protocol.Agent_Channel_Autonomy) -> bool {
 		return a.channel_id < b.channel_id
@@ -477,7 +517,7 @@ store_set_agent_channel_autonomy :: proc(
 	}
 
 	ch, cok := s.channels[channel_id]
-	if !cok || ch.workspace_id != requester.workspace_id {
+	if !cok || ch.workspace_id != requester.workspace_id || !can_access_channel_locked(s, requester, ch) {
 		return {}, "channel not found"
 	}
 
@@ -855,6 +895,12 @@ store_accept_suggestion :: proc(
 	if !aok || agent.status != "active" {
 		return {}, {}, expired_evts, "agent actor is not active"
 	}
+	if agent.owner_actor_id != "" {
+		owner, ook := s.actors[agent.owner_actor_id]
+		if !ook || owner.status != "active" {
+			return {}, {}, expired_evts, "conflict: agent owner is not active"
+		}
+	}
 	if !agent_is_enabled_locked(s, agent.id) {
 		return {}, {}, expired_evts, "agent is paused"
 	}
@@ -1017,6 +1063,7 @@ record_proactive_channel_activity_locked :: proc(
 	}
 
 	debounce := effective_proactive_debounce_locked(s)
+	max_debounce := max(debounce * 4, i64(60))
 	ts := msg.created_at if msg.created_at > 0 else protocol.now_unix()
 	key := agent_channel_key(agent.id, ch.id)
 
@@ -1034,8 +1081,14 @@ record_proactive_channel_activity_locked :: proc(
 		if ts > batch.last_msg_at {
 			batch.last_msg_at = ts
 		}
-		batch.flush_at = batch.last_msg_at + debounce
-		s.proactive_batches[key] = batch
+		if len(batch.message_ids) >= MAX_PROACTIVE_BATCH_MESSAGES {
+			batch.flush_at = ts
+			s.proactive_batches[key] = batch
+			_ = flush_due_proactive_batches_locked(s, agent.id, ts, ch.id)
+		} else {
+			batch.flush_at = min(batch.last_msg_at + debounce, batch.first_msg_at + max_debounce)
+			s.proactive_batches[key] = batch
+		}
 	} else {
 		mids := make([dynamic]string, 0, 4)
 		append(&mids, strings.clone(msg.id))
@@ -1057,16 +1110,21 @@ record_proactive_channel_activity_locked :: proc(
 }
 
 // Flushes due debounced `channel_activity` batches for `agent_filter` (or all agents if `""`)
-// into `s.agent_triggers`. Caller holds `s.mu`. Returns copies of newly emitted non-dropped triggers.
+// and `channel_filter` (or all channels if `""`) into `s.agent_triggers`. Caller holds `s.mu`.
+// Returns copies of newly emitted non-dropped triggers.
 flush_due_proactive_batches_locked :: proc(
 	s: ^Store,
 	agent_filter: string,
 	now: i64,
+	channel_filter := "",
 	allocator := context.temp_allocator,
 ) -> []protocol.Agent_Trigger {
 	due_keys := make([dynamic]string, 0, 4, context.temp_allocator)
 	for key, batch in s.proactive_batches {
 		if agent_filter != "" && batch.agent_actor_id != agent_filter {
+			continue
+		}
+		if channel_filter != "" && batch.channel_id != channel_filter {
 			continue
 		}
 		if batch.flush_at <= now {
@@ -1166,7 +1224,7 @@ server_flush_proactive_activity :: proc(srv: ^Server, now_override: i64 = 0) -> 
 	{
 		sync.mutex_lock(&srv.store.mu)
 		defer sync.mutex_unlock(&srv.store.mu)
-		emitted = flush_due_proactive_batches_locked(&srv.store, "", now, context.temp_allocator)
+		emitted = flush_due_proactive_batches_locked(&srv.store, "", now, "", context.temp_allocator)
 	}
 	if len(emitted) == 0 {
 		return 0

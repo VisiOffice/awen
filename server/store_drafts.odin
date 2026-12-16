@@ -52,6 +52,7 @@ store_create_draft :: proc(
 	channel_id: string,
 	body: string,
 	thread_root_id: string,
+	explicit_proactive := false,
 ) -> (
 	draft: protocol.Agent_Draft,
 	evt: protocol.Event,
@@ -95,6 +96,11 @@ store_create_draft :: proc(
 	}
 
 	now := protocol.now_unix()
+	is_proactive, pro_err := check_proactive_post_allowed_locked(s, actor, ch.id, explicit_proactive, now)
+	if pro_err != "" {
+		return {}, {}, pro_err
+	}
+
 	draft = protocol.Agent_Draft{
 		id             = protocol.new_id("drf"),
 		workspace_id   = strings.clone(ch.workspace_id),
@@ -124,6 +130,10 @@ store_create_draft :: proc(
 				fmt.tprintf("%d", draft.created_at),
 			},
 		)
+	}
+
+	if is_proactive {
+		record_proactive_post_locked(s, actor, draft.channel_id, draft.thread_root_id, "draft", draft.id, now)
 	}
 
 	evt = append_event_locked(s, ch.workspace_id, ch.id, actor.id, "agent.draft", draft)
@@ -417,6 +427,9 @@ draft_error_status :: proc(serr: string) -> int {
 	if strings.has_prefix(serr, "forbidden") {
 		return 403
 	}
+	if strings.has_prefix(serr, "rate_limit") {
+		return 429
+	}
 	if strings.has_prefix(serr, "conflict") || serr == "agent is paused" {
 		return 409
 	}
@@ -447,21 +460,16 @@ handle_agent_drafts_route :: proc(srv: ^Server, req: Http_Request, actor: protoc
 		if err := json.unmarshal(transmute([]byte)req.body, &b, allocator = context.temp_allocator); err != nil {
 			return json_error(400, "invalid JSON body")
 		}
-		is_proactive, pro_err := store_check_proactive_post_allowed(
+		draft, evt, serr := store_create_draft(
 			&srv.store,
 			actor,
-			strings.trim_space(b.channel_id),
+			b.channel_id,
+			b.body,
+			b.thread_root_id,
 			b.proactive || request_has_proactive_header(req),
 		)
-		if pro_err != "" {
-			return json_error(suggestion_error_status(pro_err), pro_err)
-		}
-		draft, evt, serr := store_create_draft(&srv.store, actor, b.channel_id, b.body, b.thread_root_id)
 		if serr != "" {
 			return json_error(draft_error_status(serr), serr)
-		}
-		if is_proactive {
-			store_record_proactive_post(&srv.store, actor, draft.channel_id, draft.thread_root_id, "draft", draft.id, draft.created_at)
 		}
 		if via_hosted_runtime {
 			audit_runtime_draft_create(srv, actor, draft)

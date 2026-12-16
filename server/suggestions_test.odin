@@ -1115,3 +1115,375 @@ test_suggestions_and_channel_autonomy_postgres_persistence :: proc(t: ^testing.T
 
 	_ = time.Second
 }
+
+@(test)
+test_autonomy_private_channel_isolation_and_owner_revoked_accept :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	srv := new(Server)
+	defer free(srv)
+	testing.expect_value(t, server_init(srv, Config{host = "127.0.0.1", port = 0}), "")
+	server_start_async(srv)
+	defer server_stop(srv)
+	p := srv.bound_port
+
+	st, body, ok := test_http_call(
+		p,
+		"POST",
+		"/v1/auth/bootstrap",
+		"",
+		`{"slug":"priv-auto","workspace_name":"Priv Auto","handle":"alice","display_name":"Alice"}`,
+	)
+	testing.expect(t, ok && st == 201)
+	boot: Bootstrap_Result
+	testing.expect(t, json.unmarshal(transmute([]byte)body, &boot, allocator = context.temp_allocator) == nil)
+
+	bob, bob_tok := drafts_add_human(&srv.store, boot.workspace.id, "bob", "Bob")
+	_, eve_tok := drafts_add_human(&srv.store, boot.workspace.id, "eve", "Eve")
+
+	// Alice creates private channel #secret (only Alice is member initially).
+	st, body, ok = test_http_call(
+		p,
+		"POST",
+		fmt.tprintf("/v1/workspaces/%s/channels", boot.workspace.id),
+		boot.token,
+		`{"kind":"private","name":"secret","topic":"Top secret"}`,
+	)
+	testing.expect(t, ok && st == 201)
+	priv_ch: protocol.Channel
+	testing.expect(t, json.unmarshal(transmute([]byte)body, &priv_ch, allocator = context.temp_allocator) == nil)
+
+	// Bob spawns @bob_bot (owned by Bob).
+	st, body, ok = test_http_call(
+		p,
+		"POST",
+		fmt.tprintf("/v1/workspaces/%s/agents", boot.workspace.id),
+		bob_tok,
+		`{"handle":"bob_bot","display_name":"Bob Bot","autonomy":"suggest"}`,
+	)
+	testing.expect(t, ok && st == 201)
+	bob_bot: Agent_Result
+	testing.expect(t, json.unmarshal(transmute([]byte)body, &bob_bot, allocator = context.temp_allocator) == nil)
+
+	// Alice adds @bob_bot to #secret and #general, and sets overrides on both.
+	for cid in ([]string{boot.channel.id, priv_ch.id}) {
+		st, _, ok = test_http_call(
+			p,
+			"POST",
+			fmt.tprintf("/v1/channels/%s/members", cid),
+			boot.token,
+			fmt.tprintf(`{{"actor_id":"%s","role":"member"}}`, bob_bot.actor.id),
+		)
+		testing.expect(t, ok && st == 200)
+	}
+	st, _, ok = test_http_call(
+		p,
+		"PUT",
+		fmt.tprintf("/v1/agents/%s/channels/%s/autonomy", bob_bot.actor.id, boot.channel.id),
+		boot.token,
+		`{"autonomy":"suggest"}`,
+	)
+	testing.expect(t, ok && st == 200)
+	st, _, ok = test_http_call(
+		p,
+		"PUT",
+		fmt.tprintf("/v1/agents/%s/channels/%s/autonomy", bob_bot.actor.id, priv_ch.id),
+		boot.token,
+		`{"autonomy":"act"}`,
+	)
+	testing.expect(t, ok && st == 200)
+
+	// Bob owns @bob_bot but is NOT a member of #secret: GET/PUT/DELETE on #secret must return 404!
+	priv_auto_path := fmt.tprintf("/v1/agents/%s/channels/%s/autonomy", bob_bot.actor.id, priv_ch.id)
+	st, _, ok = test_http_call(p, "GET", priv_auto_path, bob_tok, "")
+	testing.expect_value(t, st, 404)
+	st, _, ok = test_http_call(p, "PUT", priv_auto_path, bob_tok, `{"autonomy":"on_request"}`)
+	testing.expect_value(t, st, 404)
+	st, _, ok = test_http_call(p, "DELETE", priv_auto_path, bob_tok, "")
+	testing.expect_value(t, st, 404)
+
+	// Eve (non-member, non-owner) also gets 404 on GET #secret.
+	st, _, ok = test_http_call(p, "GET", priv_auto_path, eve_tok, "")
+	testing.expect_value(t, st, 404)
+
+	// LIST overrides for Bob & Eve must filter out #secret and only return #general!
+	Auto_List_Resp :: struct {
+		agent_actor_id:   string                            `json:"agent_actor_id"`,
+		profile_autonomy: string                            `json:"profile_autonomy"`,
+		overrides:        []protocol.Agent_Channel_Autonomy `json:"overrides"`,
+	}
+	for tok in ([]string{bob_tok, eve_tok}) {
+		st, body, ok = test_http_call(p, "GET", fmt.tprintf("/v1/agents/%s/autonomy", bob_bot.actor.id), tok, "")
+		testing.expect(t, ok && st == 200)
+		lr: Auto_List_Resp
+		testing.expect(t, json.unmarshal(transmute([]byte)body, &lr, allocator = context.temp_allocator) == nil)
+		testing.expect_value(t, len(lr.overrides), 1)
+		if len(lr.overrides) == 1 {
+			testing.expect_value(t, lr.overrides[0].channel_id, boot.channel.id)
+		}
+	}
+
+	// Alice (member of #secret) sees both overrides on LIST and succeeds on GET #secret.
+	st, body, ok = test_http_call(p, "GET", fmt.tprintf("/v1/agents/%s/autonomy", bob_bot.actor.id), boot.token, "")
+	testing.expect(t, ok && st == 200)
+	alice_lr: Auto_List_Resp
+	testing.expect(t, json.unmarshal(transmute([]byte)body, &alice_lr, allocator = context.temp_allocator) == nil)
+	testing.expect_value(t, len(alice_lr.overrides), 2)
+
+	// Owner-revoked agent rejects suggestion accept cleanly (409) without stranding suggestion as accepted.
+	st, body, ok = test_http_call(
+		p,
+		"POST",
+		"/v1/agents/me/suggestions",
+		bob_bot.token,
+		fmt.tprintf(`{{"channel_id":"%s","summary":"Offer help","proposed_action":"Do work"}}`, priv_ch.id),
+	)
+	testing.expect(t, ok && st == 201)
+	sug: protocol.Agent_Suggestion
+	testing.expect(t, json.unmarshal(transmute([]byte)body, &sug, allocator = context.temp_allocator) == nil)
+
+	// Revoke Bob (owner of @bob_bot).
+	{
+		sync.mutex_lock(&srv.store.mu)
+		b_actor := srv.store.actors[bob.id]
+		b_actor.status = "revoked"
+		srv.store.actors[bob.id] = b_actor
+		sync.mutex_unlock(&srv.store.mu)
+	}
+
+	st, _, ok = test_http_call(p, "POST", fmt.tprintf("/v1/suggestions/%s/accept", sug.id), boot.token, "{}")
+	testing.expect_value(t, st, 409)
+
+	// Suggestion must remain pending (not stranded as accepted with no trigger).
+	List_Sug_Resp :: struct {
+		suggestions: []protocol.Agent_Suggestion `json:"suggestions"`,
+	}
+	st, body, ok = test_http_call(p, "GET", fmt.tprintf("/v1/channels/%s/suggestions", priv_ch.id), boot.token, "")
+	testing.expect(t, ok && st == 200)
+	lsr: List_Sug_Resp
+	testing.expect(t, json.unmarshal(transmute([]byte)body, &lsr, allocator = context.temp_allocator) == nil)
+	testing.expect_value(t, len(lsr.suggestions), 1)
+	if len(lsr.suggestions) == 1 {
+		testing.expect_value(t, lsr.suggestions[0].state, "pending")
+	}
+}
+
+@(test)
+test_channel_activity_claim_drops_deleted_downgraded_and_debounce_caps :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	srv := new(Server)
+	defer free(srv)
+	testing.expect_value(
+		t,
+		server_init(
+			srv,
+			Config{
+				host                    = "127.0.0.1",
+				port                    = 0,
+				proactive_noise_budget  = 10,
+				proactive_debounce_secs = 15,
+			},
+		),
+		"",
+	)
+	server_start_async(srv)
+	defer server_stop(srv)
+	p := srv.bound_port
+
+	st, body, ok := test_http_call(
+		p,
+		"POST",
+		"/v1/auth/bootstrap",
+		"",
+		`{"slug":"act-claim","workspace_name":"Act Claim","handle":"alice","display_name":"Alice"}`,
+	)
+	testing.expect(t, ok && st == 201)
+	boot: Bootstrap_Result
+	testing.expect(t, json.unmarshal(transmute([]byte)body, &boot, allocator = context.temp_allocator) == nil)
+
+	// Create helper channels: #ch_del, #ch_down, #ch_arch, #ch_busy.
+	make_ch :: proc(t: ^testing.T, port: int, ws_id, tok, name: string) -> protocol.Channel {
+		s, b, o := test_http_call(
+			port,
+			"POST",
+			fmt.tprintf("/v1/workspaces/%s/channels", ws_id),
+			tok,
+			fmt.tprintf(`{{"kind":"public","name":"%s","topic":"%s"}}`, name, name),
+		)
+		testing.expect(t, o && s == 201)
+		ch: protocol.Channel
+		testing.expect(t, json.unmarshal(transmute([]byte)b, &ch, allocator = context.temp_allocator) == nil)
+		return ch
+	}
+	ch_del := make_ch(t, p, boot.workspace.id, boot.token, "ch-del")
+	ch_down := make_ch(t, p, boot.workspace.id, boot.token, "ch-down")
+	ch_arch := make_ch(t, p, boot.workspace.id, boot.token, "ch-arch")
+	ch_busy := make_ch(t, p, boot.workspace.id, boot.token, "ch-busy")
+
+	st, body, ok = test_http_call(
+		p,
+		"POST",
+		fmt.tprintf("/v1/workspaces/%s/agents", boot.workspace.id),
+		boot.token,
+		`{"handle":"watcher","display_name":"Watcher","autonomy":"act","send_mode":"direct"}`,
+	)
+	testing.expect(t, ok && st == 201)
+	watcher: Agent_Result
+	testing.expect(t, json.unmarshal(transmute([]byte)body, &watcher, allocator = context.temp_allocator) == nil)
+
+	for cid in ([]string{ch_del.id, ch_down.id, ch_arch.id, ch_busy.id}) {
+		st, _, ok = test_http_call(
+			p,
+			"POST",
+			fmt.tprintf("/v1/channels/%s/members", cid),
+			boot.token,
+			fmt.tprintf(`{{"actor_id":"%s","role":"member"}}`, watcher.actor.id),
+		)
+		testing.expect(t, ok && st == 200)
+	}
+
+	// 1. Soft-deleted message filtering & dropping on claim:
+	//    Post m1 and m2, flush, soft-delete m1 -> claim delivers ONLY m2.
+	st, body, ok = test_http_call(p, "POST", fmt.tprintf("/v1/channels/%s/messages", ch_del.id), boot.token, `{"body":"Delete me"}`)
+	testing.expect(t, ok && st == 201)
+	m1: protocol.Message
+	testing.expect(t, json.unmarshal(transmute([]byte)body, &m1, allocator = context.temp_allocator) == nil)
+
+	st, body, ok = test_http_call(p, "POST", fmt.tprintf("/v1/channels/%s/messages", ch_del.id), boot.token, `{"body":"Keep me"}`)
+	testing.expect(t, ok && st == 201)
+	m2: protocol.Message
+	testing.expect(t, json.unmarshal(transmute([]byte)body, &m2, allocator = context.temp_allocator) == nil)
+
+	testing.expect_value(t, server_flush_proactive_activity(srv, m2.created_at + 20), 1)
+	st, _, ok = test_http_call(p, "DELETE", fmt.tprintf("/v1/messages/%s", m1.id), boot.token, "")
+	testing.expect(t, ok && st == 200)
+
+	st, body, ok = test_http_call(p, "GET", "/v1/agents/me/triggers?wait=0", watcher.token, "")
+	testing.expect(t, ok && st == 200)
+	d1: protocol.Agent_Trigger_Delivery
+	testing.expect(t, json.unmarshal(transmute([]byte)body, &d1, allocator = context.temp_allocator) == nil)
+	tr1, ok1 := d1.trigger.?
+	ctx1, cok1 := d1.ctx.?
+	testing.expect(t, ok1 && cok1)
+	testing.expect_value(t, len(ctx1.message_ids), 1)
+	testing.expect_value(t, len(ctx1.messages), 1)
+	if len(ctx1.message_ids) == 1 {
+		testing.expect_value(t, ctx1.message_ids[0], m2.id)
+		testing.expect_value(t, ctx1.messages[0].id, m2.id)
+	}
+	_, _, _ = test_http_call(p, "POST", fmt.tprintf("/v1/agents/me/triggers/%s/ack", tr1.id), watcher.token, `{"result":"done"}`)
+
+	// All messages in batch soft-deleted after flush -> trigger is dropped on claim!
+	st, body, ok = test_http_call(p, "POST", fmt.tprintf("/v1/channels/%s/messages", ch_del.id), boot.token, `{"body":"Will be deleted"}`)
+	testing.expect(t, ok && st == 201)
+	m3: protocol.Message
+	testing.expect(t, json.unmarshal(transmute([]byte)body, &m3, allocator = context.temp_allocator) == nil)
+	testing.expect_value(t, server_flush_proactive_activity(srv, m3.created_at + 20), 1)
+	st, _, ok = test_http_call(p, "DELETE", fmt.tprintf("/v1/messages/%s", m3.id), boot.token, "")
+	testing.expect(t, ok && st == 200)
+
+	st, body, ok = test_http_call(p, "GET", "/v1/agents/me/triggers?wait=0", watcher.token, "")
+	testing.expect(t, ok && st == 200)
+	d_empty: protocol.Agent_Trigger_Delivery
+	testing.expect(t, json.unmarshal(transmute([]byte)body, &d_empty, allocator = context.temp_allocator) == nil)
+	_, has_del_tr := d_empty.trigger.?
+	testing.expect(t, !has_del_tr, "all-deleted channel_activity trigger must be dropped on claim")
+
+	// 2. Autonomy downgraded to on_request after flush -> pending channel_activity trigger dropped on claim!
+	st, body, ok = test_http_call(p, "POST", fmt.tprintf("/v1/channels/%s/messages", ch_down.id), boot.token, `{"body":"Before downgrade"}`)
+	testing.expect(t, ok && st == 201)
+	m4: protocol.Message
+	testing.expect(t, json.unmarshal(transmute([]byte)body, &m4, allocator = context.temp_allocator) == nil)
+	testing.expect_value(t, server_flush_proactive_activity(srv, m4.created_at + 20), 1)
+
+	st, _, ok = test_http_call(
+		p,
+		"PUT",
+		fmt.tprintf("/v1/agents/%s/channels/%s/autonomy", watcher.actor.id, ch_down.id),
+		boot.token,
+		`{"autonomy":"on_request"}`,
+	)
+	testing.expect(t, ok && st == 200)
+
+	st, body, ok = test_http_call(p, "GET", "/v1/agents/me/triggers?wait=0", watcher.token, "")
+	testing.expect(t, ok && st == 200)
+	d_down: protocol.Agent_Trigger_Delivery
+	testing.expect(t, json.unmarshal(transmute([]byte)body, &d_down, allocator = context.temp_allocator) == nil)
+	_, has_down_tr := d_down.trigger.?
+	testing.expect(t, !has_down_tr, "downgraded on_request channel_activity trigger must be dropped on claim")
+
+	// 3. Archived channel after flush -> pending channel_activity trigger dropped on claim!
+	st, body, ok = test_http_call(p, "POST", fmt.tprintf("/v1/channels/%s/messages", ch_arch.id), boot.token, `{"body":"Before archive"}`)
+	testing.expect(t, ok && st == 201)
+	m5: protocol.Message
+	testing.expect(t, json.unmarshal(transmute([]byte)body, &m5, allocator = context.temp_allocator) == nil)
+	testing.expect_value(t, server_flush_proactive_activity(srv, m5.created_at + 20), 1)
+
+	{
+		sync.mutex_lock(&srv.store.mu)
+		c := srv.store.channels[ch_arch.id]
+		c.archived_at = m5.created_at + 25
+		srv.store.channels[ch_arch.id] = c
+		sync.mutex_unlock(&srv.store.mu)
+	}
+
+	st, body, ok = test_http_call(p, "GET", "/v1/agents/me/triggers?wait=0", watcher.token, "")
+	testing.expect(t, ok && st == 200)
+	d_arch: protocol.Agent_Trigger_Delivery
+	testing.expect(t, json.unmarshal(transmute([]byte)body, &d_arch, allocator = context.temp_allocator) == nil)
+	_, has_arch_tr := d_arch.trigger.?
+	testing.expect(t, !has_arch_tr, "archived channel_activity trigger must be dropped on claim")
+
+	// 4. Debounce max-wait cap: continuous messages every 10s (< 15s debounce) cannot push flush_at past first_msg_at + 60s.
+	{
+		sync.mutex_lock(&srv.store.mu)
+		ag := srv.store.actors[watcher.actor.id]
+		ch := srv.store.channels[ch_busy.id]
+		base_ts := i64(1_770_000_000)
+		for i := 0; i < 7; i += 1 {
+			ts := base_ts + i64(i * 10) // 0, 10, 20, 30, 40, 50, 60
+			msg := protocol.Message{
+				id           = fmt.aprintf("msg_cap_%d", i),
+				seq          = i64(9000 + i),
+				workspace_id = strings.clone(ch.workspace_id),
+				channel_id   = strings.clone(ch.id),
+				author_id    = strings.clone(boot.actor.id),
+				body         = strings.clone("steady chatter"),
+				created_at   = ts,
+			}
+			srv.store.messages[msg.id] = msg
+			record_proactive_channel_activity_locked(&srv.store, ag, ch, msg, msg.seq, 0)
+		}
+		key := agent_channel_key(ag.id, ch.id)
+		batch, exists := srv.store.proactive_batches[key]
+		testing.expect(t, exists)
+		testing.expect_value(t, batch.first_msg_at, base_ts)
+		testing.expect_value(t, batch.flush_at, base_ts + 60)
+
+		// Flushing at base_ts + 60 emits the batch even though the last message arrived at base_ts + 60!
+		emitted := flush_due_proactive_batches_locked(&srv.store, ag.id, base_ts + 60, ch.id, context.temp_allocator)
+		testing.expect_value(t, len(emitted), 1)
+		if len(emitted) == 1 {
+			testing.expect_value(t, len(emitted[0].message_ids), 7)
+		}
+
+		// 5. Batch message cap (MAX_PROACTIVE_BATCH_MESSAGES = 50): 50th message flushes immediately.
+		for i := 0; i < MAX_PROACTIVE_BATCH_MESSAGES; i += 1 {
+			msg := protocol.Message{
+				id           = fmt.aprintf("msg_burst_%d", i),
+				seq          = i64(9500 + i),
+				workspace_id = strings.clone(ch.workspace_id),
+				channel_id   = strings.clone(ch.id),
+				author_id    = strings.clone(boot.actor.id),
+				body         = strings.clone("burst"),
+				created_at   = base_ts + 100,
+			}
+			srv.store.messages[msg.id] = msg
+			record_proactive_channel_activity_locked(&srv.store, ag, ch, msg, msg.seq, 0)
+		}
+		_, still_batched := srv.store.proactive_batches[key]
+		testing.expect(t, !still_batched, "batch reaching MAX_PROACTIVE_BATCH_MESSAGES must flush immediately")
+		sync.mutex_unlock(&srv.store.mu)
+	}
+}

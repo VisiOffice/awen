@@ -24,7 +24,7 @@ DEFAULT_ALLOWED_TOOLS: tuple[str, ...] = (
 )
 
 PROACTIVE_SUGGEST_BLOCKED_TOOLS: frozenset[str] = frozenset(
-    {"reply_in_thread", "post_message", "create_draft"}
+    {"reply_in_thread", "post_message", "create_draft", "start_jam"}
 )
 
 ALL_TOOL_SPECS: dict[str, ToolSpec] = {
@@ -254,8 +254,9 @@ def effective_allowed_tools(profile: dict[str, Any], *, proactive_mode: str = ""
         allowed = {str(name) for name in raw if isinstance(name, str) and name.strip()}
 
     if proactive_mode == "suggest":
+        had_tools = raw is None or len(allowed) > 0
         allowed.difference_update(PROACTIVE_SUGGEST_BLOCKED_TOOLS)
-        if raw is None or len(allowed) > 0:
+        if had_tools:
             allowed.add("create_suggestion")
     return frozenset(allowed)
 

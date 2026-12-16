@@ -473,10 +473,16 @@ async def handle_trigger(
                 try:
                     auto_info = await client.get_channel_autonomy(agent_id, channel_id)
                     eff_autonomy = str(auto_info.get("effective_autonomy") or "").strip()
-                except Exception:
-                    eff_autonomy = str(profile.get("autonomy") or "on_request")
+                except Exception as exc:
+                    logger.warning(
+                        "Failed fetching channel autonomy agent=%s channel=%s; failing closed to on_request: %s",
+                        agent_id,
+                        channel_id,
+                        exc,
+                    )
+                    eff_autonomy = "on_request"
             if not eff_autonomy:
-                eff_autonomy = str(profile.get("autonomy") or "on_request")
+                eff_autonomy = "on_request"
 
             if eff_autonomy not in ("suggest", "act"):
                 result.outcome = "skipped"

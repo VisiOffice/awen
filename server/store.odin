@@ -992,6 +992,7 @@ store_post_message :: proc(
 	attachment_ids: []string = nil,
 	s3_cfg := protocol.S3_Config{},
 	also_send_to_channel := false,
+	explicit_proactive := false,
 ) -> (
 	msg: protocol.Message,
 	evt: protocol.Event,
@@ -1020,6 +1021,11 @@ store_post_message :: proc(
 	}
 
 	now := protocol.now_unix()
+	is_proactive, pro_err := check_proactive_post_allowed_locked(s, actor, ch.id, explicit_proactive, now)
+	if pro_err != "" {
+		return {}, {}, false, pro_err
+	}
+
 	broadcast := also_send_to_channel && thread_root_id != ""
 	if thread_root_id != "" {
 		root, rok := s.messages[thread_root_id]
@@ -1094,6 +1100,10 @@ store_post_message :: proc(
 	}
 	if len(attachment_ids) > 0 {
 		msg.attachments = resolve_message_attachments_locked(s, msg.id, s3_cfg)
+	}
+
+	if is_proactive {
+		record_proactive_post_locked(s, actor, msg.channel_id, msg.thread_root_id, "message", msg.id, now)
 	}
 
 	evt = append_event_locked(s, ch.workspace_id, ch.id, actor.id, "message.created", msg)

@@ -1140,16 +1140,6 @@ handle_channels_route :: proc(srv: ^Server, req: Http_Request, actor: protocol.A
 			if err := json.unmarshal(transmute([]byte)req.body, &b, allocator = context.temp_allocator); err != nil {
 				return json_error(400, "invalid JSON body")
 			}
-			is_proactive, pro_err := store_check_proactive_post_allowed(
-				&srv.store,
-				actor,
-				ch_id,
-				b.proactive || request_has_proactive_header(req),
-				b.client_nonce,
-			)
-			if pro_err != "" {
-				return json_error(suggestion_error_status(pro_err), pro_err)
-			}
 			msg, evt, dup, serr := store_post_message(
 				&srv.store,
 				actor,
@@ -1160,14 +1150,18 @@ handle_channels_route :: proc(srv: ^Server, req: Http_Request, actor: protocol.A
 				b.attachment_ids,
 				srv.cfg.s3,
 				b.also_send_to_channel,
+				b.proactive || request_has_proactive_header(req),
 			)
 			if serr != "" {
-				return json_error(400, serr)
+				status := 400
+				if strings.has_prefix(serr, "forbidden") {
+					status = 403
+				} else if strings.has_prefix(serr, "rate_limit") {
+					status = 429
+				}
+				return json_error(status, serr)
 			}
 			if !dup {
-				if is_proactive {
-					store_record_proactive_post(&srv.store, actor, msg.channel_id, msg.thread_root_id, "message", msg.id, msg.created_at)
-				}
 				if via_hosted_runtime {
 					audit_runtime_message_post(srv, actor, msg)
 				}

@@ -646,6 +646,34 @@ store_claim_next_trigger :: proc(
 			continue
 		}
 
+		// Re-verify channel_activity eligibility (non-archived channel, autonomy != on_request,
+		// and at least one live non-deleted message) before claiming.
+		eff_autonomy := agent_effective_autonomy_locked(s, actor.id, ch.id)
+		if tr.kind == "channel_activity" {
+			if ch.archived_at != 0 || eff_autonomy == "on_request" {
+				tr.state = strings.clone("dropped")
+				s.agent_triggers[tid] = tr
+				if s.pg != nil {
+					_ = pg_exec_checked(s.pg, "UPDATE agent_triggers SET state = 'dropped' WHERE id = $1", {tr.id})
+				}
+				continue
+			}
+			live_count := 0
+			for mid in tr.message_ids {
+				if m, mok := s.messages[mid]; mok && m.deleted_at == 0 {
+					live_count += 1
+				}
+			}
+			if live_count == 0 {
+				tr.state = strings.clone("dropped")
+				s.agent_triggers[tid] = tr
+				if s.pg != nil {
+					_ = pg_exec_checked(s.pg, "UPDATE agent_triggers SET state = 'dropped' WHERE id = $1", {tr.id})
+				}
+				continue
+			}
+		}
+
 		// Do not deliver or hydrate triggers referencing missing or soft-deleted messages.
 		trigger_msg: protocol.Message
 		has_trigger_msg := false
@@ -684,7 +712,7 @@ store_claim_next_trigger :: proc(
 			prompt             = strings.clone(tr.prompt, allocator),
 			automation_id      = strings.clone(tr.automation_id, allocator),
 			suggestion_id      = strings.clone(tr.suggestion_id, allocator),
-			effective_autonomy = strings.clone(agent_effective_autonomy_locked(s, actor.id, ch.id), allocator),
+			effective_autonomy = strings.clone(eff_autonomy, allocator),
 		}
 		if has_trigger_msg && trigger_msg.deleted_at == 0 {
 			ctx.message = hydrate_message_locked(s, trigger_msg, s3_cfg, allocator)
@@ -692,16 +720,26 @@ store_claim_next_trigger :: proc(
 				ctx.author = auth
 			}
 		}
+		delivered_tr := trigger_clone(tr, allocator)
 		if len(tr.message_ids) > 0 {
-			mids_out := make([]string, len(tr.message_ids), allocator)
+			mids_out := make([dynamic]string, 0, len(tr.message_ids), allocator)
 			msgs_out := make([dynamic]protocol.Message, 0, len(tr.message_ids), allocator)
-			for mid, idx in tr.message_ids {
-				mids_out[idx] = strings.clone(mid, allocator)
+			for mid in tr.message_ids {
 				if m, mok := s.messages[mid]; mok && m.deleted_at == 0 {
+					append(&mids_out, strings.clone(mid, allocator))
 					append(&msgs_out, hydrate_message_locked(s, m, s3_cfg, allocator))
 				}
 			}
-			ctx.message_ids = mids_out
+			if len(mids_out) > 0 {
+				ctx.message_ids = mids_out[:]
+				tr_mids := make([]string, len(mids_out), allocator)
+				for mid, idx in mids_out {
+					tr_mids[idx] = strings.clone(mid, allocator)
+				}
+				delivered_tr.message_ids = tr_mids
+			} else {
+				delivered_tr.message_ids = nil
+			}
 			if len(msgs_out) > 0 {
 				ctx.messages = msgs_out[:]
 				if _, has_msg := ctx.message.?; !has_msg {
@@ -715,7 +753,7 @@ store_claim_next_trigger :: proc(
 		}
 
 		delivery = protocol.Agent_Trigger_Delivery{
-			trigger = trigger_clone(tr, allocator),
+			trigger = delivered_tr,
 			ctx     = ctx,
 		}
 		return delivery, true, ""
