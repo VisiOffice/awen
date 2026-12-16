@@ -162,6 +162,10 @@ store_create_automation :: proc(
 	}
 
 	clean_channel_id := strings.trim_space(channel_id)
+	ch, ch_ok := s.channels[clean_channel_id]
+	if !ch_ok || ch.workspace_id != workspace_id || !can_access_channel_locked(s, caller, ch) {
+		return {}, "channel not found"
+	}
 	if ok, cerr := agent_is_channel_member_locked(s, workspace_id, clean_channel_id, agent.id); !ok {
 		return {}, cerr
 	}
@@ -282,10 +286,19 @@ store_update_automation :: proc(
 
 	if has_channel_id {
 		clean_ch := strings.trim_space(channel_id)
+		target_ch, tcok := s.channels[clean_ch]
+		if !tcok || target_ch.workspace_id != existing.workspace_id || !can_access_channel_locked(s, caller, target_ch) {
+			return {}, "channel not found"
+		}
 		if cok, cerr := agent_is_channel_member_locked(s, existing.workspace_id, clean_ch, existing.agent_actor_id); !cok {
 			return {}, cerr
 		}
 		updated.channel_id = strings.clone(clean_ch)
+	} else if has_prompt || has_schedule || has_timezone || (has_enabled && enabled) {
+		cur_ch, cur_ok := s.channels[existing.channel_id]
+		if !cur_ok || cur_ch.workspace_id != existing.workspace_id || !can_access_channel_locked(s, caller, cur_ch) {
+			return {}, "channel not found"
+		}
 	}
 
 	if has_prompt {
@@ -441,6 +454,10 @@ store_run_automation_now :: proc(
 	}
 	if !agent_is_enabled_locked(s, agent.id) {
 		return {}, {}, "agent is paused"
+	}
+	ch, ch_ok := s.channels[existing.channel_id]
+	if !ch_ok || ch.workspace_id != existing.workspace_id || !can_access_channel_locked(s, caller, ch) {
+		return {}, {}, "channel not found"
 	}
 	if cok, cerr := agent_is_channel_member_locked(s, existing.workspace_id, existing.channel_id, agent.id); !cok {
 		return {}, {}, cerr

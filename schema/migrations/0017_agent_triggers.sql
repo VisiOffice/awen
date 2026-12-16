@@ -1,4 +1,4 @@
--- Migration 0016: Durable agent trigger inbox (#62)
+-- Migration 0017: Durable agent trigger inbox (#62)
 CREATE TABLE IF NOT EXISTS agent_triggers (
     id              TEXT PRIMARY KEY,
     workspace_id    TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,

@@ -773,7 +773,7 @@ fun SearchDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Search Messages & Jams") },
+        title = { Text("Search Messages & Syncs") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
@@ -808,7 +808,7 @@ fun SearchDialog(
                                 .padding(vertical = 7.dp, horizontal = 4.dp),
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(h.source, style = MaterialTheme.typography.labelSmall, color = AwenAccent, modifier = Modifier.weight(1f))
+                                Text(if (h.source == "jam_transcript") "Sync Transcript" else "Message", style = MaterialTheme.typography.labelSmall, color = AwenAccent, modifier = Modifier.weight(1f))
                                 if (h.createdAt > 0L) {
                                     Text(
                                         formatShortTime(h.createdAt),
@@ -989,7 +989,7 @@ fun JamDialog(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
                     when {
-                        audioState.connected -> "Connected · ${audioState.participants.size} in Jam"
+                        audioState.connected -> "Connected · ${audioState.participants.size} in Sync"
                         audioState.connecting -> "Connecting to LiveKit…"
                         else -> "Disconnected"
                     },
@@ -1138,7 +1138,7 @@ fun JamDialog(
             TextButton(onClick = {
                 controller.disconnect()
                 onEnd()
-            }) { Text("End Jam", color = MaterialTheme.colorScheme.error) }
+            }) { Text("End Sync", color = MaterialTheme.colorScheme.error) }
         },
     )
 }

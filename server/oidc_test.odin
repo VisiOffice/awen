@@ -73,6 +73,7 @@ mock_issuer_handle :: proc(mi: ^Mock_Issuer, sock: net.TCP_Socket) {
 			token_endpoint:         string `json:"token_endpoint"`,
 			jwks_uri:               string `json:"jwks_uri"`,
 			userinfo_endpoint:      string `json:"userinfo_endpoint"`,
+			end_session_endpoint:   string `json:"end_session_endpoint"`,
 		}
 		b, _ := json.marshal(
 			Doc{
@@ -81,6 +82,7 @@ mock_issuer_handle :: proc(mi: ^Mock_Issuer, sock: net.TCP_Socket) {
 				token_endpoint         = fmt.tprintf("%s/oidc/token", mi.issuer_url),
 				jwks_uri               = fmt.tprintf("%s/oidc/jwks", mi.issuer_url),
 				userinfo_endpoint      = fmt.tprintf("%s/oidc/userinfo", mi.issuer_url),
+				end_session_endpoint   = fmt.tprintf("%s/oidc/end-session", mi.issuer_url),
 			},
 			allocator = context.temp_allocator,
 		)
@@ -718,6 +720,26 @@ test_oidc_visioffice_orgs_dms_reactions_unreads_and_backchannel_logout :: proc(t
 	testing.expect(t, strings.contains(push_payload, `"awen_wake":true`), "wake payload must set awen_wake")
 	testing.expect(t, strings.contains(push_payload, `"apns_hex_token_123"`), "wake payload must target registered device")
 	testing.expect(t, !strings.contains(push_payload, "Top secret"), "blind-wake push MUST NEVER include message text")
+
+	// 9b. Native sign-out: the device token is revoked and Accounts' end_session_endpoint
+	// from discovery is returned for the app to open.
+	st, _, _, body, ok = raw_http_call(port, "POST", "/auth/logout", {dev_auth}, "")
+	testing.expect(t, ok)
+	testing.expect_value(t, st, 200)
+	testing.expect(
+		t,
+		strings.contains(body, fmt.tprintf(`"signout_url":"%s/oidc/end-session?client_id=`, mi.issuer_url)),
+		"sign-out must use end_session_endpoint from discovery",
+	)
+	st, _, _, _, ok = raw_http_call(port, "GET", "/v1/me", {dev_auth, fmt.tprintf("X-Awen-Workspace: %s", ws.id)}, "")
+	testing.expect(t, ok)
+	testing.expect_value(t, st, 401)
+
+	// 9c. Sign-up is Accounts' page, not Awen's.
+	st, hdrs, _, _, ok = raw_http_call(port, "GET", "/auth/signup", nil, "")
+	testing.expect(t, ok)
+	testing.expect_value(t, st, 302)
+	testing.expect_value(t, hdrs["location"], fmt.tprintf("%s/signup", mi.issuer_url))
 
 	// 10. Periodic membership re-check test: sign in again, then remove user from org in mock Grid!
 	st, hdrs, cookies, _, ok = raw_http_call(port, "GET", "/auth/login", nil, "")

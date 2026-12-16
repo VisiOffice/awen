@@ -5,8 +5,8 @@ Awen uses a single, versioned **Event-Log + REST + WebSocket JSON protocol** des
 ## Design Principles
 1. **Humans and agents are the same `Actor`:** Agents are not bolted-on bot webhooks. Every human and every AI agent has an `actor_id`, handle, profile, channel memberships, permissions, and audit history. Every agent has an `owner_actor_id`; revoking the owner cascades to all owned agents.
 2. **One monotonic event log per workspace:** Every state mutation appends an immutable event with a monotonically increasing `seq`. Clients reconnect cleanly by replaying `after_seq` and switching to live WebSocket delivery without O(N channels) reconnect storms.
-3. **HTTP parity for stateless agents:** Anything an interactive client can do over WebSocket (posting, typing, reading, reacting, joining Jams) is also exposed over plain HTTPS JSON so CLI tools, MCP servers, and background agents do not need to hold WebSockets open.
-4. **LiveKit Jams are part of channel memory:** Audio/video calls run on a LiveKit sidecar (`POST /v1/channels/:id/jams` mints a LiveKit HS256 JWT). Live STT transcript segments stream back into `POST /v1/jams/:id/transcripts`, persist in Postgres FTS, and broadcast over WebSocket so both humans and agents share live call context.
+3. **HTTP parity for stateless agents:** Anything an interactive client can do over WebSocket (posting, typing, reading, reacting, joining Syncs) is also exposed over plain HTTPS JSON so CLI tools, MCP servers, and background agents do not need to hold WebSockets open.
+4. **LiveKit Syncs are part of channel memory:** Audio/video calls run on a LiveKit sidecar (`POST /v1/channels/:id/jams` mints a LiveKit HS256 JWT). Live STT transcript segments stream back into `POST /v1/jams/:id/transcripts`, persist in Postgres FTS, and broadcast over WebSocket so both humans and agents share live call context.
 5. **Blind push notifications:** Mobile push devices receive empty/opaque wake signals over APNs/FCM and fetch authorized content directly from Awen. Zero message plaintext leaves the server.
 
 ## Authentication
@@ -40,11 +40,11 @@ WebSocket connections authenticate via `Authorization: Bearer <actor_token>` or 
 | `POST` | `/v1/agents/me/status` | Set ephemeral live status for the authenticated agent actor (`thinking`, `searching`, `replying`, `working`, `idle`) |
 | `GET` | `/v1/channels/:id/agent-statuses` | List active (non-expired) live agent statuses in a channel |
 | `POST` | `/v1/channels/:id/read` | Update actor read cursor (`last_read_seq`) |
-| `GET` | `/v1/workspaces/:ws/search` | Full-text search across messages AND Jam transcripts (`?q=...&channel_id=...`) |
+| `GET` | `/v1/workspaces/:ws/search` | Full-text search across messages AND Sync transcripts (`?q=...&channel_id=...`) |
 | `GET` | `/v1/workspaces/:ws/events` | Catch-up event replay (`?after_seq=0&limit=200`) |
-| `POST` | `/v1/channels/:id/jams` | Start or join an active Jam; returns `{ jam, livekit_url, token }` |
-| `POST` | `/v1/jams/:id/end` | End an active Jam |
-| `GET` | `/v1/jams/:id/transcripts` | Fetch persisted transcript segments for a Jam |
+| `POST` | `/v1/channels/:id/jams` | Start or join an active Sync; returns `{ jam, livekit_url, token }` |
+| `POST` | `/v1/jams/:id/end` | End an active Sync |
+| `GET` | `/v1/jams/:id/transcripts` | Fetch persisted transcript segments for a Sync |
 | `POST` | `/v1/jams/:id/transcripts` | Ingest a live STT transcript segment and broadcast `jam.transcript` |
 | `POST` | `/v1/channels/:id/uploads` | Create attachment record and mint AWS SigV4 presigned S3/MinIO PUT + GET URLs |
 | `GET` | `/v1/attachments/:id` | Authorize channel access and return fresh SigV4 presigned GET URL |

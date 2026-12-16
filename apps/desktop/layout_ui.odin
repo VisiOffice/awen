@@ -467,10 +467,13 @@ build_signin_screen :: proc(app: ^Desktop_App, c: ^Builder_Cursor, win: dagda.Si
 	add_label(app, c, ID_SIGNIN_MARK_TXT, "signin.mark_glyph", "A", {cx + pad, y - 1, 44, 44}, {
 		box = .None, color = {255, 255, 255, 255}, font_size = 24, align = .Center, valign = .Middle, inset = 0,
 	})
-	add_label(app, c, ID_SIGNIN_TITLE, "signin.title", "Awen", {cx + pad + 56, y - 4, fw - 56, 30}, {
+	signed_out := app.signed_out_notice
+	title_txt := "You've been signed out" if signed_out else "Awen"
+	subtitle_txt := "Your session ended. Sign in again to continue." if signed_out else "Fast, open-source team chat for humans & AI agents"
+	add_label(app, c, ID_SIGNIN_TITLE, "signin.title", title_txt, {cx + pad + 56, y - 4, fw - 56, 30}, {
 		box = .None, color = t.text_primary, font_size = 22, align = .Left, valign = .Middle, inset = 0,
 	})
-	add_label(app, c, ID_SIGNIN_SUBTITLE, "signin.subtitle", "Fast, open-source team chat for humans & AI agents", {cx + pad + 56, y + 25, fw - 56, 22}, {
+	add_label(app, c, ID_SIGNIN_SUBTITLE, "signin.subtitle", subtitle_txt, {cx + pad + 56, y + 25, fw - 56, 22}, {
 		box = .None, color = t.text_secondary, font_size = 12, align = .Left, valign = .Middle, inset = 0,
 	})
 	y += 66
@@ -483,7 +486,7 @@ build_signin_screen :: proc(app: ^Desktop_App, c: ^Builder_Cursor, win: dagda.Si
 	add_el(app, c, {info = {id = ID_SIGNIN_SERVER_FLD, role = "signin.server"}, kind = .Label, text = app.server_url, bounds = {cx + pad, y, fw, 38}})
 	y += 48
 
-	add_button(app, c, ID_SIGNIN_SSO_BTN, "signin.sso", "Sign in via Browser (SSO)", {cx + pad, y, fw, 42}, {
+	add_button(app, c, ID_SIGNIN_SSO_BTN, "signin.sso", "Sign in again" if signed_out else "Sign in via Browser (SSO)", {cx + pad, y, fw, 42}, {
 		fill = t.accent, hover = t.accent_hover, border = t.accent, text = {255, 255, 255, 255}, corner_radius = 9, font_size = 14,
 	})
 	y += 58
@@ -530,7 +533,7 @@ build_signin_screen :: proc(app: ^Desktop_App, c: ^Builder_Cursor, win: dagda.Si
 }
 
 @(private = "file")
-build_right_panel :: proc(app: ^Desktop_App, c: ^Builder_Cursor, x, y, w, h: f32, is_overlay := false) {
+build_right_panel :: proc(app: ^Desktop_App, c: ^Builder_Cursor, x, y, w, h: f32, is_overlay := false, tip_n: ^int = nil) {
 	t := app.theme
 	// #41/#42 Header & Responsive: elevated drop shadow when rendered as overlay drawer (<1040px).
 	drawer_shadow := dagda.Shadow{}
@@ -646,6 +649,15 @@ build_right_panel :: proc(app: ^Desktop_App, c: ^Builder_Cursor, x, y, w, h: f32
 		sync.mutex_lock(&app.client_state.mu)
 		root_id := app.client_state.active_thread_root_id
 		cid := app.client_state.active_channel_id
+		ch_name := ""
+		ch_kind := ""
+		for ch in app.client_state.channels {
+			if ch.id == cid {
+				ch_name = strings.clone(ch.name, context.temp_allocator)
+				ch_kind = strings.clone(ch.kind, context.temp_allocator)
+				break
+			}
+		}
 		name_mode := prefs_name_display(app)
 		actor_names := make(map[string]string, len(app.client_state.actors) + 1, context.temp_allocator)
 		for a in app.client_state.actors {
@@ -705,7 +717,8 @@ build_right_panel :: proc(app: ^Desktop_App, c: ^Builder_Cursor, x, y, w, h: f32
 			cur_y += 24
 		}
 
-		comp_y := y + h - 108
+		th_lay := compute_thread_composer_layout(app, w)
+		comp_y := y + h - th_lay.total_h
 		if tlist, ok := app.client_state.thread_messages_by_root[root_id]; ok {
 			for m in tlist {
 				if app.right_item_count >= MAX_RIGHT_ITEMS {
@@ -748,16 +761,8 @@ build_right_panel :: proc(app: ^Desktop_App, c: ^Builder_Cursor, x, y, w, h: f32
 		}
 		sync.mutex_unlock(&app.client_state.mu)
 
-		// Thread composer pinned cleanly at bottom.
-		add_rect(app, c, ID_THREAD_COMP_DIV, "thread.comp_div", {x + 1, comp_y - 8, w - 1, 1}, t.border)
-		bcast_txt := app.thread_broadcast ? "[x] Also send to channel" : "[ ] Also send to channel"
-		add_button(app, c, ID_THREAD_BROADCAST, "thread.broadcast", bcast_txt, {x + 14, comp_y, w - 28, 24}, {
-			fill = t.bg_sidebar, hover = t.bg_hover, border = t.bg_sidebar, text = t.text_secondary, corner_radius = 6, font_size = 12, align = .Left, inset = 4,
-		})
-		add_el(app, c, {info = {id = ID_THREAD_FIELD, role = "thread.composer"}, kind = .Label, text = app.thread_text, bounds = {x + 14, comp_y + 30, w - 88, 60}})
-		add_button(app, c, ID_THREAD_SEND, "thread.send", "Reply", {x + w - 68, comp_y + 30, 54, 60}, {
-			fill = t.accent, hover = t.accent_hover, border = t.accent, text = {255, 255, 255, 255}, corner_radius = 8, font_size = 13,
-		})
+		// P2 Polish: Unified Rounded Thread Reply Composer Card matching #40.
+		build_unified_thread_composer(app, c, tip_n, x, comp_y, w, ch_name, ch_kind)
 		return
 	}
 
@@ -912,6 +917,7 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 		if app.prefs.open {
 			build_preferences_modal(app, &c, win, top_y)
 		}
+		app.polish.last_el_count = c.el_n
 		return {size = win, elements = app.elements[:c.el_n]}
 	}
 
@@ -1258,6 +1264,13 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 			compact_body_x = c_body_x
 			compact_body_w = c_body_w
 
+			if item.is_saved {
+				saved_tint := t.accent_hover if t.is_dark else t.accent
+				saved_icon_id := ID_POLISH_MSG_SAVED_ICON_BASE + dagda.Object_Id(i)
+				add_svg_icon(app, &c, saved_icon_id, "message.saved_icon", IMG_ICON_LATER, {5, msg_y + 8, 12, 12}, saved_tint)
+				append_scroll_child(app, &child_n, saved_icon_id)
+			}
+
 			meta_s := fmt.bprintf(rb.meta_buf[:], "%s", ts_str)
 			add_label(app, &c, meta_id, "message.compact_time", meta_s, {20, msg_y + 4, c_time_w, 20}, {
 				box = .None, color = t.text_muted, font_size = 11, align = .Left, valign = .Middle, inset = 0,
@@ -1309,13 +1322,19 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 				height = 24,
 			}
 		} else if item.grouped {
-			// Compact Slack-style grouped continuation row: show left-gutter timestamp only on hover (#38, #42: 12px).
+			// Compact Slack-style grouped continuation row: show left-gutter timestamp on hover (#38, #42: 12px),
+			// or subtle bookmark icon at rest when bookmarked (P2 Polish).
 			if is_row_hovered {
 				meta_s := fmt.bprintf(rb.meta_buf[:], "%s", ts_str)
 				add_label(app, &c, meta_id, "message.gutter_time", meta_s, {4, msg_y + 4, 58, 20}, {
 					box = .None, color = t.text_muted, font_size = 12, align = .Right, valign = .Middle, inset = 0,
 				})
 				append_scroll_child(app, &child_n, meta_id)
+			} else if item.is_saved {
+				saved_tint := t.accent_hover if t.is_dark else t.accent
+				saved_icon_id := ID_POLISH_MSG_SAVED_ICON_BASE + dagda.Object_Id(i)
+				add_svg_icon(app, &c, saved_icon_id, "message.saved_icon", IMG_ICON_LATER, {46, msg_y + 8, 12, 12}, saved_tint)
+				append_scroll_child(app, &child_n, saved_icon_id)
 			}
 		} else {
 			// Hover Pill + #41/#42 Header & Responsive: calibrated 15px bold author & 12px timestamp.
@@ -1386,7 +1405,8 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 			edited_s := " · edited" if item.msg.edited_at > 0 else ""
 			pin_s := " · 📌 Pinned" if item.is_pinned else ""
 			bcast_s := " · also in thread" if item.msg.also_send_to_channel else ""
-			meta_s := fmt.bprintf(rb.meta_buf[:], "%s%s%s%s", ts_str, edited_s, pin_s, bcast_s)
+			saved_s := " · Saved" if item.is_saved else ""
+			meta_s := fmt.bprintf(rb.meta_buf[:], "%s%s%s%s%s", ts_str, edited_s, pin_s, bcast_s, saved_s)
 			meta_x := content_x + author_w + 2
 			meta_w := max(header_right - meta_x, 0)
 			if meta_w >= 28 {
@@ -1395,6 +1415,16 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 					box = .None, color = t.text_muted, font_size = 12, align = .Left, valign = .Middle, inset = 0,
 				})
 				append_scroll_child(app, &child_n, meta_id)
+				if item.is_saved {
+					meta_text_w := math.ceil(sdlhost.measure_text(meta_s, 12).width)
+					saved_ic_x := meta_x + meta_text_w + 6
+					if saved_ic_x + 12 <= header_right {
+						saved_tint := t.accent_hover if t.is_dark else t.accent
+						saved_icon_id := ID_POLISH_MSG_SAVED_ICON_BASE + dagda.Object_Id(i)
+						add_svg_icon(app, &c, saved_icon_id, "message.saved_icon", IMG_ICON_LATER, {saved_ic_x, msg_y + 13, 12, 12}, saved_tint)
+						append_scroll_child(app, &child_n, saved_icon_id)
+					}
+				}
 			}
 
 			row_author_el_id = author_id
@@ -1722,7 +1752,7 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 		if layout.right_is_overlay {
 			build_right_panel_overlay_scrim(app, &c, layout, top_y, content_h)
 		}
-		build_right_panel(app, &c, layout.right_x, top_y, layout.right_w, content_h, layout.right_is_overlay)
+		build_right_panel(app, &c, layout.right_x, top_y, layout.right_w, content_h, layout.right_is_overlay, &tip_n)
 	}
 
 	// 7. Preferences Modal (rendered LAST so scrim + card sit on top and intercept pointer clicks cleanly).
@@ -1730,5 +1760,6 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 		build_preferences_modal(app, &c, win, top_y)
 	}
 
+	app.polish.last_el_count = c.el_n
 	return {size = win, elements = app.elements[:c.el_n]}
 }

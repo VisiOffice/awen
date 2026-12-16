@@ -305,6 +305,10 @@ ws_run_single_session :: proc(ws: ^WS_Client) -> bool {
 		return false
 	}
 	hs_text := string(rx_buf[:hs_end])
+	if status_line, _, _ := strings.partition(hs_text, "\r\n"); strings.contains(status_line, " 401") {
+		mark_unauthorized()
+		return false
+	}
 	if !strings.contains(hs_text, "101") || !strings.contains(hs_text, expected_accept) {
 		return false
 	}

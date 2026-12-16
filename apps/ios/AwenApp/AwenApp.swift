@@ -208,7 +208,7 @@ struct AwenCommands: Commands {
             .keyboardShortcut("d", modifiers: [.command, .shift])
             .disabled(!store.isSignedIn)
 
-            Button(store.joinedJam != nil ? "Leave Voice Jam" : "Start / Join Voice Jam") {
+            Button(store.joinedJam != nil ? "Leave Sync" : "Start / Join Sync") {
                 Task { @MainActor in await store.toggleJamInActiveChannel() }
             }
             .keyboardShortcut("h", modifiers: [.command, .shift])

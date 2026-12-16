@@ -80,6 +80,7 @@ class SlashCommandParserTest {
         assertEquals(SlashCommand.Shrug("idk"), SlashCommandParser.parse("/shrug idk"))
         assertEquals(SlashCommand.Me("waves"), SlashCommandParser.parse("/me waves"))
         assertEquals(SlashCommand.Topic("Sprint 4"), SlashCommandParser.parse("/topic Sprint 4"))
+        assertEquals(SlashCommand.Jam("Standup"), SlashCommandParser.parse("/sync Standup"))
         assertEquals(SlashCommand.Jam("Standup"), SlashCommandParser.parse("/jam Standup"))
         assertNull(SlashCommandParser.parse("hello world"))
         assertNull(SlashCommandParser.parse("/unknown foo"))

@@ -1278,8 +1278,8 @@ state_apply_ws_frame :: proc(st: ^Client_State, raw_json: string) {
 			st.active_jam_by_channel[strings.clone(jam.channel_id)] = jam
 			is_other := !st.has_me || (jam.started_by != "" && jam.started_by != st.me.id)
 			if is_other && st.notif_level_by_channel[jam.channel_id] != "muted" {
-				starter := lookup_actor_name_locked(st, jam.started_by) if jam.started_by != "" else "Jam"
-				body_txt := jam.title if jam.title != "" else "Started a new Jam"
+				starter := lookup_actor_name_locked(st, jam.started_by) if jam.started_by != "" else "Sync"
+				body_txt := jam.title if jam.title != "" else "Started a new Sync"
 				st.notification_seq += 1
 				st.notification_kind = .Jam_Started
 				st.notification_title = strings.clone(starter)

@@ -1,4 +1,4 @@
--- Migration 0014: Agent drafts and approvals (agent.draft / agent.draft_resolved)
+-- Migration 0015: Agent drafts and approvals (agent.draft / agent.draft_resolved)
 
 CREATE TABLE IF NOT EXISTS agent_drafts (
     id              TEXT PRIMARY KEY,
