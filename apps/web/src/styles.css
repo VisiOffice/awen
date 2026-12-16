@@ -1020,19 +1020,124 @@ button {
 
 .msg-hover-bar {
   position: absolute;
-  top: 4px;
-  right: 8px;
+  top: -12px;
+  right: 12px;
+  z-index: 20;
   display: none;
   align-items: center;
   gap: 2px;
-  padding: 2px 4px;
-  border-radius: 7px;
+  padding: 3px 4px;
+  border-radius: 9px;
   background: var(--bg-elevated);
   border: 1px solid var(--border-strong);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.45);
+}
+
+.msg-hover-bar .icon-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  transition: background 0.1s, color 0.1s;
+}
+
+.msg-hover-bar .icon-btn.active {
+  background: var(--accent-soft);
+  color: var(--accent-hover);
+  box-shadow: inset 0 0 0 1px rgba(124, 108, 255, 0.55);
 }
 
 .message-card:hover .msg-hover-bar {
   display: flex;
+}
+
+.message-card:has(.msg-hover-bar.pinned) {
+  z-index: 30;
+  background: var(--bg-sidebar);
+}
+
+.msg-more-menu {
+  position: absolute;
+  right: 0;
+  z-index: 55;
+  min-width: 188px;
+  padding: 5px;
+  border-radius: 10px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.msg-more-menu.place-below {
+  top: calc(100% + 6px);
+}
+
+.msg-more-menu.place-above {
+  bottom: calc(100% + 6px);
+}
+
+.msg-more-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  height: 32px;
+  padding: 0 10px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 13px;
+  font-weight: 450;
+  text-align: left;
+  white-space: nowrap;
+  transition: background 0.1s, color 0.1s;
+}
+
+.msg-more-item svg {
+  flex-shrink: 0;
+  color: var(--text-secondary);
+}
+
+.msg-more-item:hover {
+  background: var(--bg-hover);
+}
+
+.msg-more-item:hover svg {
+  color: var(--text-primary);
+}
+
+.msg-more-item.is-active {
+  color: #fbbf24;
+}
+
+.msg-more-item.is-active svg {
+  color: #fbbf24;
+}
+
+.msg-more-item.danger {
+  color: #f87171;
+}
+
+.msg-more-item.danger svg {
+  color: #f87171;
+}
+
+.msg-more-item.danger:hover {
+  background: var(--danger-soft);
+  color: #fca5a5;
+}
+
+.msg-more-item.danger:hover svg {
+  color: #fca5a5;
+}
+
+.msg-more-divider {
+  height: 1px;
+  margin: 4px 8px;
+  background: var(--border);
 }
 
 /* Composer */
@@ -1904,6 +2009,11 @@ button {
   border: 1px solid var(--border-strong);
   box-shadow: 0 14px 36px rgba(0, 0, 0, 0.6);
   padding: 8px;
+}
+
+.emoji-picker.place-above {
+  top: auto;
+  bottom: calc(100% + 6px);
 }
 
 .composer-emoji-anchor .emoji-picker {
@@ -4681,12 +4791,8 @@ button {
   .msg-hover-bar {
     top: 2px;
     right: 4px;
-    padding: 2px 3px;
+    padding: 3px;
     max-width: calc(100% - 8px);
-  }
-
-  .msg-quick-react {
-    display: none;
   }
 
   .msg-hover-bar .icon-btn {

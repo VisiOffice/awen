@@ -10,7 +10,7 @@ jobs:
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: postgres:17-alpine
+        image: public.ecr.aws/docker/library/postgres:17-alpine
         env:
           POSTGRES_USER: awen
           POSTGRES_PASSWORD: awen_dev_password
@@ -71,7 +71,7 @@ jobs:
   ios-kit:
     runs-on: ubuntu-latest
     container:
-      image: swift:5.10-jammy
+      image: public.ecr.aws/docker/library/swift:5.10-jammy
     steps:
       - uses: actions/checkout@v4
       - name: Test AwenKit Swift package
