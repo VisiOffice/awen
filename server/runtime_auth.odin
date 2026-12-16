@@ -277,3 +277,10 @@ audit_runtime_reaction_add :: proc(srv: ^Server, actor: protocol.Actor, msg_id: 
 	detail := fmt.tprintf("Added reaction %q via hosted runtime", emoji)
 	store_record_runtime_audit(&srv.store, actor, "reaction.added", msg_id, detail)
 }
+
+audit_runtime_jam_start :: proc(srv: ^Server, actor: protocol.Actor, jam: protocol.Jam, created: bool) {
+	verb := "Started" if created else "Joined"
+	action := "jam.started" if created else "jam.joined"
+	detail := fmt.tprintf("%s jam in channel %s via hosted runtime", verb, jam.channel_id)
+	store_record_runtime_audit(&srv.store, actor, action, jam.id, detail)
+}

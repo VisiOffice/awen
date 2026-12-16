@@ -10,11 +10,13 @@ import {
   type KeyboardEvent,
 } from "react";
 import {
+  Activity,
   Bell,
   BellOff,
   Bookmark,
   Bot,
   Check,
+  CheckCircle2,
   ChevronDown,
   ExternalLink,
   FileText,
@@ -38,6 +40,7 @@ import {
   Radio,
   Search,
   Send,
+  Settings,
   Shield,
   Smile,
   SmilePlus,
@@ -49,6 +52,9 @@ import {
 } from "lucide-react";
 import { ActivityView } from "./components/ActivityView";
 import { AdminModal } from "./components/AdminModal";
+import { AgentDraftCard } from "./components/AgentDraftCard";
+import { AgentProfileCard } from "./components/AgentProfileCard";
+import { AgentSettingsModal } from "./components/AgentSettingsModal";
 import { AuthScreen } from "./components/AuthScreen";
 import { ChannelDetailsDrawer, type ChannelDetailsTab } from "./components/ChannelDetailsDrawer";
 import { CustomEmojiModal } from "./components/CustomEmojiModal";
@@ -81,6 +87,12 @@ import { ThreadsView } from "./components/ThreadsView";
 import { UnfurlCards } from "./components/UnfurlCards";
 import { AwenApi, SIGNED_OUT_EVENT } from "./lib/api";
 import {
+  agentStatusKey,
+  formatAgentStatusVerb,
+  formatSingleAgentStatus,
+  getAgentRoleSummary,
+} from "./lib/agents";
+import {
   channelDraftKey,
   clearDraftEntry,
   getDraftText,
@@ -94,6 +106,10 @@ import {
 import type {
   ActivityItem,
   Actor,
+  AgentDraft,
+  AgentProfile,
+  AgentStatus,
+  AgentStatusState,
   Attachment,
   AuthSessionResponse,
   AwenEvent,
@@ -271,6 +287,12 @@ export function App() {
   const [actors, setActors] = useState<Actor[]>([]);
   const [customEmoji, setCustomEmoji] = useState<CustomEmoji[]>([]);
   const [onlineActorIds, setOnlineActorIds] = useState<Set<string>>(() => new Set());
+  const [pausedAgentIds, setPausedAgentIds] = useState<Set<string>>(() => new Set());
+  const [agentProfilesById, setAgentProfilesById] = useState<Record<string, AgentProfile>>({});
+  const [draftsByChannel, setDraftsByChannel] = useState<Record<string, AgentDraft[]>>({});
+  const [agentStatusesByChannel, setAgentStatusesByChannel] = useState<
+    Record<string, Record<string, AgentStatus>>
+  >({});
   const [channels, setChannels] = useState<Channel[]>([]);
   const [activeChannelId, setActiveChannelId] = useState<string>("");
   const [messagesByChannel, setMessagesByChannel] = useState<Record<string, Message[]>>({});
@@ -312,6 +334,8 @@ export function App() {
   const [showNewChannel, setShowNewChannel] = useState(false);
   const [showNewDm, setShowNewDm] = useState(false);
   const [showSpawnAgent, setShowSpawnAgent] = useState(false);
+  const [inspectingAgentId, setInspectingAgentId] = useState<string | null>(null);
+  const [settingsAgentId, setSettingsAgentId] = useState<string | null>(null);
   const [showAddMember, setShowAddMember] = useState(false);
   const [showCustomEmoji, setShowCustomEmoji] = useState(false);
   const [showAdminModal, setShowAdminModal] = useState(false);
@@ -853,7 +877,7 @@ export function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  // Prune expired typing indicators every 2s
+  // Prune expired typing indicators and live agent statuses every 2s
   useEffect(() => {
     const timer = window.setInterval(() => {
       const cutoff = Date.now() - 5000;
@@ -865,6 +889,24 @@ export function App() {
           for (const [aid, ts] of Object.entries(map)) {
             if (ts > cutoff) kept[aid] = ts;
             else changed = true;
+          }
+          if (Object.keys(kept).length > 0) next[cid] = kept;
+        }
+        return changed ? next : prev;
+      });
+      const nowUnix = Math.floor(Date.now() / 1000);
+      setAgentStatusesByChannel((prev) => {
+        let changed = false;
+        const next: Record<string, Record<string, AgentStatus>> = {};
+        for (const [cid, map] of Object.entries(prev)) {
+          const kept: Record<string, AgentStatus> = {};
+          for (const [key, st] of Object.entries(map)) {
+            const exp = st.expires_at && st.expires_at > 0 ? st.expires_at : st.updated_at + 65;
+            if (st.state !== "idle" && exp > nowUnix) {
+              kept[key] = st;
+            } else {
+              changed = true;
+            }
           }
           if (Object.keys(kept).length > 0) next[cid] = kept;
         }
@@ -909,7 +951,7 @@ export function App() {
             api!.listActors(wsId),
             api!.listChannels(wsId),
             api!.listBookmarks(wsId).catch(() => ({ bookmarks: [] })),
-            api!.getPresence(wsId).catch(() => ({ online_actor_ids: [] as string[] })),
+            api!.getPresence(wsId).catch(() => ({ online_actor_ids: [] as string[], paused_agent_ids: [] as string[] })),
             api!
               .getNotificationPrefs(wsId)
               .catch(() => ({ dnd_until: identity.actor.dnd_until ?? 0, channels: [] })),
@@ -919,9 +961,41 @@ export function App() {
             api!.listStars(wsId).catch(() => ({ channel_ids: [] as string[] })),
           ]);
         if (cancelled) return;
-        setActors(actorRes.actors ?? []);
+        const actorList = actorRes.actors ?? [];
+        setActors(actorList);
         setCustomEmoji(emojiRes.emoji ?? []);
         setOnlineActorIds(new Set(presenceRes.online_actor_ids ?? []));
+        setPausedAgentIds(new Set(presenceRes.paused_agent_ids ?? []));
+        setAgentProfilesById({});
+        setDraftsByChannel({});
+        setAgentStatusesByChannel({});
+
+        // Hydrate agent profiles in background for role lines, autonomy pills, and settings
+        const activeAgents = actorList.filter((a) => a.kind === "agent" && a.status === "active");
+        if (activeAgents.length > 0) {
+          void Promise.all(
+            activeAgents.map((ag) => api!.getAgentProfile(ag.id).catch(() => null)),
+          ).then((profiles) => {
+            if (cancelled) return;
+            const nextMap: Record<string, AgentProfile> = {};
+            const pausedFromProfiles: string[] = [];
+            for (const prof of profiles) {
+              if (!prof) continue;
+              nextMap[prof.actor_id] = prof;
+              if (!prof.enabled) pausedFromProfiles.push(prof.actor_id);
+            }
+            if (Object.keys(nextMap).length > 0) {
+              setAgentProfilesById((prev) => ({ ...prev, ...nextMap }));
+            }
+            if (pausedFromProfiles.length > 0) {
+              setPausedAgentIds((prev) => {
+                const next = new Set(prev);
+                for (const id of pausedFromProfiles) next.add(id);
+                return next;
+              });
+            }
+          });
+        }
         const chs = channelRes.channels ?? [];
         setChannels(chs);
         setBookmarks(bookmarkRes.bookmarks ?? []);
@@ -1013,6 +1087,12 @@ export function App() {
       try {
         const jamPromise = api!.getActiveJam(activeChannelId);
         const pinPromise = api!.listChannelPins(activeChannelId).catch(() => ({ pins: [] as ChannelPin[] }));
+        const draftsPromise = api!
+          .listChannelDrafts(activeChannelId)
+          .catch(() => ({ drafts: [] as AgentDraft[] }));
+        const statusesPromise = api!
+          .listChannelAgentStatuses(activeChannelId)
+          .catch(() => ({ statuses: [] as AgentStatus[] }));
         let msgs: Message[] = [];
         let hasMore = false;
 
@@ -1056,7 +1136,12 @@ export function App() {
           hasMore = Boolean(msgRes.has_more);
         }
 
-        const [jamRes, pinRes] = await Promise.all([jamPromise, pinPromise]);
+        const [jamRes, pinRes, draftsRes, statusesRes] = await Promise.all([
+          jamPromise,
+          pinPromise,
+          draftsPromise,
+          statusesPromise,
+        ]);
         if (cancelled) return;
 
         if (pendingJump && msgs.some((m) => m.id === pendingJump.messageId)) {
@@ -1064,6 +1149,16 @@ export function App() {
         }
         setMessagesByChannel((prev) => ({ ...prev, [activeChannelId]: msgs }));
         setPinsByChannel((prev) => ({ ...prev, [activeChannelId]: pinRes.pins ?? [] }));
+        setDraftsByChannel((prev) => ({ ...prev, [activeChannelId]: draftsRes.drafts ?? [] }));
+        setAgentStatusesByChannel((prev) => {
+          const map: Record<string, AgentStatus> = {};
+          for (const st of statusesRes.statuses ?? []) {
+            if (st.state !== "idle") {
+              map[agentStatusKey(st)] = st;
+            }
+          }
+          return { ...prev, [activeChannelId]: map };
+        });
         setHasMoreByChannel((prev) => ({ ...prev, [activeChannelId]: hasMore }));
         if (priorUnread > 0 && msgs.length > 0) {
           const fromOthers = msgs.filter((m) => m.author_id !== meRef.current?.id);
@@ -1588,6 +1683,52 @@ export function App() {
           break;
         }
 
+        case "agent.profile_updated": {
+          const prof = payload as AgentProfile;
+          if (!prof?.actor_id) break;
+          setAgentProfilesById((prev) => ({ ...prev, [prof.actor_id]: prof }));
+          setPausedAgentIds((prev) => {
+            const next = new Set(prev);
+            if (prof.enabled) next.delete(prof.actor_id);
+            else next.add(prof.actor_id);
+            return next;
+          });
+          if (!prof.enabled) {
+            purgeAgentStatuses([prof.actor_id]);
+          }
+          if (!actorsByIdRef.current[prof.actor_id] && api && prof.workspace_id) {
+            void api
+              .listActors(prof.workspace_id)
+              .then((res) => setActors(res.actors ?? []))
+              .catch(() => {});
+          }
+          break;
+        }
+
+        case "agent.draft": {
+          const d = payload as AgentDraft;
+          if (!d?.id || !d.channel_id || d.state !== "pending") break;
+          setDraftsByChannel((prev) => {
+            const list = prev[d.channel_id] ?? [];
+            const next = [...list.filter((x) => x.id !== d.id), d].sort((a, b) =>
+              a.created_at !== b.created_at ? a.created_at - b.created_at : a.id.localeCompare(b.id),
+            );
+            return { ...prev, [d.channel_id]: next };
+          });
+          break;
+        }
+
+        case "agent.draft_resolved": {
+          const d = payload as AgentDraft;
+          if (!d?.id || !d.channel_id) break;
+          setDraftsByChannel((prev) => {
+            const list = prev[d.channel_id];
+            if (!list) return prev;
+            return { ...prev, [d.channel_id]: list.filter((x) => x.id !== d.id) };
+          });
+          break;
+        }
+
         case "reminder.triggered": {
           const rem = payload as Reminder;
           if (!rem?.id) break;
@@ -1680,13 +1821,15 @@ export function App() {
                 const next = new Set(res.online_actor_ids ?? []);
                 next.add(frame.actor_id);
                 setOnlineActorIds(next);
+                setPausedAgentIds(new Set(res.paused_agent_ids ?? []));
               })
               .catch(() => {});
           } else if (frame.op === "event") {
             handleEvent(frame.event);
           } else if (frame.op === "ephemeral" && frame.type === "presence.updated") {
-            const actorId = frame.payload?.actor_id ?? frame.actor_id;
-            const online = frame.payload?.online ?? frame.online;
+            const p = frame.payload as { actor_id?: string; online?: boolean } | undefined;
+            const actorId = p?.actor_id ?? frame.actor_id;
+            const online = p?.online ?? frame.online;
             if (actorId && typeof online === "boolean") {
               setOnlineActorIds((prev) => {
                 const has = prev.has(actorId);
@@ -1698,6 +1841,38 @@ export function App() {
                 return next;
               });
             }
+          } else if (frame.op === "ephemeral" && frame.type === "agent.status") {
+            const p = frame.payload as AgentStatus | undefined;
+            const channelId = p?.channel_id ?? frame.channel_id;
+            const actorId = p?.actor_id ?? frame.actor_id;
+            const state = (p?.state ?? frame.state) as AgentStatusState | undefined;
+            if (!channelId || !actorId || !state) return;
+            const nowUnix = Math.floor(Date.now() / 1000);
+            const st: AgentStatus = {
+              actor_id: actorId,
+              channel_id: channelId,
+              thread_root_id: p?.thread_root_id ?? frame.thread_root_id ?? "",
+              state,
+              detail: p?.detail ?? frame.detail ?? "",
+              updated_at: p?.updated_at ?? frame.ts ?? nowUnix,
+              expires_at:
+                state === "idle"
+                  ? 0
+                  : p?.expires_at && p.expires_at > 0
+                    ? p.expires_at
+                    : (p?.updated_at ?? frame.ts ?? nowUnix) + 60,
+            };
+            const key = agentStatusKey(st);
+            setAgentStatusesByChannel((prev) => {
+              const cur = prev[channelId] ?? {};
+              if (state === "idle") {
+                if (!(key in cur)) return prev;
+                const nextCh = { ...cur };
+                delete nextCh[key];
+                return { ...prev, [channelId]: nextCh };
+              }
+              return { ...prev, [channelId]: { ...cur, [key]: st } };
+            });
           } else if (frame.op === "ephemeral" && frame.type === "typing" && frame.channel_id) {
             if (frame.actor_id === meRef.current?.id) return;
             const cid = frame.channel_id;
@@ -2112,14 +2287,18 @@ export function App() {
             (!q || a.handle.toLowerCase().includes(q) || a.display_name.toLowerCase().includes(q)),
         )
         .slice(0, 8)
-        .map((a) => ({
-          kind: "actor",
-          id: a.id,
-          insert: `@${a.handle}`,
-          label: a.display_name,
-          sub: `@${a.handle}`,
-          isAgent: a.kind === "agent",
-        }));
+        .map((a) => {
+          const roleLine =
+            a.kind === "agent" ? getAgentRoleSummary(agentProfilesById[a.id], 54) : "";
+          return {
+            kind: "actor",
+            id: a.id,
+            insert: `@${a.handle}`,
+            label: a.display_name,
+            sub: roleLine ? `@${a.handle} · ${roleLine}` : `@${a.handle}`,
+            isAgent: a.kind === "agent",
+          };
+        });
       if (!q || "here".startsWith(q)) {
         items.push({
           kind: "actor",
@@ -2197,7 +2376,7 @@ export function App() {
         sub: c.topic || (c.kind === "private" ? "Private channel" : "Public channel"),
         isPrivate: c.kind === "private",
       }));
-  }, [tokenMatch, actors, channels, customEmoji]);
+  }, [tokenMatch, actors, agentProfilesById, channels, customEmoji]);
 
   useEffect(() => {
     setSlashIndex(0);
@@ -3086,6 +3265,14 @@ export function App() {
         setShowNewDm(false);
         return;
       }
+      if (settingsAgentId) {
+        setSettingsAgentId(null);
+        return;
+      }
+      if (inspectingAgentId) {
+        setInspectingAgentId(null);
+        return;
+      }
       if (showSpawnAgent) {
         setShowSpawnAgent(false);
         return;
@@ -3201,6 +3388,125 @@ export function App() {
   const typingNames = Object.keys(typingByChannel[activeChannelId] ?? {}).map(
     (aid) => actorsById[aid]?.display_name ?? aid,
   );
+  const activeChannelAllDrafts = draftsByChannel[activeChannelId] ?? [];
+  const activeTimelineDrafts = activeChannelAllDrafts.filter(
+    (d) => !d.thread_root_id || d.thread_root_id !== openThreadRoot?.id,
+  );
+  const activeThreadDrafts = openThreadRoot
+    ? activeChannelAllDrafts.filter((d) => d.thread_root_id === openThreadRoot.id)
+    : [];
+  const isAgentStatusVisible = (st: AgentStatus) => {
+    if (st.state === "idle") return false;
+    if (actorsById[st.actor_id]?.status === "revoked") return false;
+    const prof = agentProfilesById[st.actor_id];
+    const isPaused = prof ? !prof.enabled : pausedAgentIds.has(st.actor_id);
+    return !isPaused;
+  };
+  const activeChannelStatusesAll = Object.values(agentStatusesByChannel[activeChannelId] ?? {}).filter(
+    isAgentStatusVisible,
+  );
+  const activeChannelAgentStatuses = activeChannelStatusesAll.filter((st) => !st.thread_root_id);
+  const activeThreadAgentStatuses = openThreadRoot
+    ? activeChannelStatusesAll.filter((st) => st.thread_root_id === openThreadRoot.id)
+    : [];
+  const liveStatusByAgentId: Record<string, AgentStatus> = {};
+  for (const chMap of Object.values(agentStatusesByChannel)) {
+    for (const st of Object.values(chMap)) {
+      if (isAgentStatusVisible(st)) {
+        const existing = liveStatusByAgentId[st.actor_id];
+        if (!existing || st.updated_at >= existing.updated_at) {
+          liveStatusByAgentId[st.actor_id] = st;
+        }
+      }
+    }
+  }
+
+  function purgeAgentStatuses(actorIds: Iterable<string>) {
+    const idSet = new Set(actorIds);
+    if (idSet.size === 0) return;
+    setAgentStatusesByChannel((prev) => {
+      let changed = false;
+      const next: Record<string, Record<string, AgentStatus>> = {};
+      for (const [cid, map] of Object.entries(prev)) {
+        const kept: Record<string, AgentStatus> = {};
+        for (const [key, st] of Object.entries(map)) {
+          if (idSet.has(st.actor_id)) {
+            changed = true;
+          } else {
+            kept[key] = st;
+          }
+        }
+        next[cid] = kept;
+      }
+      return changed ? next : prev;
+    });
+  }
+
+  function handleAgentProfileUpdated(profile: AgentProfile) {
+    setAgentProfilesById((prev) => ({ ...prev, [profile.actor_id]: profile }));
+    setPausedAgentIds((prev) => {
+      const next = new Set(prev);
+      if (profile.enabled) next.delete(profile.actor_id);
+      else next.add(profile.actor_id);
+      return next;
+    });
+    if (!profile.enabled) {
+      purgeAgentStatuses([profile.actor_id]);
+    }
+  }
+
+  function handleActorsRevoked(revokedIds: string[]) {
+    const set = new Set(revokedIds);
+    setActors((prev) => prev.map((a) => (set.has(a.id) ? { ...a, status: "revoked" } : a)));
+    setPausedAgentIds((prev) => {
+      let changed = false;
+      const next = new Set(prev);
+      for (const id of revokedIds) {
+        if (next.delete(id)) changed = true;
+      }
+      return changed ? next : prev;
+    });
+    purgeAgentStatuses(revokedIds);
+  }
+
+  async function handleSendAgentDraft(draftId: string, editedBody?: string) {
+    if (!api) return;
+    const res = await api.sendDraft(draftId, editedBody);
+    const chId = res.draft.channel_id;
+    setDraftsByChannel((prev) => ({
+      ...prev,
+      [chId]: (prev[chId] ?? []).filter((d) => d.id !== res.draft.id),
+    }));
+    const msg = res.message;
+    if (msg.thread_root_id) {
+      if (openThreadId === msg.thread_root_id) {
+        setThreadReplies((prev) => (prev.some((r) => r.id === msg.id) ? prev : [...prev, msg]));
+      }
+    } else {
+      setMessagesByChannel((prev) => {
+        const list = prev[msg.channel_id] ?? [];
+        if (list.some((m) => m.id === msg.id)) return prev;
+        return { ...prev, [msg.channel_id]: [...list, msg] };
+      });
+    }
+  }
+
+  async function handleDiscardAgentDraft(draftId: string) {
+    if (!api) return;
+    const discarded = await api.discardDraft(draftId);
+    setDraftsByChannel((prev) => ({
+      ...prev,
+      [discarded.channel_id]: (prev[discarded.channel_id] ?? []).filter((d) => d.id !== discarded.id),
+    }));
+  }
+
+  function canManageAgent(agent: Actor | undefined): boolean {
+    if (!agent || agent.kind !== "agent" || agent.status !== "active" || !me) return false;
+    return isWorkspaceAdmin || agent.owner_actor_id === me.id;
+  }
+
+  const inspectingAgent = inspectingAgentId ? actorsById[inspectingAgentId] : undefined;
+  const settingsAgent = settingsAgentId ? actorsById[settingsAgentId] : undefined;
   const hasDrawer = Boolean(joinedJam || openThreadRoot || (detailsTab && activeChannel && mainView === "channel"));
 
   async function toggleStarChannel(channelId: string) {
@@ -3585,32 +3891,93 @@ export function App() {
           ) : (
             agents.map((a) => {
               const isOnline = onlineActorIds.has(a.id);
-              const statusLine = formatActorStatus(a);
+              const profile = agentProfilesById[a.id];
+              const isRevoked = a.status === "revoked";
+              const isPaused =
+                !isRevoked && (profile ? !profile.enabled : pausedAgentIds.has(a.id));
+              const liveSt = !isPaused && !isRevoked ? liveStatusByAgentId[a.id] : undefined;
+              const roleLine = getAgentRoleSummary(profile, 44);
+              const statusLine = liveSt
+                ? `${formatAgentStatusVerb(liveSt.state)}…`
+                : isPaused
+                  ? roleLine
+                  : formatActorStatus(a) || roleLine;
+              const manageable = canManageAgent(a);
               return (
-                <button
+                <div
                   key={a.id}
-                  type="button"
-                  className={`actor-row actor-btn ${a.status === "revoked" ? "revoked" : ""}`}
-                  title={statusLine ? `${a.display_name} · ${statusLine}` : "Click to DM agent"}
-                  onClick={() => void openDirectMessage(a)}
+                  className={`actor-row sidebar-agent-row ${isRevoked ? "revoked" : ""}`}
                 >
-                  <span className="avatar-wrap">
-                    <div className="avatar agent">
-                      <Bot size={13} />
-                    </div>
-                    <span
-                      className={`presence-dot ${isOnline ? "online" : "agent"}`}
-                      title={isOnline ? "Online" : "AI Agent"}
-                    />
-                  </span>
-                  <span className="actor-meta">
-                    <span className="actor-top">
-                      <span className="nav-label">{a.display_name}</span>
-                      <span className="badge badge-agent">@{a.handle}</span>
+                  <button
+                    type="button"
+                    className="actor-btn sidebar-agent-main"
+                    title={
+                      statusLine
+                        ? `${a.display_name} (@${a.handle}) · ${statusLine} — click to view profile`
+                        : `${a.display_name} (@${a.handle}) — click to view profile`
+                    }
+                    onClick={() => {
+                      setMobileSidebarOpen(false);
+                      setInspectingAgentId(a.id);
+                    }}
+                  >
+                    <span className="avatar-wrap">
+                      <div className="avatar agent">
+                        <Bot size={13} />
+                      </div>
+                      <span
+                        className={`presence-dot ${
+                          isRevoked
+                            ? "offline"
+                            : isPaused
+                              ? "paused"
+                              : liveSt
+                                ? "working"
+                                : isOnline
+                                  ? "online"
+                                  : "agent"
+                        }`}
+                        title={
+                          isRevoked
+                            ? "Revoked"
+                            : isPaused
+                              ? "Paused"
+                              : liveSt
+                                ? formatSingleAgentStatus(liveSt, actorsById)
+                                : isOnline
+                                  ? "Online"
+                                  : "AI Agent"
+                        }
+                      />
                     </span>
-                    {statusLine && <span className="actor-status-line">{statusLine}</span>}
-                  </span>
-                </button>
+                    <span className="actor-meta">
+                      <span className="actor-top">
+                        <span className="nav-label">{a.display_name}</span>
+                        <span className="badge badge-agent">AI</span>
+                        {isPaused && <span className="badge badge-paused">Paused</span>}
+                        {liveSt && !isPaused && (
+                          <span className="badge badge-working">
+                            <Activity size={9} />
+                          </span>
+                        )}
+                      </span>
+                      {statusLine && <span className="actor-status-line">{statusLine}</span>}
+                    </span>
+                  </button>
+                  {manageable && (
+                    <button
+                      type="button"
+                      className="icon-btn sidebar-agent-action"
+                      title={`Settings for ${a.display_name}`}
+                      onClick={() => {
+                        setMobileSidebarOpen(false);
+                        setSettingsAgentId(a.id);
+                      }}
+                    >
+                      <Settings size={13} />
+                    </button>
+                  )}
+                </div>
               );
             })
           )}
@@ -4073,7 +4440,7 @@ export function App() {
               </button>
             </div>
           )}
-          {activeMessages.length === 0 ? (
+          {activeMessages.length === 0 && activeTimelineDrafts.length === 0 ? (
             <div className="empty-state">
               <h3>Welcome to {activeChannel?.kind === "dm" ? activeChannel.name : `#${activeChannel?.name ?? "awen"}`}</h3>
               <p>
@@ -4110,7 +4477,13 @@ export function App() {
                     data-msg-id={msg.id}
                     className={`message-card ${isAgent ? "from-agent" : ""} ${isPinned ? "is-pinned" : ""} ${highlightedMsgId === msg.id ? "msg-highlight" : ""}`}
                   >
-                    <div className={`avatar lg ${isAgent ? "agent" : ""}`}>
+                    <div
+                      className={`avatar lg ${isAgent ? "agent avatar-clickable" : ""}`}
+                      title={isAgent ? `Inspect ${author?.display_name ?? msg.author_id}` : undefined}
+                      onClick={() => {
+                        if (isAgent) setInspectingAgentId(msg.author_id);
+                      }}
+                    >
                       {isAgent ? <Bot size={16} /> : (author?.display_name ?? "?").slice(0, 1).toUpperCase()}
                     </div>
                     <div className="message-content">
@@ -4152,14 +4525,39 @@ export function App() {
                         </button>
                       )}
                       <div className="message-meta">
-                        <span className="message-author">{author?.display_name ?? msg.author_id}</span>
+                        {isAgent ? (
+                          <button
+                            type="button"
+                            className="message-author author-link"
+                            onClick={() => setInspectingAgentId(msg.author_id)}
+                          >
+                            {author?.display_name ?? msg.author_id}
+                          </button>
+                        ) : (
+                          <span className="message-author">{author?.display_name ?? msg.author_id}</span>
+                        )}
                         {isAgent && (
-                          <span className="badge badge-agent">
-                            <Bot size={10} /> Agent
-                          </span>
+                          <button
+                            type="button"
+                            className="badge badge-agent badge-btn"
+                            title="View agent profile"
+                            onClick={() => setInspectingAgentId(msg.author_id)}
+                          >
+                            <Bot size={10} /> AI
+                          </button>
                         )}
                         <span className="message-time">{formatTime(msg.created_at)}</span>
                         {msg.edited_at ? <span className="message-time">(edited)</span> : null}
+                        {msg.approval && (
+                          <span className="approval-pill" title="Approved from an agent draft">
+                            <CheckCircle2 size={10} />
+                            <span>
+                              Approved by{" "}
+                              {actorsById[msg.approval.approved_by]?.display_name ?? msg.approval.approved_by}
+                              {msg.approval.edited ? " (edited)" : ""}
+                            </span>
+                          </span>
+                        )}
                       </div>
 
                       {editingMsgId === msg.id ? (
@@ -4424,6 +4822,46 @@ export function App() {
               );
             })
           )}
+          {activeTimelineDrafts.length > 0 && (
+            <div className="drafts-stack">
+              {activeTimelineDrafts.map((d) => (
+                <AgentDraftCard
+                  key={d.id}
+                  draft={d}
+                  agent={actorsById[d.agent_actor_id]}
+                  canResolve={me?.kind !== "agent"}
+                  showThreadLink={Boolean(d.thread_root_id)}
+                  currentHandle={me?.handle}
+                  knownHandles={knownHandles}
+                  knownChannels={knownChannels}
+                  customEmojiMap={customEmojiMap}
+                  onSend={handleSendAgentDraft}
+                  onDiscard={handleDiscardAgentDraft}
+                  onInspectAgent={(actorId) => setInspectingAgentId(actorId)}
+                  onOpenThread={(rootId) => {
+                    setJoinedJam(null);
+                    setDetailsTab(null);
+                    setOpenThreadId(rootId);
+                  }}
+                  onMentionClick={(handle) => {
+                    const target = actors.find((a) => a.handle.toLowerCase() === handle);
+                    if (target?.kind === "agent") {
+                      setInspectingAgentId(target.id);
+                    } else if (target && target.id !== me?.id) {
+                      void openDirectMessage(target);
+                    }
+                  }}
+                  onChannelClick={(chName) => {
+                    const target = channels.find((c) => c.name.toLowerCase() === chName);
+                    if (target) {
+                      setActiveChannelId(target.id);
+                      setOpenThreadId(null);
+                    }
+                  }}
+                />
+              ))}
+            </div>
+          )}
           <div ref={messagesEndRef} />
         </div>
 
@@ -4632,6 +5070,9 @@ export function App() {
                       <Hash size={13} color="var(--text-secondary)" />
                     )}
                     <span style={{ fontWeight: 600, fontSize: 13 }}>{item.label}</span>
+                    {item.kind === "actor" && item.isAgent && (
+                      <span className="badge badge-agent">AI</span>
+                    )}
                   </span>
                   <span className="slash-desc">{item.sub}</span>
                 </button>
@@ -4656,8 +5097,27 @@ export function App() {
               <span style={{ color: "#fca5a5" }}>{uploadError}</span>
             ) : uploading ? (
               <span>Uploading file...</span>
-            ) : typingNames.length > 0 ? (
-              `${typingNames.join(", ")} is typing...`
+            ) : activeChannelAgentStatuses.length > 0 || typingNames.length > 0 ? (
+              <span className="typing-bar-items">
+                {activeChannelAgentStatuses.length > 0 && (
+                  <span className="agent-status-inline">
+                    <span className="agent-status-dot" />
+                    <span>
+                      {activeChannelAgentStatuses
+                        .map((st) => formatSingleAgentStatus(st, actorsById))
+                        .join(" · ")}
+                    </span>
+                  </span>
+                )}
+                {activeChannelAgentStatuses.length > 0 && typingNames.length > 0 && (
+                  <span className="typing-bar-sep">·</span>
+                )}
+                {typingNames.length > 0 && (
+                  <span>
+                    {typingNames.join(", ")} {typingNames.length === 1 ? "is" : "are"} typing...
+                  </span>
+                )}
+              </span>
             ) : (
               ""
             )}
@@ -4862,8 +5322,17 @@ export function App() {
           replies={threadReplies}
           actorsById={actorsById}
           reactionsByMsg={reactionsByMsg}
+          pendingDrafts={activeThreadDrafts}
+          agentStatuses={activeThreadAgentStatuses}
           meId={me?.id}
+          meKind={me?.kind}
+          currentHandle={me?.handle}
+          knownHandles={knownHandles}
+          knownChannels={knownChannels}
           canModerate={isWorkspaceAdmin}
+          onSendDraft={handleSendAgentDraft}
+          onDiscardDraft={handleDiscardAgentDraft}
+          onInspectAgent={(actorId) => setInspectingAgentId(actorId)}
           draft={getDraftText(drafts, threadDraftKey(openThreadRoot.id))}
           onDraftChange={(rootId, text) => setDraftForKey(threadDraftKey(rootId), text)}
           onClearDraft={(rootId) => clearDraftForKey(threadDraftKey(rootId))}
@@ -4920,8 +5389,12 @@ export function App() {
           onTabChange={setDetailsTab}
           pins={activePins}
           actorsById={actorsById}
+          agentProfilesById={agentProfilesById}
+          pausedAgentIds={pausedAgentIds}
+          agentStatuses={activeChannelStatusesAll}
           customEmojiMap={customEmojiMap}
           meId={me?.id}
+          isWorkspaceAdmin={isWorkspaceAdmin}
           membersRefreshTick={membersRefreshTick}
           filesRefreshTick={filesRefreshTick}
           onUnpin={async (msgId) => {
@@ -4933,6 +5406,8 @@ export function App() {
           }}
           onOpenAddMember={() => setShowAddMember(true)}
           onOpenDirectMessage={(actor) => void openDirectMessage(actor)}
+          onInspectAgent={(actorId) => setInspectingAgentId(actorId)}
+          onOpenAgentSettings={(actor) => setSettingsAgentId(actor.id)}
           onJumpToMessage={(messageId) => void jumpToMessage({ channelId: activeChannel.id, messageId })}
           onMentionClick={(handle) => {
             const target = actors.find((a) => a.handle.toLowerCase() === handle);
@@ -4988,13 +5463,18 @@ export function App() {
           isAdmin={isWorkspaceAdmin}
           actors={actors}
           actorsById={actorsById}
+          agentProfilesById={agentProfilesById}
+          pausedAgentIds={pausedAgentIds}
           onOpenSpawnAgent={() => setShowSpawnAgent(true)}
-          onActorRevoked={(revokedIds) => {
-            const set = new Set(revokedIds);
-            setActors((prev) =>
-              prev.map((a) => (set.has(a.id) ? { ...a, status: "revoked" } : a)),
-            );
+          onOpenAgentSettings={(agent) => {
+            setShowAdminModal(false);
+            setSettingsAgentId(agent.id);
           }}
+          onInspectAgent={(actorId) => {
+            setShowAdminModal(false);
+            setInspectingAgentId(actorId);
+          }}
+          onActorRevoked={handleActorsRevoked}
           onChannelUnarchived={(ch) => {
             setChannels((prev) => {
               if (prev.some((c) => c.id === ch.id)) {
@@ -5018,8 +5498,48 @@ export function App() {
           api={api}
           workspaceId={workspace.id}
           serverUrl={session.serverUrl}
-          onSpawned={(actor) => setActors((prev) => [...prev, actor])}
+          channels={channels}
+          activeChannelId={activeChannelId}
+          onSpawned={(actor, profile, addedChannelIds) => {
+            setActors((prev) => (prev.some((a) => a.id === actor.id) ? prev : [...prev, actor]));
+            if (profile) {
+              handleAgentProfileUpdated(profile);
+            }
+            if (addedChannelIds && addedChannelIds.includes(activeChannelId)) {
+              setMembersRefreshTick((n) => n + 1);
+            }
+          }}
           onClose={() => setShowSpawnAgent(false)}
+        />
+      )}
+
+      {inspectingAgent && api && (
+        <AgentProfileCard
+          api={api}
+          agent={inspectingAgent}
+          cachedProfile={agentProfilesById[inspectingAgent.id]}
+          actorsById={actorsById}
+          isPaused={pausedAgentIds.has(inspectingAgent.id)}
+          liveStatus={liveStatusByAgentId[inspectingAgent.id]}
+          canManage={canManageAgent(inspectingAgent)}
+          onProfileLoaded={handleAgentProfileUpdated}
+          onOpenDirectMessage={(agent) => void openDirectMessage(agent)}
+          onOpenSettings={(agent) => setSettingsAgentId(agent.id)}
+          onClose={() => setInspectingAgentId(null)}
+        />
+      )}
+
+      {settingsAgent && api && workspace && (
+        <AgentSettingsModal
+          api={api}
+          workspaceId={workspace.id}
+          agent={settingsAgent}
+          cachedProfile={agentProfilesById[settingsAgent.id]}
+          channels={channels}
+          actorsById={actorsById}
+          onProfileUpdated={handleAgentProfileUpdated}
+          onAgentRevoked={handleActorsRevoked}
+          onClose={() => setSettingsAgentId(null)}
         />
       )}
 

@@ -42,6 +42,111 @@ export interface Actor {
   created_at: number;
 }
 
+export type AgentAutonomy = "on_request" | "suggest" | "act";
+export type AgentSendMode = "draft" | "direct";
+export type AgentRuntime = "hosted" | "external";
+export type AgentStatusState = "thinking" | "searching" | "replying" | "working" | "idle";
+
+export interface AgentProfile {
+  actor_id: string;
+  workspace_id: string;
+  instructions: string;
+  model?: string;
+  autonomy: AgentAutonomy;
+  send_mode: AgentSendMode;
+  runtime: AgentRuntime;
+  enabled: boolean;
+  daily_turn_budget: number | null;
+  allowed_tools: string[] | null;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface AgentProfilePatch {
+  instructions?: string;
+  model?: string | null;
+  autonomy?: AgentAutonomy;
+  send_mode?: AgentSendMode;
+  runtime?: AgentRuntime;
+  enabled?: boolean;
+  daily_turn_budget?: number | null;
+  allowed_tools?: string[] | null;
+}
+
+export interface AgentCreatePayload extends AgentProfilePatch {
+  handle: string;
+  display_name?: string;
+}
+
+export interface MessageApproval {
+  approved_by: string;
+  edited: boolean;
+  draft_id?: string;
+}
+
+export interface AgentDraft {
+  id: string;
+  workspace_id: string;
+  channel_id: string;
+  thread_root_id?: string;
+  agent_actor_id: string;
+  body: string;
+  state: "pending" | "sent" | "edited_sent" | "discarded";
+  resolved_by?: string;
+  resolved_at?: number;
+  message_id?: string;
+  created_at: number;
+}
+
+export interface DraftSendResponse {
+  draft: AgentDraft;
+  message: Message;
+}
+
+export interface AgentStatus {
+  actor_id: string;
+  channel_id: string;
+  thread_root_id?: string;
+  state: AgentStatusState;
+  detail?: string;
+  updated_at: number;
+  expires_at?: number;
+}
+
+export interface AgentAutomation {
+  id: string;
+  workspace_id: string;
+  agent_actor_id: string;
+  schedule: string;
+  timezone: string;
+  channel_id: string;
+  prompt: string;
+  enabled: boolean;
+  next_run_at: number;
+  last_run_at?: number;
+  last_result?: string;
+  created_by: string;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface AgentAutomationCreate {
+  agent_actor_id: string;
+  schedule: string;
+  timezone: string;
+  channel_id: string;
+  prompt: string;
+  enabled?: boolean;
+}
+
+export interface AgentAutomationPatch {
+  schedule?: string;
+  timezone?: string;
+  channel_id?: string;
+  prompt?: string;
+  enabled?: boolean;
+}
+
 export type ChannelNotifLevel = "all" | "mentions" | "muted";
 
 export interface ChannelNotifPref {
@@ -118,6 +223,7 @@ export interface Message {
   edited_at?: number;
   deleted_at?: number;
   created_at: number;
+  approval?: MessageApproval | null;
 }
 
 export interface ThreadSummary {
@@ -279,6 +385,12 @@ export interface BootstrapResponse {
 export interface AgentCreateResponse {
   actor: Actor;
   token: string;
+  profile?: AgentProfile;
+}
+
+export interface PresenceResponse {
+  online_actor_ids: string[];
+  paused_agent_ids?: string[];
 }
 
 export interface JamJoinResponse {
@@ -300,9 +412,12 @@ export type WsServerFrame =
       op: "ephemeral";
       type: string;
       channel_id?: string;
+      thread_root_id?: string;
       actor_id: string;
       online?: boolean;
-      payload?: { actor_id: string; online: boolean };
+      state?: AgentStatusState;
+      detail?: string;
+      payload?: { actor_id: string; online: boolean } | AgentStatus;
       ts: number;
     }
   | { op: "pong"; ts: number };
