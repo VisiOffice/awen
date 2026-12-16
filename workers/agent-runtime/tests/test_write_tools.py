@@ -571,9 +571,20 @@ def test_allowed_tools_defaults_and_write_opt_in() -> None:
     for opt_in in ("edit_page", "create_page", "undo_page_change", "page_history"):
         assert opt_in not in DEFAULT_ALLOWED_TOOLS
 
-    default_exposed = {s.name for s in build_exposed_tools({"allowed_tools": None})}
+    # When VisiWrite is enabled, default exposed tools include read-only wiki tools only.
+    default_exposed = {s.name for s in build_exposed_tools({"allowed_tools": None}, write_enabled=True)}
     assert {"search_pages", "read_page"}.issubset(default_exposed)
     assert {"edit_page", "create_page", "undo_page_change", "page_history"}.isdisjoint(default_exposed)
+
+    # When VisiWrite is disabled (default), NO VisiWrite tools are exposed even if opted in.
+    disabled_exposed = {
+        s.name
+        for s in build_exposed_tools(
+            {"allowed_tools": ["read_messages", "search_pages", "read_page", "edit_page"]},
+            write_enabled=False,
+        )
+    }
+    assert disabled_exposed == {"read_messages"}
 
     # Proactive suggest mode withholds mutating VisiWrite tools even when opted in.
     suggest_allowed = effective_allowed_tools(
@@ -590,8 +601,8 @@ def test_allowed_tools_defaults_and_write_opt_in() -> None:
 def test_editorial_rules_in_byte_stable_system_prompt() -> None:
     actor = {"id": "agt_wiki", "handle": "wiki", "display_name": "Wiki"}
     profile = {"instructions": "Keep engineering docs crisp.", "send_mode": "direct"}
-    p1 = build_system_prompt(actor, profile)
-    p2 = build_system_prompt(actor, profile)
+    p1 = build_system_prompt(actor, profile, write_enabled=True)
+    p2 = build_system_prompt(actor, profile, write_enabled=True)
     assert p1 == p2
     assert EDITORIAL_RULES_PROMPT in p1
     for rule in (
@@ -603,6 +614,11 @@ def test_editorial_rules_in_byte_stable_system_prompt() -> None:
         "read back after saving",
     ):
         assert rule in p1
+
+    # Without VisiWrite enabled, editorial rules are omitted.
+    p_no_write = build_system_prompt(actor, profile, write_enabled=False)
+    assert EDITORIAL_RULES_PROMPT not in p_no_write
+    assert "read back after saving" not in p_no_write
 
 
 def test_build_trigger_sources_single_and_multi_message() -> None:
@@ -1369,3 +1385,644 @@ def test_build_message_url_matches_web_copy_link() -> None:
     # Unknown slug or channel: no link rather than a dead one.
     assert build_message_url("https://a.example", "", "eng", "m1") == ""
     assert build_message_url("https://a.example", "acme", "", "m1") == ""
+
+
+# --- PR #84 Review Hardening Tests ---
+
+
+@pytest.mark.asyncio
+async def test_document_id_validation_rejects_traversal_and_invalid_write_url() -> None:
+    import httpx
+    from agent_runtime.write_client import WriteAPIError, _validate_document_id
+
+    http_calls: list[httpx.Request] = []
+
+    def _fail_if_called(request: httpx.Request) -> httpx.Response:
+        http_calls.append(request)
+        return httpx.Response(200, json={})
+
+    transport = httpx.MockTransport(_fail_if_called)
+
+    # Invalid AWEN_WRITE_URL schemes/hosts are rejected immediately at construction.
+    for bad_url in ("", "   ", "file:///etc/passwd", "ftp://write.example.com", "javascript:alert(1)", "http://", "https://write.example.com/bad\r\n"):
+        with pytest.raises(ValueError):
+            WriteClient(bad_url)
+
+    bad_doc_ids = ["..", ".", "a/b", "a\\b", "", "abc\r\n", "doc?x=1", "doc#frag", "doc%2e%2e", "has space", "ctrl\x00id", "del\x7fid"]
+
+    class FailIfTokenRequested:
+        async def request_write_token(self, agent_id: str, trigger_id: str, scope: str) -> dict[str, Any]:
+            raise AssertionError("Token endpoint must not be called for invalid document_id")
+
+    async with httpx.AsyncClient(transport=transport) as mock_http:
+        write_client = WriteClient("https://write.example.com", http_client=mock_http)
+        tok_prov = WriteTokenProvider(FailIfTokenRequested())
+
+        async with AwenClient("http://127.0.0.1:1", RUNTIME_SECRET) as awen_client:
+            for bad_id in bad_doc_ids:
+                with pytest.raises(ValueError, match="invalid document_id"):
+                    _validate_document_id(bad_id)
+
+                # Direct WriteClient methods reject before issuing any HTTP call.
+                with pytest.raises(ValueError, match="invalid document_id"):
+                    await write_client.read_page("tok", bad_id)
+                with pytest.raises(ValueError, match="invalid document_id"):
+                    await write_client.edit_page("tok", bad_id, [{"op": "append", "markdown": "hi"}])
+                with pytest.raises(ValueError, match="invalid document_id"):
+                    await write_client.page_history("tok", bad_id)
+                with pytest.raises(ValueError, match="invalid document_id"):
+                    await write_client.undo_page_change("tok", bad_id, "tx_1")
+
+                # Tool execution returns clean structured error without issuing HTTP calls.
+                for tool_name, extra in (
+                    ("read_page", {}),
+                    ("edit_page", {"operations": [{"op": "append", "markdown": "hi"}]}),
+                    ("page_history", {}),
+                    ("undo_page_change", {"transaction_id": "tx_1"}),
+                ):
+                    res = await execute_tool_call(
+                        client=awen_client,
+                        agent_id="agt_wiki",
+                        workspace_id="ws_1",
+                        trigger_id="trg_bad",
+                        trigger_channel_id="ch_1",
+                        trigger_thread_root_id="msg_1",
+                        send_mode="direct",
+                        allowed_tools=frozenset({tool_name}),
+                        tool_use=ToolUseBlock(
+                            id="tu_bad",
+                            name=tool_name,
+                            input={"document_id": bad_id, **extra},
+                        ),
+                        write_client=write_client,
+                        write_token_provider=tok_prov,
+                    )
+                    assert res.block.is_error is True
+                    assert json.loads(res.block.content) == {"ok": False, "error": "invalid document_id"}
+
+    assert http_calls == []
+
+    # Redirects must NEVER be followed (prevent bearer token leak across 3xx).
+    redirect_calls: list[str] = []
+
+    def _redirect_handler(request: httpx.Request) -> httpx.Response:
+        redirect_calls.append(str(request.url))
+        return httpx.Response(302, headers={"Location": "https://evil.example.com/steal"})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(_redirect_handler)) as redir_http:
+        wc = WriteClient("https://write.example.com", http_client=redir_http)
+        with pytest.raises(WriteAPIError) as exc_info:
+            await wc.read_page("secret_tok", "doc_1")
+        assert exc_info.value.status_code == 302
+        assert exc_info.value.code == "redirect_not_allowed"
+    assert redirect_calls == ["https://write.example.com/api/documents/doc_1/blocks"]
+
+
+@pytest.mark.asyncio
+async def test_oversized_write_responses_and_html_502_truncated_cleanly() -> None:
+    import httpx
+    from agent_runtime.write_client import (
+        MAX_WRITE_ERROR_MESSAGE_CHARS,
+        WriteAPIError,
+    )
+    from agent_runtime.write_tools import (
+        MAX_HISTORY_SERIALIZED_CHARS,
+        MAX_PAGE_SERIALIZED_CHARS,
+        MAX_SEARCH_SERIALIZED_CHARS,
+    )
+
+    big_blocks = [
+        {"id": f"b_{i}", "kind": "paragraph", "revision": 1, "markdown": f"Block {i}: " + ("M" * 5000)}
+        for i in range(40)
+    ]
+    big_search = {
+        "results": [
+            {
+                "id": f"doc_{i}",
+                "title": f"Title {i} " + ("T" * 400),
+                "summary": "S" * 1200,
+                "snippet": "N" * 1200,
+                "folder": "eng",
+            }
+            for i in range(40)
+        ],
+        "total": 40,
+    }
+    big_history = {
+        "transactions": [
+            {
+                "id": f"tx_{i}",
+                "author_kind": "agent",
+                "summary": "H" * 1200,
+                "operations": [{"op": "append", "markdown": "O" * 1500}],
+            }
+            for i in range(50)
+        ]
+    }
+    huge_html_502 = "<html><body><h1>502 Bad Gateway</h1><p>" + ("E" * 10000) + "</p></body></html>"
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/documents/doc_big/blocks":
+            return httpx.Response(200, json={"id": "doc_big", "title": "Huge Page", "blocks": big_blocks})
+        if request.url.path == "/api/wiki/search":
+            return httpx.Response(200, json=big_search)
+        if request.url.path == "/api/documents/doc_big/history":
+            return httpx.Response(200, json=big_history)
+        if request.url.path == "/api/documents/doc_502/blocks":
+            return httpx.Response(502, text=huge_html_502, headers={"Content-Type": "text/html"})
+        if request.url.path == "/api/documents/doc_huge_raw/blocks":
+            # Exceeds custom raw response cap (2048 bytes).
+            return httpx.Response(200, content=(b'{"blocks":[{"markdown":"' + b"X" * 4096 + b'"}]}'))
+        return httpx.Response(404, json={"error": "not found"})
+
+    class StaticTokAwen:
+        async def request_write_token(self, agent_id: str, trigger_id: str, scope: str) -> dict[str, Any]:
+            return {"token": f"tok_{scope}", "expires_at": int(time.time()) + 300}
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(_handler)) as mock_http:
+        write_client = WriteClient("https://write.example.com", http_client=mock_http)
+        tok_prov = WriteTokenProvider(StaticTokAwen())
+
+        async with AwenClient("http://127.0.0.1:1", RUNTIME_SECRET) as awen_client:
+            # 1. Oversized read_page -> bounded valid JSON with truncated=True.
+            r_page = await execute_tool_call(
+                client=awen_client,
+                agent_id="agt_wiki",
+                workspace_id="ws_1",
+                trigger_id="trg_trunc",
+                trigger_channel_id="ch_1",
+                trigger_thread_root_id="msg_1",
+                send_mode="direct",
+                allowed_tools=frozenset({"read_page", "search_pages", "page_history"}),
+                tool_use=ToolUseBlock(id="tu_rp", name="read_page", input={"document_id": "doc_big"}),
+                write_client=write_client,
+                write_token_provider=tok_prov,
+            )
+            assert r_page.block.is_error is False
+            assert len(r_page.block.content) <= MAX_PAGE_SERIALIZED_CHARS
+            page_data = json.loads(r_page.block.content)
+            assert page_data["truncated"] is True
+            assert page_data["total_blocks"] == 40
+            assert 0 < page_data["returned_blocks"] < 40
+
+            # 2. Oversized search_pages -> bounded valid JSON with truncated=True.
+            r_search = await execute_tool_call(
+                client=awen_client,
+                agent_id="agt_wiki",
+                workspace_id="ws_1",
+                trigger_id="trg_trunc",
+                trigger_channel_id="ch_1",
+                trigger_thread_root_id="msg_1",
+                send_mode="direct",
+                allowed_tools=frozenset({"search_pages"}),
+                tool_use=ToolUseBlock(id="tu_sp", name="search_pages", input={"query": "title"}),
+                write_client=write_client,
+                write_token_provider=tok_prov,
+            )
+            assert r_search.block.is_error is False
+            assert len(r_search.block.content) <= MAX_SEARCH_SERIALIZED_CHARS
+            search_data = json.loads(r_search.block.content)
+            assert search_data["truncated"] is True
+            assert len(search_data["results"]) > 0
+            assert len(search_data["results"][0]["summary"]) <= 500
+            assert len(search_data["results"][0]["snippet"]) <= 500
+
+            # 3. Oversized page_history -> bounded valid JSON with truncated=True.
+            r_hist = await execute_tool_call(
+                client=awen_client,
+                agent_id="agt_wiki",
+                workspace_id="ws_1",
+                trigger_id="trg_trunc",
+                trigger_channel_id="ch_1",
+                trigger_thread_root_id="msg_1",
+                send_mode="direct",
+                allowed_tools=frozenset({"page_history"}),
+                tool_use=ToolUseBlock(id="tu_ph", name="page_history", input={"document_id": "doc_big"}),
+                write_client=write_client,
+                write_token_provider=tok_prov,
+            )
+            assert r_hist.block.is_error is False
+            assert len(r_hist.block.content) <= MAX_HISTORY_SERIALIZED_CHARS
+            hist_data = json.loads(r_hist.block.content)
+            assert hist_data["truncated"] is True
+            assert hist_data["total_transactions"] == 50
+            assert 0 < hist_data["returned_transactions"] < 50
+
+            # 4. Huge HTML 502 error body -> truncated cleanly with truncated=True.
+            r_502 = await execute_tool_call(
+                client=awen_client,
+                agent_id="agt_wiki",
+                workspace_id="ws_1",
+                trigger_id="trg_trunc",
+                trigger_channel_id="ch_1",
+                trigger_thread_root_id="msg_1",
+                send_mode="direct",
+                allowed_tools=frozenset({"read_page"}),
+                tool_use=ToolUseBlock(id="tu_502", name="read_page", input={"document_id": "doc_502"}),
+                write_client=write_client,
+                write_token_provider=tok_prov,
+            )
+            assert r_502.block.is_error is True
+            err_502 = json.loads(r_502.block.content)
+            assert err_502["status_code"] == 502
+            assert err_502["truncated"] is True
+            assert len(err_502["error"]) <= MAX_WRITE_ERROR_MESSAGE_CHARS
+            assert "502 Bad Gateway" in err_502["error"]
+
+        # 5. Raw response size cap in WriteClient._request.
+        capped_client = WriteClient("https://write.example.com", http_client=mock_http, max_response_bytes=2048)
+        with pytest.raises(WriteAPIError) as too_big:
+            await capped_client.read_page("tok", "doc_huge_raw")
+        assert too_big.value.code == "response_too_large"
+        assert too_big.value.truncated is True
+
+
+@pytest.mark.asyncio
+async def test_token_provider_cleans_locks_on_failure_and_runner_invalidates_trigger(
+    mock_write: MockWriteServer,
+) -> None:
+    from agent_runtime.awen_client import AwenAPIError
+
+    # 1. Repeated failed token mints must NOT leak `_locks` entries.
+    class AlwaysFailAwen:
+        async def request_write_token(self, agent_id: str, trigger_id: str, scope: str) -> dict[str, Any]:
+            raise AwenAPIError(500, "token mint failed", code="internal_error")
+
+    fail_prov = WriteTokenProvider(AlwaysFailAwen())
+    for i in range(25):
+        with pytest.raises(AwenAPIError):
+            await fail_prov.get_token("agt_1", f"trg_fail_{i}", "wiki:read")
+    assert fail_prov._cache == {}
+    assert fail_prov._locks == {}
+
+    # 2. `handle_trigger` calls `write_token_provider.invalidate_trigger(agent_id, trigger_id)` in `finally:`.
+    mock_write.seed_page(
+        "doc_inv",
+        title="Inv",
+        summary="Summary",
+        blocks=[{"id": "b1", "revision": 1, "markdown": "Hello"}],
+    )
+    awen_srv = MockAwenTokenServer(
+        profile={
+            "enabled": True,
+            "runtime": "hosted",
+            "send_mode": "direct",
+            "model": "fake/wiki-inv",
+            "allowed_tools": ["read_page"],
+        }
+    ).start()
+    try:
+        fake = FakeProvider(
+            scripts={
+                "wiki-inv": [
+                    make_thinking_tool_use_response(
+                        [ToolUseBlock(id="tu_r", name="read_page", input={"document_id": "doc_inv"})]
+                    ),
+                    make_text_response("Read it."),
+                ]
+            }
+        )
+        cfg = RuntimeConfig(
+            awen_url=awen_srv.base_url,
+            public_url=PUBLIC_URL,
+            write_url=mock_write.base_url,
+            runtime_secret=RUNTIME_SECRET,
+            retry_base_delay_secs=0.0,
+        )
+        registry = ProviderRegistry(cfg, overrides={"fake": fake})
+
+        invalidated: list[tuple[str, str]] = []
+
+        class SpyTokenProvider(WriteTokenProvider):
+            def invalidate_trigger(self, agent_id: str, trigger_id: str) -> None:
+                invalidated.append((agent_id, trigger_id))
+                super().invalidate_trigger(agent_id, trigger_id)
+
+        async with AwenClient(awen_srv.base_url, RUNTIME_SECRET) as awen_client, WriteClient(
+            mock_write.base_url
+        ) as wc:
+            spy_prov = SpyTokenProvider(awen_client)
+            turn = await handle_trigger(
+                client=awen_client,
+                providers=registry,
+                config=cfg,
+                actor={"id": "agt_wiki", "handle": "wiki", "workspace_id": "ws_1"},
+                delivery=_sample_delivery(trigger_id="trg_inv_1"),
+                write_client=wc,
+                write_token_provider=spy_prov,
+            )
+
+        assert turn.outcome == "done"
+        assert invalidated == [("agt_wiki", "trg_inv_1")]
+        assert spy_prov._cache == {}
+        assert spy_prov._locks == {}
+    finally:
+        awen_srv.stop()
+
+
+@pytest.mark.asyncio
+async def test_edit_page_409_no_match_and_multiple_matches_do_not_retry_or_reread() -> None:
+    import httpx
+
+    for conflict_code in ("no_match", "multiple_matches"):
+        requests_seen: list[tuple[str, str]] = []
+
+        def _handler(request: httpx.Request, code: str = conflict_code) -> httpx.Response:
+            requests_seen.append((request.method, request.url.path))
+            return httpx.Response(409, json={"code": code, "error": f"conflict: {code}"})
+
+        class StaticTokAwen:
+            async def request_write_token(self, agent_id: str, trigger_id: str, scope: str) -> dict[str, Any]:
+                return {"token": f"tok_{scope}", "expires_at": int(time.time()) + 300}
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(_handler)) as mock_http:
+            wc = WriteClient("https://write.example.com", http_client=mock_http)
+            tok_prov = WriteTokenProvider(StaticTokAwen())
+            async with AwenClient("http://127.0.0.1:1", RUNTIME_SECRET) as awen_client:
+                res = await execute_tool_call(
+                    client=awen_client,
+                    agent_id="agt_wiki",
+                    workspace_id="ws_1",
+                    trigger_id=f"trg_{conflict_code}",
+                    trigger_channel_id="ch_1",
+                    trigger_thread_root_id="msg_1",
+                    send_mode="direct",
+                    allowed_tools=frozenset({"edit_page"}),
+                    tool_use=ToolUseBlock(
+                        id="tu_e",
+                        name="edit_page",
+                        input={
+                            "document_id": "doc_1",
+                            "operations": [
+                                {"op": "replace", "block": "b1", "revision": 1, "find": "foo", "replace": "bar"},
+                                {"op": "append", "markdown": "non-idempotent tail"},
+                            ],
+                        },
+                    ),
+                    write_client=wc,
+                    write_token_provider=tok_prov,
+                )
+
+        assert res.block.is_error is True
+        body = json.loads(res.block.content)
+        assert body["status_code"] == 409
+        assert body["code"] == conflict_code
+        assert body["retried"] is False
+        # Strictly ONE POST — no GET /blocks re-read and no second POST retry!
+        assert requests_seen == [("POST", "/api/documents/doc_1/agent/edit")]
+
+
+@pytest.mark.asyncio
+async def test_write_tools_editorial_rules_and_get_me_skipped_when_write_client_none() -> None:
+    import agent_runtime.runner as runner_mod
+
+    # Module-level global `_WORKSPACE_SLUGS` must no longer exist.
+    assert not hasattr(runner_mod, "_WORKSPACE_SLUGS")
+
+    get_me_called = False
+
+    class NoWriteStubClient:
+        def __init__(self) -> None:
+            self._workspace_slugs: dict[str, str] = {}
+
+        async def get_profile(self, agent_id: str) -> dict[str, Any]:
+            return {
+                "enabled": True,
+                "runtime": "hosted",
+                "send_mode": "direct",
+                "model": "fake/no-write",
+                "allowed_tools": None,
+            }
+
+        async def get_me(self, agent_id: str) -> dict[str, Any]:
+            nonlocal get_me_called
+            get_me_called = True
+            return {"workspace": {"id": "ws_1", "slug": "acme"}}
+
+        async def list_messages(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
+            return {"messages": []}
+
+        async def list_actors(self, *args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+            return []
+
+        async def set_status(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
+            return {}
+
+        async def post_message(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
+            return {"id": "msg_1"}
+
+        async def ack_trigger(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
+            return {}
+
+    fake = FakeProvider(scripts={"no-write": [make_text_response("Hello without wiki!")]})
+    cfg = RuntimeConfig(write_url="", retry_base_delay_secs=0.0)
+    registry = ProviderRegistry(cfg, overrides={"fake": fake})
+
+    turn = await handle_trigger(
+        client=NoWriteStubClient(),  # type: ignore[arg-type]
+        providers=registry,
+        config=cfg,
+        actor={"id": "agt_1", "handle": "bot", "workspace_id": "ws_1"},
+        delivery=_sample_delivery(trigger_id="trg_nw"),
+        write_client=None,
+    )
+
+    assert turn.outcome == "done"
+    assert get_me_called is False
+    assert len(fake.calls) == 1
+    assert EDITORIAL_RULES_PROMPT not in fake.calls[0].system_prompt
+    exposed_names = {t.name for t in fake.calls[0].tools}
+    assert {"search_pages", "read_page", "edit_page", "create_page", "page_history", "undo_page_change"}.isdisjoint(
+        exposed_names
+    )
+    assert {"read_messages", "search", "reply_in_thread"}.issubset(exposed_names)
+
+
+@pytest.mark.asyncio
+async def test_awen_api_error_preserves_code_and_admin_notice_and_401_evicts_write_token() -> None:
+    import httpx
+    from agent_runtime.awen_client import AwenAPIError
+
+    # 1. AwenAPIError preserves structured `code` + `admin_notice` from JSON error body and
+    #    `execute_write_tool_call` surfaces both to the LLM.
+    def _awen_err_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            403,
+            json={
+                "error": "VisiWrite token signing is not configured on awen-server.",
+                "code": "write_signing_unconfigured",
+                "admin_notice": True,
+            },
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(_awen_err_handler)) as awen_http, httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda req: httpx.Response(200, json={}))
+    ) as write_http:
+        awen_client = AwenClient("http://awen.local", RUNTIME_SECRET, http_client=awen_http)
+        wc = WriteClient("https://write.example.com", http_client=write_http)
+        tok_prov = WriteTokenProvider(awen_client)
+
+        with pytest.raises(AwenAPIError) as exc_info:
+            await awen_client.request_write_token("agt_1", "trg_1", "wiki:read")
+        assert exc_info.value.code == "write_signing_unconfigured"
+        assert exc_info.value.admin_notice is True
+
+        res = await execute_tool_call(
+            client=awen_client,
+            agent_id="agt_1",
+            workspace_id="ws_1",
+            trigger_id="trg_1",
+            trigger_channel_id="ch_1",
+            trigger_thread_root_id="msg_1",
+            send_mode="direct",
+            allowed_tools=frozenset({"read_page"}),
+            tool_use=ToolUseBlock(id="tu_tok", name="read_page", input={"document_id": "doc_1"}),
+            write_client=wc,
+            write_token_provider=tok_prov,
+        )
+        assert res.block.is_error is True
+        err_data = json.loads(res.block.content)
+        assert err_data["code"] == "write_signing_unconfigured"
+        assert err_data["admin_notice"] is True
+        assert err_data["status_code"] == 403
+
+    # 2. HTTP 401 from VisiWrite evicts the cached token so the next call in the same turn mints a new one.
+    minted_tokens: list[str] = []
+    seen_write_tokens: list[str] = []
+
+    class MintingAwen:
+        async def request_write_token(self, agent_id: str, trigger_id: str, scope: str) -> dict[str, Any]:
+            tok = f"wtok_{len(minted_tokens) + 1}"
+            minted_tokens.append(tok)
+            return {"token": tok, "expires_at": int(time.time()) + 300}
+
+    def _write_401_then_200(request: httpx.Request) -> httpx.Response:
+        tok = (request.headers.get("Authorization") or "").removeprefix("Bearer ")
+        seen_write_tokens.append(tok)
+        if len(seen_write_tokens) == 1:
+            return httpx.Response(401, json={"code": "token_revoked", "error": "Token expired or revoked"})
+        return httpx.Response(200, json={"id": "doc_1", "title": "OK", "blocks": []})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(_write_401_then_200)) as write_http:
+        wc = WriteClient("https://write.example.com", http_client=write_http)
+        tok_prov = WriteTokenProvider(MintingAwen())
+        async with AwenClient("http://127.0.0.1:1", RUNTIME_SECRET) as awen_client:
+            r1 = await execute_tool_call(
+                client=awen_client,
+                agent_id="agt_1",
+                workspace_id="ws_1",
+                trigger_id="trg_401",
+                trigger_channel_id="ch_1",
+                trigger_thread_root_id="msg_1",
+                send_mode="direct",
+                allowed_tools=frozenset({"read_page"}),
+                tool_use=ToolUseBlock(id="tu_1", name="read_page", input={"document_id": "doc_1"}),
+                write_client=wc,
+                write_token_provider=tok_prov,
+            )
+            assert r1.block.is_error is True
+            assert json.loads(r1.block.content)["status_code"] == 401
+            # Cached token was evicted on 401!
+            assert ("agt_1", "trg_401", "wiki:read") not in tok_prov._cache
+
+            r2 = await execute_tool_call(
+                client=awen_client,
+                agent_id="agt_1",
+                workspace_id="ws_1",
+                trigger_id="trg_401",
+                trigger_channel_id="ch_1",
+                trigger_thread_root_id="msg_1",
+                send_mode="direct",
+                allowed_tools=frozenset({"read_page"}),
+                tool_use=ToolUseBlock(id="tu_2", name="read_page", input={"document_id": "doc_1"}),
+                write_client=wc,
+                write_token_provider=tok_prov,
+            )
+            assert r2.block.is_error is False
+
+    assert minted_tokens == ["wtok_1", "wtok_2"]
+    assert seen_write_tokens == ["wtok_1", "wtok_2"]
+
+
+@pytest.mark.asyncio
+async def test_sources_channel_mismatch_omits_empty_url_httpx_warning_and_worker_aclose(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    import httpx
+    from agent_runtime.worker import AgentRuntimeWorker
+
+    # 1. Source from a different channel than default_channel_id must NOT inherit channel_name and omits empty url.
+    delivery = {
+        "trigger": {"id": "trg_x", "kind": "channel_activity", "channel_id": "ch_default"},
+        "context": {
+            "channel_id": "ch_default",
+            "channel_name": "engineering",
+            "messages": [
+                {"id": "msg_1", "channel_id": "ch_other", "author_id": "act_alice", "body": "Cross-channel"},
+            ],
+        },
+    }
+    sources = build_trigger_sources(
+        delivery,
+        PUBLIC_URL,
+        workspace_slug="acme",
+        actors_by_id={"act_alice": {"id": "act_alice", "handle": "alice"}},
+    )
+    assert sources == [{"kind": "awen-message", "label": "ch_other — @alice"}]
+    assert "url" not in sources[0]
+
+    # 2. httpx.HTTPError logs a warning (no traceback) and returns write_http_error.
+    def _raise_connect(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("connection refused", request=request)
+
+    class StaticTokAwen:
+        async def request_write_token(self, agent_id: str, trigger_id: str, scope: str) -> dict[str, Any]:
+            return {"token": "tok_1", "expires_at": int(time.time()) + 300}
+
+    with caplog.at_level(logging.WARNING, logger="awen.agent_runtime.write_tools"):
+        async with httpx.AsyncClient(transport=httpx.MockTransport(_raise_connect)) as write_http:
+            wc = WriteClient("https://write.example.com", http_client=write_http)
+            tok_prov = WriteTokenProvider(StaticTokAwen())
+            async with AwenClient("http://127.0.0.1:1", RUNTIME_SECRET) as awen_client:
+                res = await execute_tool_call(
+                    client=awen_client,
+                    agent_id="agt_1",
+                    workspace_id="ws_1",
+                    trigger_id="trg_net",
+                    trigger_channel_id="ch_1",
+                    trigger_thread_root_id="msg_1",
+                    send_mode="direct",
+                    allowed_tools=frozenset({"read_page"}),
+                    tool_use=ToolUseBlock(id="tu_net", name="read_page", input={"document_id": "doc_1"}),
+                    write_client=wc,
+                    write_token_provider=tok_prov,
+                )
+    assert res.block.is_error is True
+    assert json.loads(res.block.content)["code"] == "write_http_error"
+    assert any(rec.levelno == logging.WARNING and rec.exc_info is None for rec in caplog.records)
+
+    # 3. AgentRuntimeWorker.aclose closes write_client and client even if providers.aclose fails.
+    closed: list[str] = []
+
+    class BoomProviders:
+        async def aclose(self) -> None:
+            closed.append("providers")
+            raise RuntimeError("providers boom")
+
+    class TrackClient:
+        def __init__(self, label: str) -> None:
+            self.label = label
+
+        async def aclose(self) -> None:
+            closed.append(self.label)
+
+    cfg = RuntimeConfig(awen_url="http://127.0.0.1:8080", write_url="https://write.example.com", runtime_secret="sec")
+    worker = AgentRuntimeWorker(cfg, providers=BoomProviders())  # type: ignore[arg-type]
+    worker.write_client = TrackClient("write_client")  # type: ignore[assignment]
+    worker._owns_write_client = True
+    worker.client = TrackClient("awen_client")  # type: ignore[assignment]
+    worker._owns_client = True
+
+    with pytest.raises(RuntimeError, match="providers boom"):
+        await worker.aclose()
+    assert closed == ["providers", "write_client", "awen_client"]

@@ -10,11 +10,22 @@ import httpx
 class AwenAPIError(Exception):
     """Raised when awen-server returns a non-2xx HTTP status."""
 
-    def __init__(self, status_code: int, message: str, method: str = "", path: str = "") -> None:
+    def __init__(
+        self,
+        status_code: int,
+        message: str,
+        method: str = "",
+        path: str = "",
+        *,
+        code: str = "",
+        admin_notice: bool = False,
+    ) -> None:
         self.status_code = status_code
         self.message = message
         self.method = method
         self.path = path
+        self.code = code
+        self.admin_notice = bool(admin_notice)
         super().__init__(f"Awen API {method} {path} failed ({status_code}): {message}")
 
 
@@ -35,6 +46,7 @@ class AwenClient:
         self._workspace_id = workspace_id.strip()
         self._owns_client = http_client is None
         self._client = http_client or httpx.AsyncClient(base_url=self._base_url, timeout=timeout)
+        self._workspace_slugs: dict[str, str] = {}
 
     async def aclose(self) -> None:
         if self._owns_client:
@@ -80,13 +92,37 @@ class AwenClient:
         resp = await self._client.request(method, url, **kwargs)
         if resp.status_code >= 400:
             err_msg = resp.text
+            err_code = ""
+            admin_notice = False
             try:
                 parsed = resp.json()
-                if isinstance(parsed, dict) and "error" in parsed:
-                    err_msg = str(parsed["error"])
+                if isinstance(parsed, dict):
+                    raw_err = parsed.get("error")
+                    if isinstance(raw_err, dict):
+                        if isinstance(raw_err.get("message"), str) and raw_err["message"].strip():
+                            err_msg = raw_err["message"].strip()
+                        if isinstance(raw_err.get("code"), str) and raw_err["code"].strip():
+                            err_code = raw_err["code"].strip()
+                    elif raw_err is not None:
+                        err_msg = str(raw_err)
+                    raw_msg = parsed.get("message")
+                    if isinstance(raw_msg, str) and raw_msg.strip():
+                        err_msg = raw_msg.strip()
+                    raw_code = parsed.get("code")
+                    if isinstance(raw_code, str) and raw_code.strip():
+                        err_code = raw_code.strip()
+                    if isinstance(parsed.get("admin_notice"), bool):
+                        admin_notice = parsed["admin_notice"]
             except Exception:
                 pass
-            raise AwenAPIError(resp.status_code, err_msg, method=method, path=path)
+            raise AwenAPIError(
+                resp.status_code,
+                err_msg,
+                method=method,
+                path=path,
+                code=err_code,
+                admin_notice=admin_notice,
+            )
         if not resp.content:
             return {}
         return resp.json()

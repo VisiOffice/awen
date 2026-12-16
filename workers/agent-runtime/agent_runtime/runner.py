@@ -41,15 +41,19 @@ EDITORIAL_RULES_PROMPT = (
 )
 
 
-# Workspace slugs are needed for message links and never change for a workspace id.
-_WORKSPACE_SLUGS: dict[str, str] = {}
-
-
 async def _workspace_slug(client: Any, agent_id: str, actor: dict[str, Any] | None) -> str:
-    """Best-effort workspace slug for the agent, cached per workspace id ("" if unavailable)."""
+    """Best-effort workspace slug for the agent, cached on `client._workspace_slugs` ("" if unavailable)."""
+    cache: dict[str, str] | None = getattr(client, "_workspace_slugs", None)
+    if cache is None:
+        try:
+            cache = {}
+            setattr(client, "_workspace_slugs", cache)
+        except Exception:
+            cache = None
+
     ws_id = str((actor or {}).get("workspace_id") or "")
-    if ws_id and ws_id in _WORKSPACE_SLUGS:
-        return _WORKSPACE_SLUGS[ws_id]
+    if cache is not None and ws_id and ws_id in cache:
+        return cache[ws_id]
     try:
         me = await client.get_me(agent_id)
     except Exception:  # noqa: BLE001 - links are optional; never fail a turn over them
@@ -57,8 +61,8 @@ async def _workspace_slug(client: Any, agent_id: str, actor: dict[str, Any] | No
     ws = me.get("workspace") if isinstance(me, dict) else None
     slug = str((ws or {}).get("slug") or "")
     key = ws_id or str((ws or {}).get("id") or "")
-    if slug and key:
-        _WORKSPACE_SLUGS[key] = slug
+    if cache is not None and slug and key:
+        cache[key] = slug
     return slug
 
 
@@ -104,7 +108,12 @@ class ChannelRateLimiter:
         return True
 
 
-def build_system_prompt(actor: dict[str, Any], profile: dict[str, Any]) -> str:
+def build_system_prompt(
+    actor: dict[str, Any],
+    profile: dict[str, Any],
+    *,
+    write_enabled: bool = False,
+) -> str:
     """Build a BYTE-STABLE system prompt per agent for Anthropic prompt caching.
 
     IMPORTANT: Never include per-trigger, volatile data (timestamps, channel names,
@@ -136,7 +145,8 @@ def build_system_prompt(actor: dict[str, Any], profile: dict[str, Any]) -> str:
         )
     if instructions:
         parts.append(f"## Role & Instructions\n{instructions}")
-    parts.append(EDITORIAL_RULES_PROMPT)
+    if write_enabled:
+        parts.append(EDITORIAL_RULES_PROMPT)
     return "\n\n".join(parts)
 
 
@@ -628,14 +638,19 @@ async def handle_trigger(
             set_thinking_status = True
 
         # Byte-stable system prompt & deterministic filtered tool list per agent.
-        system_prompt = build_system_prompt(actor, profile)
+        write_enabled = write_client is not None
+        system_prompt = build_system_prompt(actor, profile, write_enabled=write_enabled)
         allowed = effective_allowed_tools(profile, proactive_mode=proactive_mode)
-        exposed_tools = build_exposed_tools(profile, proactive_mode=proactive_mode)
-        trigger_sources = build_trigger_sources(
-            delivery,
-            config.effective_public_url,
-            workspace_slug=await _workspace_slug(client, agent_id, actor),
-            actors_by_id=actors_by_id,
+        exposed_tools = build_exposed_tools(profile, proactive_mode=proactive_mode, write_enabled=write_enabled)
+        trigger_sources = (
+            build_trigger_sources(
+                delivery,
+                config.effective_public_url,
+                workspace_slug=await _workspace_slug(client, agent_id, actor),
+                actors_by_id=actors_by_id,
+            )
+            if write_enabled
+            else []
         )
 
         # All volatile per-trigger context lives strictly in the user message.
@@ -837,14 +852,18 @@ async def handle_trigger(
         await _safe_ack(client, agent_id, trigger_id, "failed")
         return result
     finally:
-        if owns_write_client and write_client is not None:
-            await write_client.aclose()
-        if set_thinking_status:
-            await _best_effort_status(
-                client,
-                agent_id,
-                channel_id,
-                "idle",
-                thread_root_id=thread_root_id,
-            )
-        _log_turn_summary(result)
+        if write_token_provider is not None and trigger_id:
+            write_token_provider.invalidate_trigger(agent_id, trigger_id)
+        try:
+            if owns_write_client and write_client is not None:
+                await write_client.aclose()
+        finally:
+            if set_thinking_status:
+                await _best_effort_status(
+                    client,
+                    agent_id,
+                    channel_id,
+                    "idle",
+                    thread_root_id=thread_root_id,
+                )
+            _log_turn_summary(result)

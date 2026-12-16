@@ -66,13 +66,15 @@ class AgentRuntimeWorker:
             await asyncio.gather(*list(self._in_flight), return_exceptions=True)
             self._in_flight.clear()
 
-        await self.providers.aclose()
-
-        if self._owns_write_client and self.write_client is not None:
-            await self.write_client.aclose()
-
-        if self._owns_client:
-            await self.client.aclose()
+        try:
+            await self.providers.aclose()
+        finally:
+            try:
+                if self._owns_write_client and self.write_client is not None:
+                    await self.write_client.aclose()
+            finally:
+                if self._owns_client:
+                    await self.client.aclose()
 
     async def sync_agents_once(self) -> set[str]:
         """Refresh the list of active hosted enabled agents and reconcile poll tasks."""

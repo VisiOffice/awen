@@ -7,11 +7,40 @@ import logging
 from typing import Any
 from urllib.parse import quote
 
+import httpx
+
 from .awen_client import AwenAPIError
 from .providers.base import ToolResultBlock, ToolSpec, ToolUseBlock
-from .write_client import WriteAPIError, WriteClient, WriteTokenError, WriteTokenProvider
+from .write_client import (
+    MAX_WRITE_ERROR_DETAILS_CHARS,
+    MAX_WRITE_ERROR_MESSAGE_CHARS,
+    WriteAPIError,
+    WriteClient,
+    WriteTokenError,
+    WriteTokenProvider,
+    _truncate_details,
+    _truncate_str,
+    _validate_document_id,
+)
 
 logger = logging.getLogger("awen.agent_runtime.write_tools")
+
+# Structured LLM response bounds for VisiWrite tool results.
+MAX_PAGE_BLOCKS = 100
+MAX_BLOCK_MARKDOWN_CHARS = 4_000
+MAX_PAGE_SERIALIZED_CHARS = 20_000
+
+MAX_SEARCH_RESULTS = 25
+MAX_SEARCH_TITLE_CHARS = 300
+MAX_SEARCH_FIELD_CHARS = 500
+MAX_SEARCH_SERIALIZED_CHARS = 16_000
+
+MAX_HISTORY_ENTRIES = 30
+MAX_HISTORY_FIELD_CHARS = 500
+MAX_HISTORY_ENTRY_CHARS = 2_000
+MAX_HISTORY_SERIALIZED_CHARS = 16_000
+
+MAX_GENERIC_TOOL_RESULT_CHARS = 20_000
 
 # Safe read-only VisiWrite tools included in DEFAULT_ALLOWED_TOOLS.
 WRITE_DEFAULT_ALLOWED_TOOLS: tuple[str, ...] = (
@@ -285,24 +314,26 @@ def build_trigger_sources(
         elif isinstance(ctx_author, dict) and not author_id:
             author_handle = str(ctx_author.get("handle") or "").strip()
 
-        sources.append(
-            {
-                "kind": "awen-message",
-                "url": build_message_url(
-                    public_url,
-                    workspace_slug,
-                    channel_name if ch == default_channel_id else "",
-                    mid,
-                    thread_root_id,
-                ),
-                "label": _source_label(
-                    channel_name=channel_name,
-                    channel_id=ch,
-                    message_id=mid,
-                    author_handle=author_handle,
-                ),
-            }
+        eff_channel_name = channel_name if ch == default_channel_id else ""
+        url = build_message_url(
+            public_url,
+            workspace_slug,
+            eff_channel_name,
+            mid,
+            thread_root_id,
         )
+        entry: dict[str, str] = {
+            "kind": "awen-message",
+            "label": _source_label(
+                channel_name=eff_channel_name,
+                channel_id=ch,
+                message_id=mid,
+                author_handle=author_handle,
+            ),
+        }
+        if url:
+            entry["url"] = url
+        sources.append(entry)
 
     # 1. Multi-message batch (e.g. channel_activity).
     ctx_messages = ctx.get("messages")
@@ -463,34 +494,316 @@ def merge_edit_operations(
     return merged, ""
 
 
-def _format_search_results(raw: dict[str, Any]) -> dict[str, Any]:
-    """Normalize search output so page summaries appear first for each hit."""
+def _truncate_generic_payload(
+    payload: dict[str, Any],
+    max_chars: int = MAX_GENERIC_TOOL_RESULT_CHARS,
+) -> tuple[dict[str, Any], bool]:
+    """Bound an arbitrary VisiWrite JSON dict to `max_chars`, marking `truncated=True` if trimmed."""
+    if not isinstance(payload, dict):
+        return {}, False
+    if len(_json_dumps(payload)) <= max_chars:
+        return payload, False
+
+    out: dict[str, Any] = {}
+    meta_headroom = 24  # ,"truncated":true
+    budget = max(256, max_chars - meta_headroom)
+    for key, val in payload.items():
+        k = str(key)
+        candidate: Any = val
+        if isinstance(val, str):
+            candidate, _ = _truncate_str(val, min(2_000, max(128, budget // 4)))
+        elif isinstance(val, (dict, list)):
+            raw_s = _json_dumps(val)
+            if len(raw_s) > 2_000:
+                candidate, _ = _truncate_str(raw_s, 2_000)
+        trial = {**out, k: candidate}
+        if len(_json_dumps(trial)) <= budget:
+            out[k] = candidate
+    out["truncated"] = True
+    return out, True
+
+
+def _truncate_page_payload(
+    page: dict[str, Any],
+    *,
+    max_blocks: int = MAX_PAGE_BLOCKS,
+    max_block_chars: int = MAX_BLOCK_MARKDOWN_CHARS,
+    max_total_chars: int = MAX_PAGE_SERIALIZED_CHARS,
+) -> tuple[dict[str, Any], bool]:
+    """Bound a VisiWrite page/blocks payload for LLM consumption with `"truncated": true` metadata."""
+    if not isinstance(page, dict):
+        return {}, False
+
+    raw_blocks = page.get("blocks")
+    if not isinstance(raw_blocks, list):
+        return _truncate_generic_payload(page, max_total_chars)
+
+    # Fast path when everything already fits well within bounds.
+    if (
+        len(raw_blocks) <= max_blocks
+        and len(_json_dumps(page)) <= max_total_chars
+        and all(
+            not isinstance(b, dict)
+            or all(
+                not isinstance(b.get(f), str) or len(b[f]) <= max_block_chars
+                for f in ("markdown", "text", "content")
+            )
+            for b in raw_blocks
+        )
+    ):
+        return page, False
+
+    truncated = False
+    base: dict[str, Any] = {}
+    for key, val in page.items():
+        if key == "blocks":
+            continue
+        if isinstance(val, str):
+            cap = 500 if key == "title" else (1_000 if key == "summary" else 2_000)
+            s_val, s_trunc = _truncate_str(val, cap)
+            if s_trunc:
+                truncated = True
+            base[key] = s_val
+        elif isinstance(val, (dict, list)):
+            raw_s = _json_dumps(val)
+            if len(raw_s) > 2_000:
+                base[key], _ = _truncate_str(raw_s, 2_000)
+                truncated = True
+            else:
+                base[key] = val
+        else:
+            base[key] = val
+
+    meta_headroom = 80  # ,"truncated":true,"total_blocks":99999,"returned_blocks":99999
+    budget = max(512, max_total_chars - meta_headroom)
+    kept_blocks: list[Any] = []
+
+    for blk in raw_blocks:
+        if len(kept_blocks) >= max_blocks:
+            truncated = True
+            break
+
+        if isinstance(blk, dict):
+            blk_copy: dict[str, Any] = {}
+            blk_truncated = False
+            for bk, bv in blk.items():
+                if isinstance(bv, str):
+                    field_cap = max_block_chars if bk in ("markdown", "text", "content") else 1_000
+                    sv, st = _truncate_str(bv, field_cap)
+                    if st:
+                        blk_truncated = True
+                    blk_copy[bk] = sv
+                else:
+                    blk_copy[bk] = bv
+            if blk_truncated:
+                blk_copy["truncated"] = True
+                truncated = True
+            candidate: Any = blk_copy
+        else:
+            candidate = blk
+
+        trial = {**base, "blocks": [*kept_blocks, candidate]}
+        if len(_json_dumps(trial)) <= budget:
+            kept_blocks.append(candidate)
+            continue
+
+        # If even the first block overflows the total budget, shrink its text to fit a partial view.
+        if not kept_blocks and isinstance(candidate, dict):
+            for text_key in ("markdown", "text", "content"):
+                if isinstance(candidate.get(text_key), str):
+                    empty_blk = {**candidate, text_key: "", "truncated": True}
+                    overhead = len(_json_dumps({**base, "blocks": [empty_blk]}))
+                    avail = budget - overhead - 8
+                    if avail > 16:
+                        trimmed, _ = _truncate_str(candidate[text_key], avail)
+                        candidate = {**candidate, text_key: trimmed, "truncated": True}
+                        if len(_json_dumps({**base, "blocks": [candidate]})) <= budget:
+                            kept_blocks.append(candidate)
+                    break
+
+        truncated = True
+        break
+
+    out = {**base, "blocks": kept_blocks}
+    if truncated:
+        out["truncated"] = True
+        out["total_blocks"] = len(raw_blocks)
+        out["returned_blocks"] = len(kept_blocks)
+    return out, truncated
+
+
+def _format_search_results(
+    raw: dict[str, Any],
+    *,
+    max_results: int = MAX_SEARCH_RESULTS,
+    max_field_chars: int = MAX_SEARCH_FIELD_CHARS,
+    max_total_chars: int = MAX_SEARCH_SERIALIZED_CHARS,
+) -> dict[str, Any]:
+    """Normalize and bound search output so page summaries appear first and stay LLM-sized."""
     items = raw.get("results")
     if not isinstance(items, list):
         items = raw.get("pages") if isinstance(raw.get("pages"), list) else raw.get("hits")
     if not isinstance(items, list):
-        return raw
+        bounded, _ = _truncate_generic_payload(raw, max_total_chars)
+        return bounded
 
+    truncated = False
     formatted: list[dict[str, Any]] = []
+    meta_headroom = 80
+    budget = max(512, max_total_chars - meta_headroom)
+    base: dict[str, Any] = {}
+    if "total" in raw:
+        base["total"] = raw["total"]
+
     for item in items:
         if not isinstance(item, dict):
             continue
+        if len(formatted) >= max_results:
+            truncated = True
+            break
+
         doc_id = item.get("id") or item.get("document_id") or ""
+        title_s, t_trunc = _truncate_str(str(item.get("title") or ""), MAX_SEARCH_TITLE_CHARS)
+        summary_s, s_trunc = _truncate_str(str(item.get("summary") or ""), max_field_chars)
+        folder_s, f_trunc = _truncate_str(str(item.get("folder") or ""), max_field_chars)
+        if t_trunc or s_trunc or f_trunc:
+            truncated = True
+
         entry: dict[str, Any] = {
             "id": doc_id,
-            "title": item.get("title", ""),
-            "summary": item.get("summary", ""),
-            "folder": item.get("folder", ""),
+            "title": title_s,
+            "summary": summary_s,
+            "folder": folder_s,
         }
         for extra in ("snippet", "excerpt", "url", "updated_at", "summary_author_kind"):
             if extra in item and item[extra] not in (None, ""):
-                entry[extra] = item[extra]
+                val = item[extra]
+                if isinstance(val, str):
+                    val, e_trunc = _truncate_str(val, max_field_chars)
+                    if e_trunc:
+                        truncated = True
+                entry[extra] = val
+
+        trial = {**base, "results": [*formatted, entry]}
+        if len(_json_dumps(trial)) > budget:
+            truncated = True
+            break
         formatted.append(entry)
 
-    out: dict[str, Any] = {"results": formatted}
-    if "total" in raw:
-        out["total"] = raw["total"]
+    out: dict[str, Any] = {"results": formatted, **base}
+    if truncated:
+        out["truncated"] = True
+        out["total_results"] = len(items)
+        out["returned_results"] = len(formatted)
     return out
+
+
+def _truncate_history_payload(
+    raw: dict[str, Any],
+    *,
+    max_entries: int = MAX_HISTORY_ENTRIES,
+    max_field_chars: int = MAX_HISTORY_FIELD_CHARS,
+    max_total_chars: int = MAX_HISTORY_SERIALIZED_CHARS,
+) -> dict[str, Any]:
+    """Bound `page_history` transactions and total serialized size for LLM consumption."""
+    if not isinstance(raw, dict):
+        return {"transactions": []}
+
+    txs = raw.get("transactions")
+    if not isinstance(txs, list):
+        bounded, _ = _truncate_generic_payload(raw, max_total_chars)
+        return bounded
+
+    if len(txs) <= max_entries and len(_json_dumps(raw)) <= max_total_chars:
+        return raw
+
+    truncated = False
+    base: dict[str, Any] = {k: v for k, v in raw.items() if k != "transactions"}
+    if len(_json_dumps(base)) > 2_000:
+        base, _ = _truncate_generic_payload(base, 2_000)
+        base.pop("truncated", None)
+        truncated = True
+
+    meta_headroom = 90
+    budget = max(512, max_total_chars - meta_headroom)
+    kept: list[Any] = []
+
+    for tx in txs:
+        if len(kept) >= max_entries:
+            truncated = True
+            break
+
+        if isinstance(tx, dict):
+            tx_copy: dict[str, Any] = {}
+            for tk, tv in tx.items():
+                if isinstance(tv, str):
+                    sv, st = _truncate_str(tv, max_field_chars)
+                    if st:
+                        truncated = True
+                    tx_copy[tk] = sv
+                elif isinstance(tv, (dict, list)):
+                    raw_s = _json_dumps(tv)
+                    if len(raw_s) > MAX_HISTORY_ENTRY_CHARS // 2:
+                        sv, _ = _truncate_str(raw_s, MAX_HISTORY_ENTRY_CHARS // 2)
+                        tx_copy[tk] = sv
+                        truncated = True
+                    else:
+                        tx_copy[tk] = tv
+                else:
+                    tx_copy[tk] = tv
+            candidate: Any = tx_copy
+        else:
+            candidate = tx
+
+        trial = {**base, "transactions": [*kept, candidate]}
+        if len(_json_dumps(trial)) > budget:
+            truncated = True
+            break
+        kept.append(candidate)
+
+    out = {**base, "transactions": kept}
+    if truncated:
+        out["truncated"] = True
+        out["total_transactions"] = len(txs)
+        out["returned_transactions"] = len(kept)
+    return out
+
+
+def _format_write_api_error_payload(
+    exc: WriteAPIError,
+    *,
+    default_message: str = "",
+    code_override: str = "",
+    extra_fields: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Build a bounded, valid-JSON tool error dict from a `WriteAPIError`."""
+    raw_msg = exc.message or default_message
+    bounded_msg, msg_trunc = _truncate_str(raw_msg, MAX_WRITE_ERROR_MESSAGE_CHARS)
+    bounded_details, details_trunc = _truncate_details(exc.details, MAX_WRITE_ERROR_DETAILS_CHARS)
+    was_truncated = bool(exc.truncated or msg_trunc or details_trunc)
+
+    payload: dict[str, Any] = {
+        "error": bounded_msg,
+        "status_code": exc.status_code,
+    }
+    code = code_override or exc.code
+    if code:
+        payload["code"] = code
+    if extra_fields:
+        payload.update(extra_fields)
+    if bounded_details:
+        payload["details"] = bounded_details
+    if was_truncated:
+        payload["truncated"] = True
+    return payload
+
+
+def _parse_document_id(inp: dict[str, Any]) -> str:
+    """Extract and strictly validate `document_id` without stripping control/whitespace chars."""
+    raw = inp.get("document_id")
+    if not isinstance(raw, str):
+        raise ValueError("invalid document_id")
+    return _validate_document_id(raw)
 
 
 async def execute_write_tool_call(
@@ -519,6 +832,7 @@ async def execute_write_tool_call(
             is_error=True,
         )
 
+    active_scope = ""
     try:
         if name == "search_pages":
             query = str(inp.get("query") or "").strip()
@@ -532,7 +846,8 @@ async def execute_write_tool_call(
             raw_limit = inp.get("limit", 10)
             limit = int(raw_limit) if isinstance(raw_limit, (int, float)) and not isinstance(raw_limit, bool) else 10
             limit = max(1, min(50, limit))
-            token = await token_provider.get_token(agent_id, trigger_id, "wiki:read")
+            active_scope = "wiki:read"
+            token = await token_provider.get_token(agent_id, trigger_id, active_scope)
             raw = await write_client.search_pages(token, query, folder=folder, limit=limit)
             return ToolResultBlock(
                 tool_use_id=tool_use.id,
@@ -540,28 +855,18 @@ async def execute_write_tool_call(
             )
 
         if name == "read_page":
-            document_id = str(inp.get("document_id") or "").strip()
-            if not document_id:
-                return ToolResultBlock(
-                    tool_use_id=tool_use.id,
-                    content=_json_dumps({"error": "document_id is required"}),
-                    is_error=True,
-                )
-            token = await token_provider.get_token(agent_id, trigger_id, "wiki:read")
+            document_id = _parse_document_id(inp)
+            active_scope = "wiki:read"
+            token = await token_provider.get_token(agent_id, trigger_id, active_scope)
             page = await write_client.read_page(token, document_id)
+            bounded_page, _ = _truncate_page_payload(page)
             return ToolResultBlock(
                 tool_use_id=tool_use.id,
-                content=_json_dumps(page),
+                content=_json_dumps(bounded_page),
             )
 
         if name == "edit_page":
-            document_id = str(inp.get("document_id") or "").strip()
-            if not document_id:
-                return ToolResultBlock(
-                    tool_use_id=tool_use.id,
-                    content=_json_dumps({"error": "document_id is required"}),
-                    is_error=True,
-                )
+            document_id = _parse_document_id(inp)
             ops, err = normalize_edit_operations(inp.get("operations"))
             if ops is None:
                 return ToolResultBlock(
@@ -570,7 +875,8 @@ async def execute_write_tool_call(
                     is_error=True,
                 )
             summary = str(inp.get("summary") or "").strip()
-            write_token = await token_provider.get_token(agent_id, trigger_id, "wiki:write")
+            active_scope = "wiki:write"
+            write_token = await token_provider.get_token(agent_id, trigger_id, active_scope)
             try:
                 res = await write_client.edit_page(
                     write_token,
@@ -579,45 +885,53 @@ async def execute_write_tool_call(
                     sources=trigger_sources,
                     summary=summary,
                 )
+                bounded_res, _ = _truncate_page_payload({**res, "merged_retry": False})
                 return ToolResultBlock(
                     tool_use_id=tool_use.id,
-                    content=_json_dumps({**res, "merged_retry": False}),
+                    content=_json_dumps(bounded_res),
                 )
             except WriteAPIError as exc:
                 if exc.status_code != 409:
                     raise
 
-                # 409 human_edited: NEVER retry — stop and report immediately with Write's reply.
-                if exc.code == "human_edited":
+                # ONLY retry on `stale_revision`. All other 409 conflict codes (`human_edited`,
+                # `no_match`, `multiple_matches`, etc.) return immediately without re-reading or
+                # re-running potentially non-idempotent operations.
+                if exc.code != "stale_revision":
                     logger.info(
-                        "edit_page refused with 409 human_edited agent_id=%s trigger_id=%s doc=%s",
+                        "edit_page refused with non-retryable 409 (%s) agent_id=%s trigger_id=%s doc=%s",
+                        exc.code or "conflict",
                         agent_id,
                         trigger_id,
                         document_id,
                     )
+                    default_msg = (
+                        "Block was edited by a human since it was read; not retried."
+                        if exc.code == "human_edited"
+                        else "Edit conflict; not retried."
+                    )
+                    conflict_payload = _format_write_api_error_payload(
+                        exc,
+                        default_message=default_msg,
+                        code_override=exc.code or "conflict",
+                        extra_fields={"retried": False},
+                    )
                     return ToolResultBlock(
                         tool_use_id=tool_use.id,
-                        content=_json_dumps(
-                            {
-                                "error": exc.message or "Block was edited by a human since it was read; not retried.",
-                                "code": "human_edited",
-                                "status_code": 409,
-                                "retried": False,
-                                "details": exc.details,
-                            }
-                        ),
+                        content=_json_dumps(conflict_payload),
                         is_error=True,
                     )
 
-                # Non-human_edited 409 (e.g. stale_revision): re-read blocks and attempt ONE safe merge retry.
+                # 409 stale_revision: re-read blocks and attempt ONE safe merge retry.
                 logger.info(
-                    "edit_page received 409 (%s), re-reading blocks for one merged retry agent_id=%s trigger_id=%s doc=%s",
-                    exc.code or "conflict",
+                    "edit_page received 409 stale_revision, re-reading blocks for one merged retry "
+                    "agent_id=%s trigger_id=%s doc=%s",
                     agent_id,
                     trigger_id,
                     document_id,
                 )
-                read_token = await token_provider.get_token(agent_id, trigger_id, "wiki:read")
+                active_scope = "wiki:read"
+                read_token = await token_provider.get_token(agent_id, trigger_id, active_scope)
                 latest_page = await write_client.read_page(read_token, document_id)
                 latest_blocks = latest_page.get("blocks")
                 if not isinstance(latest_blocks, list):
@@ -625,23 +939,26 @@ async def execute_write_tool_call(
 
                 merged_ops, merge_err = merge_edit_operations(ops, latest_blocks)
                 if merged_ops is None:
+                    bounded_current, current_truncated = _truncate_page_payload(latest_page)
+                    merge_payload: dict[str, Any] = {
+                        "error": f"Edit conflict could not be safely merged without overwriting: {merge_err}",
+                        "code": "merge_conflict",
+                        "status_code": 409,
+                        "retried": False,
+                        "re_read": True,
+                        "current_page": bounded_current,
+                    }
+                    if current_truncated:
+                        merge_payload["truncated"] = True
                     return ToolResultBlock(
                         tool_use_id=tool_use.id,
-                        content=_json_dumps(
-                            {
-                                "error": f"Edit conflict could not be safely merged without overwriting: {merge_err}",
-                                "code": "merge_conflict",
-                                "status_code": 409,
-                                "retried": False,
-                                "re_read": True,
-                                "current_page": latest_page,
-                            }
-                        ),
+                        content=_json_dumps(merge_payload),
                         is_error=True,
                     )
 
                 # Retry ONCE with the merged operations and fresh revision numbers.
-                write_token = await token_provider.get_token(agent_id, trigger_id, "wiki:write")
+                active_scope = "wiki:write"
+                write_token = await token_provider.get_token(agent_id, trigger_id, active_scope)
                 try:
                     retry_res = await write_client.edit_page(
                         write_token,
@@ -650,22 +967,22 @@ async def execute_write_tool_call(
                         sources=trigger_sources,
                         summary=summary,
                     )
+                    bounded_retry, _ = _truncate_page_payload({**retry_res, "merged_retry": True})
                     return ToolResultBlock(
                         tool_use_id=tool_use.id,
-                        content=_json_dumps({**retry_res, "merged_retry": True}),
+                        content=_json_dumps(bounded_retry),
                     )
                 except WriteAPIError as retry_exc:
+                    if retry_exc.status_code == 401:
+                        token_provider.invalidate_token(agent_id, trigger_id, "wiki:write")
+                    retry_payload = _format_write_api_error_payload(
+                        retry_exc,
+                        code_override=retry_exc.code or ("conflict" if retry_exc.status_code == 409 else ""),
+                        extra_fields={"retried": True},
+                    )
                     return ToolResultBlock(
                         tool_use_id=tool_use.id,
-                        content=_json_dumps(
-                            {
-                                "error": retry_exc.message,
-                                "code": retry_exc.code or ("conflict" if retry_exc.status_code == 409 else ""),
-                                "status_code": retry_exc.status_code,
-                                "retried": True,
-                                "details": retry_exc.details,
-                            }
-                        ),
+                        content=_json_dumps(retry_payload),
                         is_error=True,
                     )
 
@@ -681,7 +998,8 @@ async def execute_write_tool_call(
             folder = str(inp.get("folder") or "").strip()
             summary = str(inp.get("summary") or "").strip()
             idempotency_key = str(inp.get("idempotency_key") or "").strip() or f"trg:{trigger_id}:{tool_use.id}"
-            write_token = await token_provider.get_token(agent_id, trigger_id, "wiki:write")
+            active_scope = "wiki:write"
+            write_token = await token_provider.get_token(agent_id, trigger_id, active_scope)
             res = await write_client.create_page(
                 write_token,
                 title=title,
@@ -691,51 +1009,66 @@ async def execute_write_tool_call(
                 idempotency_key=idempotency_key,
                 sources=trigger_sources,
             )
+            bounded_create, _ = _truncate_generic_payload(res)
             return ToolResultBlock(
                 tool_use_id=tool_use.id,
-                content=_json_dumps(res),
+                content=_json_dumps(bounded_create),
             )
 
         if name == "page_history":
-            document_id = str(inp.get("document_id") or "").strip()
-            if not document_id:
-                return ToolResultBlock(
-                    tool_use_id=tool_use.id,
-                    content=_json_dumps({"error": "document_id is required"}),
-                    is_error=True,
-                )
+            document_id = _parse_document_id(inp)
             raw_limit = inp.get("limit", 20)
             limit = int(raw_limit) if isinstance(raw_limit, (int, float)) and not isinstance(raw_limit, bool) else 20
             limit = max(1, min(50, limit))
-            token = await token_provider.get_token(agent_id, trigger_id, "wiki:read")
+            active_scope = "wiki:read"
+            token = await token_provider.get_token(agent_id, trigger_id, active_scope)
             res = await write_client.page_history(token, document_id, limit=limit)
             return ToolResultBlock(
                 tool_use_id=tool_use.id,
-                content=_json_dumps(res),
+                content=_json_dumps(_truncate_history_payload(res)),
             )
 
         if name == "undo_page_change":
-            document_id = str(inp.get("document_id") or "").strip()
+            document_id = _parse_document_id(inp)
             transaction_id = str(inp.get("transaction_id") or "").strip()
-            if not document_id or not transaction_id:
+            if not transaction_id:
                 return ToolResultBlock(
                     tool_use_id=tool_use.id,
                     content=_json_dumps({"error": "document_id and transaction_id are required"}),
                     is_error=True,
                 )
-            write_token = await token_provider.get_token(agent_id, trigger_id, "wiki:write")
+            active_scope = "wiki:write"
+            write_token = await token_provider.get_token(agent_id, trigger_id, active_scope)
             res = await write_client.undo_page_change(
                 write_token,
                 document_id,
                 transaction_id,
                 sources=trigger_sources,
             )
+            bounded_undo, _ = _truncate_generic_payload(res)
             return ToolResultBlock(
                 tool_use_id=tool_use.id,
-                content=_json_dumps(res),
+                content=_json_dumps(bounded_undo),
             )
 
+    except ValueError as exc:
+        if str(exc) == "invalid document_id":
+            return ToolResultBlock(
+                tool_use_id=tool_use.id,
+                content=_json_dumps({"ok": False, "error": "invalid document_id"}),
+                is_error=True,
+            )
+        return ToolResultBlock(
+            tool_use_id=tool_use.id,
+            content=_json_dumps({"ok": False, "error": str(exc)}),
+            is_error=True,
+        )
     except WriteAPIError as exc:
+        if exc.status_code == 401:
+            if active_scope:
+                token_provider.invalidate_token(agent_id, trigger_id, active_scope)
+            else:
+                token_provider.invalidate_trigger(agent_id, trigger_id)
         logger.warning(
             "VisiWrite tool failed agent_id=%s trigger_id=%s tool=%s status=%d code=%s",
             agent_id,
@@ -744,14 +1077,7 @@ async def execute_write_tool_call(
             exc.status_code,
             exc.code,
         )
-        payload: dict[str, Any] = {
-            "error": exc.message,
-            "status_code": exc.status_code,
-        }
-        if exc.code:
-            payload["code"] = exc.code
-        if exc.details:
-            payload["details"] = exc.details
+        payload = _format_write_api_error_payload(exc)
         return ToolResultBlock(
             tool_use_id=tool_use.id,
             content=_json_dumps(payload),
@@ -765,12 +1091,41 @@ async def execute_write_tool_call(
             name,
             exc,
         )
-        err_payload: dict[str, Any] = {"error": str(exc), "code": "write_token_unavailable"}
         if isinstance(exc, AwenAPIError):
-            err_payload["status_code"] = exc.status_code
+            bounded_msg, msg_trunc = _truncate_str(exc.message or str(exc), MAX_WRITE_ERROR_MESSAGE_CHARS)
+            err_payload: dict[str, Any] = {
+                "error": bounded_msg,
+                "code": exc.code or "write_token_unavailable",
+                "status_code": exc.status_code,
+                "admin_notice": exc.admin_notice,
+            }
+            if msg_trunc:
+                err_payload["truncated"] = True
+        else:
+            bounded_msg, msg_trunc = _truncate_str(str(exc), MAX_WRITE_ERROR_MESSAGE_CHARS)
+            err_payload = {"error": bounded_msg, "code": "write_token_unavailable"}
+            if msg_trunc:
+                err_payload["truncated"] = True
         return ToolResultBlock(
             tool_use_id=tool_use.id,
             content=_json_dumps(err_payload),
+            is_error=True,
+        )
+    except httpx.HTTPError as exc:
+        logger.warning(
+            "VisiWrite HTTP error agent_id=%s trigger_id=%s tool=%s: %s",
+            agent_id,
+            trigger_id,
+            name,
+            exc,
+        )
+        bounded_msg, msg_trunc = _truncate_str(str(exc) or exc.__class__.__name__, MAX_WRITE_ERROR_MESSAGE_CHARS)
+        http_payload: dict[str, Any] = {"error": bounded_msg, "code": "write_http_error"}
+        if msg_trunc:
+            http_payload["truncated"] = True
+        return ToolResultBlock(
+            tool_use_id=tool_use.id,
+            content=_json_dumps(http_payload),
             is_error=True,
         )
     except Exception as exc:

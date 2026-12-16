@@ -270,13 +270,23 @@ def effective_allowed_tools(profile: dict[str, Any], *, proactive_mode: str = ""
     return frozenset(allowed)
 
 
-def build_exposed_tools(profile: dict[str, Any], *, proactive_mode: str = "") -> list[ToolSpec]:
+def build_exposed_tools(
+    profile: dict[str, Any],
+    *,
+    proactive_mode: str = "",
+    write_enabled: bool = False,
+) -> list[ToolSpec]:
     """Return deterministically sorted ToolSpecs filtered by `profile.allowed_tools`.
 
+    VisiWrite tools are only included when `write_enabled=True` (i.e. `AWEN_WRITE_URL` is configured).
     Deterministic ordering keeps the system+tools prefix byte-stable for prompt caching.
     """
     allowed = effective_allowed_tools(profile, proactive_mode=proactive_mode)
-    specs = [spec for name, spec in ALL_TOOL_SPECS.items() if name in allowed]
+    specs = [
+        spec
+        for name, spec in ALL_TOOL_SPECS.items()
+        if name in allowed and (write_enabled or name not in WRITE_TOOL_SPECS)
+    ]
     specs.sort(key=lambda s: s.name)
     return specs
 

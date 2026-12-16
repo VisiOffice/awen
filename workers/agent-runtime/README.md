@@ -70,8 +70,8 @@ When `AWEN_WRITE_URL` is configured, hosted agents can search, read, edit, creat
 
 ### Environment variables
 
-- `AWEN_WRITE_URL`: Base URL of the VisiWrite server (e.g. `https://write.example.com`). When unset, VisiWrite tool calls return a clear error without crashing the turn.
-- `AWEN_PUBLIC_URL`: Public Awen base URL (e.g. `https://awen.example.com`) used to construct source message URLs (`{AWEN_PUBLIC_URL}/channels/{channel_id}/messages/{message_id}`). Falls back to `AWEN_URL` if unset.
+- `AWEN_WRITE_URL`: Base URL of the VisiWrite server (e.g. `https://write.example.com`). When unset, VisiWrite tools and wiki editorial rules are omitted from the model prompt/tool list, and direct tool calls return a clear error without crashing the turn.
+- `AWEN_PUBLIC_URL`: Public Awen base URL (e.g. `https://awen.example.com`) used to construct source message URLs (`{AWEN_PUBLIC_URL}/{workspace_slug}/c/{channel_name}?msg={message_id}[&thread={thread_root_id}]`). Falls back to `AWEN_URL` if unset.
 
 ### Token scopes and caching
 
@@ -82,7 +82,7 @@ When `AWEN_WRITE_URL` is configured, hosted agents can search, read, edit, creat
 ### Tool policy & behavior
 
 - **Safe default (`allowed_tools == null`):** `search_pages` (calls `GET /api/wiki/search`, summaries first) and `read_page` (calls `GET /api/documents/{id}/blocks`, Markdown blocks with IDs and revisions).
-- **Opt-in (`profile.allowed_tools`):** `edit_page` (`POST /api/documents/{id}/agent/edit`), `create_page` (`POST /api/wiki/pages`), `page_history` (`GET /api/documents/{id}/history`), and `undo_page_change` (`POST /api/documents/{id}/undo`, limited to the agent's own transactions). Mutating VisiWrite tools are also withheld during proactive `suggest` mode.
+- **Opt-in (`profile.allowed_tools`):** `edit_page` (`POST /api/documents/{id}/agent/edit`), `create_page` (`POST /api/wiki/pages`), `page_history` (`GET /api/documents/{id}/history`), and `undo_page_change` (`POST /api/documents/{id}/undo`, limited to the agent's own transactions). Mutating VisiWrite tools are also withheld during proactive `suggest` mode. Note: `send_mode="draft"` governs chat replies, while explicit opt-in Write tools (`edit_page`/`create_page`) apply reversible VisiWrite edits directly (recorded in page history and undoable via `undo_page_change` or VisiWrite UI).
 - **Conflict handling on `edit_page`:**
   - `replace` and `insert_after` require block revisions from `read_page` (alongside `append`).
   - On `409 stale_revision`, the runtime re-reads the page's blocks, rebases the operations only when every target block still exists and every `replace.find` still matches uniquely (never blind-overwriting), and retries **once**.
