@@ -428,7 +428,7 @@ draft_error_status :: proc(serr: string) -> int {
 
 // Handles POST /v1/agents/me/drafts (and POST /v1/agents/:id/drafts when :id matches caller).
 @(private)
-handle_agent_drafts_route :: proc(srv: ^Server, req: Http_Request, actor: protocol.Actor, segs: []string) -> Http_Response {
+handle_agent_drafts_route :: proc(srv: ^Server, req: Http_Request, actor: protocol.Actor, segs: []string, via_hosted_runtime := false) -> Http_Response {
 	if len(segs) == 4 && segs[3] == "drafts" && req.method == "POST" {
 		target := segs[2]
 		if target != "me" && target != actor.id {
@@ -449,6 +449,9 @@ handle_agent_drafts_route :: proc(srv: ^Server, req: Http_Request, actor: protoc
 		draft, evt, serr := store_create_draft(&srv.store, actor, b.channel_id, b.body, b.thread_root_id)
 		if serr != "" {
 			return json_error(draft_error_status(serr), serr)
+		}
+		if via_hosted_runtime {
+			audit_runtime_draft_create(srv, actor, draft)
 		}
 		hub_broadcast_event_to_channel_members(srv, evt)
 		return json_response(201, draft)
