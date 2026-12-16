@@ -96,7 +96,7 @@ store_create_draft :: proc(
 	}
 
 	now := protocol.now_unix()
-	is_proactive, pro_err := check_proactive_post_allowed_locked(s, actor, ch.id, explicit_proactive, now)
+	is_proactive, pro_err := check_proactive_post_allowed_locked(s, actor, ch.id, explicit_proactive, now, for_draft = true)
 	if pro_err != "" {
 		return {}, {}, pro_err
 	}

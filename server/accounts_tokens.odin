@@ -553,9 +553,9 @@ store_derive_write_token_context :: proc(
 		}
 	}
 
-	// Scheduled variant: automation_run (and proactive channel_activity without a single asker).
+	// Scheduled variant: automation_run, channel_activity, and sync_ended (no single asking human).
 	// Sends NO sub and NO personal; channels is scoped strictly to the trigger's non-DM, non-archived channel.
-	if tr.kind == "automation_run" || tr.kind == "channel_activity" {
+	if tr.kind == "automation_run" || tr.kind == "channel_activity" || tr.kind == "sync_ended" {
 		ch_list := make([dynamic]string, 0, 1, allocator)
 		if trigger_ch.archived_at == 0 && (trigger_ch.kind == "public" || trigger_ch.kind == "private") {
 			append(&ch_list, strings.clone(trigger_ch.id, allocator))
@@ -611,6 +611,23 @@ store_derive_write_token_context :: proc(
 			}
 		}
 		asker_actor_id = sug.resolved_by
+	case "sync_mention":
+		if tr.transcript_id == "" {
+			return {}, Write_Token_Error{
+				http_status = 400,
+				code        = "trigger_missing_transcript",
+				message     = "trigger has no source transcript segment",
+			}
+		}
+		seg, seg_ok := find_sync_transcript_by_id_locked(s, tr.transcript_id)
+		if !seg_ok || seg.speaker_actor_id == "" {
+			return {}, Write_Token_Error{
+				http_status = 404,
+				code        = "trigger_transcript_not_found",
+				message     = "trigger source transcript segment not found",
+			}
+		}
+		asker_actor_id = seg.speaker_actor_id
 	case:
 		return {}, Write_Token_Error{
 			http_status = 400,

@@ -1482,6 +1482,7 @@ handle_jams_route :: proc(srv: ^Server, req: Http_Request, actor: protocol.Actor
 				return json_error(404, serr)
 			}
 			hub_broadcast_event_to_channel_members(srv, evt)
+			server_notify_triggers_for_seq(srv, evt.seq)
 			return json_response(200, jam)
 		}
 	case "transcripts":
@@ -1528,6 +1529,7 @@ handle_jams_route :: proc(srv: ^Server, req: Http_Request, actor: protocol.Actor
 				return json_response(200, tr)
 			}
 			hub_broadcast_event_to_channel_members(srv, evt)
+			server_notify_triggers_for_seq(srv, evt.seq)
 			return json_response(201, tr)
 		}
 	}
@@ -1574,6 +1576,7 @@ handle_livekit_webhook :: proc(srv: ^Server, req: Http_Request) -> Http_Response
 	case "room_finished":
 		if _, evt, found := store_end_jam_by_room(&srv.store, wh.room.name); found {
 			hub_broadcast_event_to_channel_members(srv, evt)
+			server_notify_triggers_for_seq(srv, evt.seq)
 		}
 	case "participant_joined", "participant_left":
 		if jam, found := store_find_active_jam_by_room(&srv.store, wh.room.name); found {

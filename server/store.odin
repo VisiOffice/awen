@@ -104,10 +104,13 @@ Store :: struct {
 	agent_channel_autonomy:  map[string]protocol.Agent_Channel_Autonomy, // key: "<agent_actor_id>:<channel_id>"
 	agent_proactive_posts:   [dynamic]Proactive_Post_Record,
 	proactive_batches:       map[string]Proactive_Activity_Batch, // key: "<agent_actor_id>:<channel_id>"
-	proactive_noise_budget:  int,
-	proactive_debounce_secs: i64,
-	suggestion_ttl_secs:     i64,
-	events:                [dynamic]protocol.Event,
+	proactive_noise_budget:   int,
+	proactive_debounce_secs:  i64,
+	suggestion_ttl_secs:      i64,
+	sync_mention_windows:     map[string]Sync_Mention_Window, // key: "<agent_actor_id>:<jam_id>"
+	sync_mention_dedupe_secs: i64,
+	sync_mention_fold_secs:   i64,
+	events:                   [dynamic]protocol.Event,
 }
 
 store_init :: proc(s: ^Store, database_url := "") -> (err_msg: string) {
@@ -151,6 +154,7 @@ store_init :: proc(s: ^Store, database_url := "") -> (err_msg: string) {
 	s.agent_trigger_dedup = make(map[string]string)
 	s.trigger_max_hops = DEFAULT_TRIGGER_MAX_HOPS
 	init_proactive_store(s)
+	init_sync_agents_store(s)
 	s.events = make([dynamic]protocol.Event)
 
 	if database_url != "" {
@@ -219,6 +223,7 @@ store_destroy :: proc(s: ^Store) {
 	delete(s.agent_trigger_order)
 	delete(s.agent_trigger_dedup)
 	destroy_proactive_store(s)
+	destroy_sync_agents_store(s)
 	delete(s.events)
 }
 
@@ -1795,7 +1800,7 @@ store_get_active_jam :: proc(
 	}
 	for _, existing in s.jams {
 		if existing.channel_id == channel_id && existing.status == "active" {
-			return existing, true, ""
+			return hydrate_jam_locked(s, existing), true, ""
 		}
 	}
 	return {}, false, ""
@@ -1823,7 +1828,7 @@ store_start_or_join_jam :: proc(
 	for _, existing in s.jams {
 		if existing.channel_id == channel_id && existing.status == "active" {
 			record_jam_participant_locked(s, existing.id, actor.id)
-			return existing, false, {}, ""
+			return hydrate_jam_locked(s, existing), false, {}, ""
 		}
 	}
 
@@ -1852,8 +1857,9 @@ store_start_or_join_jam :: proc(
 		}
 	}
 
-	evt = append_event_locked(s, ch.workspace_id, ch.id, actor.id, "jam.started", jam)
-	return jam, true, evt, ""
+	hydrated := hydrate_jam_locked(s, jam)
+	evt = append_event_locked(s, ch.workspace_id, ch.id, actor.id, "jam.started", hydrated)
+	return hydrated, true, evt, ""
 }
 
 store_end_jam_by_room :: proc(s: ^Store, livekit_room: string) -> (jam: protocol.Jam, evt: protocol.Event, found: bool) {
@@ -1874,8 +1880,10 @@ store_end_jam_by_room :: proc(s: ^Store, livekit_room: string) -> (jam: protocol
 					{updated.id, fmt.tprintf("%d", updated.ended_at)},
 				)
 			}
-			evt = append_event_locked(s, updated.workspace_id, updated.channel_id, updated.started_by, "jam.ended", updated)
-			return updated, evt, true
+			hydrated := hydrate_jam_locked(s, updated)
+			evt = append_event_locked(s, updated.workspace_id, updated.channel_id, updated.started_by, "jam.ended", hydrated)
+			evaluate_sync_ended_triggers_locked(s, updated, evt.seq)
+			return hydrated, evt, true
 		}
 	}
 	return {}, {}, false
@@ -1886,7 +1894,7 @@ store_find_active_jam_by_room :: proc(s: ^Store, livekit_room: string) -> (jam: 
 	defer sync.mutex_unlock(&s.mu)
 	for _, j in s.jams {
 		if j.livekit_room == livekit_room && j.status == "active" {
-			return j, true
+			return hydrate_jam_locked(s, j), true
 		}
 	}
 	return {}, false
@@ -1912,8 +1920,11 @@ store_end_jam :: proc(
 	if !cok || !can_access_channel_locked(s, actor, ch) {
 		return {}, {}, "jam not found"
 	}
+	was_active := j.status == "active"
 	j.status = "ended"
-	j.ended_at = protocol.now_unix()
+	if j.ended_at == 0 {
+		j.ended_at = protocol.now_unix()
+	}
 	j.transcribing = false
 	s.jams[jam_id] = j
 
@@ -1927,8 +1938,12 @@ store_end_jam :: proc(
 		}
 	}
 
-	evt = append_event_locked(s, j.workspace_id, j.channel_id, actor.id, "jam.ended", j)
-	return j, evt, ""
+	hydrated := hydrate_jam_locked(s, j)
+	evt = append_event_locked(s, j.workspace_id, j.channel_id, actor.id, "jam.ended", hydrated)
+	if was_active {
+		evaluate_sync_ended_triggers_locked(s, j, evt.seq)
+	}
+	return hydrated, evt, ""
 }
 
 store_list_jam_transcripts :: proc(

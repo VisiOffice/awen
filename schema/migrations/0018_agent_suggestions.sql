@@ -55,9 +55,22 @@ CREATE INDEX IF NOT EXISTS idx_agent_proactive_posts_agent_channel_day
     ON agent_proactive_posts (agent_actor_id, channel_id, created_at DESC);
 
 -- Extend agent_triggers to support debounced `channel_activity` triggers and link `suggestion_id`.
-ALTER TABLE agent_triggers DROP CONSTRAINT IF EXISTS agent_triggers_kind_check;
-ALTER TABLE agent_triggers ADD CONSTRAINT agent_triggers_kind_check
-    CHECK (kind IN ('mention', 'dm', 'thread_reply', 'suggestion_accepted', 'automation_run', 'channel_activity'));
+-- Guarded so re-running migrations on startup never narrows a constraint already widened by a later migration.
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint c
+        JOIN pg_class t ON t.oid = c.conrelid
+        WHERE t.relname = 'agent_triggers'
+          AND c.conname = 'agent_triggers_kind_check'
+          AND pg_get_constraintdef(c.oid) LIKE '%channel_activity%'
+    ) THEN
+        ALTER TABLE agent_triggers DROP CONSTRAINT IF EXISTS agent_triggers_kind_check;
+        ALTER TABLE agent_triggers ADD CONSTRAINT agent_triggers_kind_check
+            CHECK (kind IN ('mention', 'dm', 'thread_reply', 'suggestion_accepted', 'automation_run', 'channel_activity'));
+    END IF;
+END $$;
 
 ALTER TABLE agent_triggers
     ADD COLUMN IF NOT EXISTS suggestion_id TEXT REFERENCES agent_suggestions(id) ON DELETE SET NULL;

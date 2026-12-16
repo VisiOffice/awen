@@ -70,7 +70,7 @@ store_list_runtime_active_jams :: proc(
 		if workspace_id != "" && j.workspace_id != workspace_id {
 			continue
 		}
-		append(&out, j)
+		append(&out, hydrate_jam_locked(s, j, allocator))
 	}
 	slice.sort_by(out[:], proc(a, b: protocol.Jam) -> bool {
 		if a.started_at != b.started_at {
@@ -100,7 +100,7 @@ store_get_jam_for_runtime :: proc(
 	if workspace_hint != "" && j.workspace_id != workspace_hint {
 		return {}, 403, "forbidden: sync does not belong to requested workspace"
 	}
-	return j, 200, ""
+	return hydrate_jam_locked(s, j), 200, ""
 }
 
 store_set_jam_transcribing :: proc(
@@ -133,7 +133,7 @@ store_set_jam_transcribing :: proc(
 		// Idempotent teardown when worker disconnects after Sync ended.
 		j.transcribing = false
 		s.jams[jam_id] = j
-		return j, nil, false, false, 200, ""
+		return hydrate_jam_locked(s, j), nil, false, false, 200, ""
 	}
 
 	changed = j.transcribing != transcribing
@@ -144,7 +144,7 @@ store_set_jam_transcribing :: proc(
 		restrict_members = true
 		member_actor_ids = collect_channel_member_ids_locked(s, ch.id, context.temp_allocator)
 	}
-	return j, member_actor_ids, restrict_members, changed, 200, ""
+	return hydrate_jam_locked(s, j), member_actor_ids, restrict_members, changed, 200, ""
 }
 
 @(private)
@@ -194,7 +194,9 @@ persist_final_transcript_locked :: proc(
 			},
 		)
 	}
-	return append_event_locked(s, j.workspace_id, j.channel_id, event_actor_id, "jam.transcript", tr)
+	evt := append_event_locked(s, j.workspace_id, j.channel_id, event_actor_id, "jam.transcript", tr)
+	evaluate_sync_transcript_triggers_locked(s, j, tr, evt.seq)
+	return evt
 }
 
 // Service-authenticated transcript ingestion (Authorization: Bearer <AWEN_RUNTIME_SECRET>, no X-Awen-Act-As).
@@ -454,24 +456,26 @@ hub_broadcast_jam_transcribing :: proc(
 	restrict_members := false,
 ) {
 	Jam_Transcribing_Ephemeral :: struct {
-		op:           string       `json:"op"`,
-		type:         string       `json:"type"`,
-		channel_id:   string       `json:"channel_id"`,
-		jam_id:       string       `json:"jam_id"`,
-		transcribing: bool         `json:"transcribing"`,
-		payload:      protocol.Jam `json:"payload"`,
-		ts:           i64          `json:"ts"`,
+		op:                  string       `json:"op"`,
+		type:                string       `json:"type"`,
+		channel_id:          string       `json:"channel_id"`,
+		jam_id:              string       `json:"jam_id"`,
+		transcribing:        bool         `json:"transcribing"`,
+		listening_agent_ids: []string     `json:"listening_agent_ids,omitempty"`,
+		payload:             protocol.Jam `json:"payload"`,
+		ts:                  i64          `json:"ts"`,
 	}
 
 	data, err := json.marshal(
 		Jam_Transcribing_Ephemeral{
-			op           = "ephemeral",
-			type         = "jam.transcribing",
-			channel_id   = jam.channel_id,
-			jam_id       = jam.id,
-			transcribing = jam.transcribing,
-			payload      = jam,
-			ts           = protocol.now_unix(),
+			op                  = "ephemeral",
+			type                = "jam.transcribing",
+			channel_id          = jam.channel_id,
+			jam_id              = jam.id,
+			transcribing        = jam.transcribing,
+			listening_agent_ids = jam.listening_agent_ids,
+			payload             = jam,
+			ts                  = protocol.now_unix(),
 		},
 		allocator = context.temp_allocator,
 	)
@@ -717,6 +721,7 @@ handle_runtime_jam_transcript :: proc(srv: ^Server, req: Http_Request, jam_id: s
 		return json_response(200, tr)
 	}
 	hub_broadcast_event_to_channel_members(srv, evt)
+	server_notify_triggers_for_seq(srv, evt.seq)
 	return json_response(201, tr)
 }
 
