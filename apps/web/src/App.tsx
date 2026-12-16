@@ -52,6 +52,11 @@ import { AdminModal } from "./components/AdminModal";
 import { AgentDraftCard } from "./components/AgentDraftCard";
 import { AgentProfileCard } from "./components/AgentProfileCard";
 import { AgentSettingsModal } from "./components/AgentSettingsModal";
+import {
+  AcceptedSuggestionBanner,
+  AgentSuggestionCard,
+  type AcceptedSuggestionNotice,
+} from "./components/AgentSuggestionCard";
 import { AuthScreen } from "./components/AuthScreen";
 import { ChannelDetailsDrawer, type ChannelDetailsTab } from "./components/ChannelDetailsDrawer";
 import { CustomEmojiModal } from "./components/CustomEmojiModal";
@@ -108,6 +113,7 @@ import type {
   AgentProfile,
   AgentStatus,
   AgentStatusState,
+  AgentSuggestion,
   Attachment,
   AuthSessionResponse,
   AwenEvent,
@@ -302,6 +308,10 @@ export function App() {
   const [pausedAgentIds, setPausedAgentIds] = useState<Set<string>>(() => new Set());
   const [agentProfilesById, setAgentProfilesById] = useState<Record<string, AgentProfile>>({});
   const [draftsByChannel, setDraftsByChannel] = useState<Record<string, AgentDraft[]>>({});
+  const [suggestionsByChannel, setSuggestionsByChannel] = useState<Record<string, AgentSuggestion[]>>({});
+  const [acceptedSuggestionsByChannel, setAcceptedSuggestionsByChannel] = useState<
+    Record<string, AcceptedSuggestionNotice[]>
+  >({});
   const [agentStatusesByChannel, setAgentStatusesByChannel] = useState<
     Record<string, Record<string, AgentStatus>>
   >({});
@@ -982,6 +992,8 @@ export function App() {
         setPausedAgentIds(new Set(presenceRes.paused_agent_ids ?? []));
         setAgentProfilesById({});
         setDraftsByChannel({});
+        setSuggestionsByChannel({});
+        setAcceptedSuggestionsByChannel({});
         setAgentStatusesByChannel({});
 
         // Hydrate agent profiles in background for role lines, autonomy pills, and settings
@@ -1104,6 +1116,9 @@ export function App() {
         const draftsPromise = api!
           .listChannelDrafts(activeChannelId)
           .catch(() => ({ drafts: [] as AgentDraft[] }));
+        const suggestionsPromise = api!
+          .listChannelSuggestions(activeChannelId)
+          .catch(() => ({ suggestions: [] as AgentSuggestion[] }));
         const statusesPromise = api!
           .listChannelAgentStatuses(activeChannelId)
           .catch(() => ({ statuses: [] as AgentStatus[] }));
@@ -1150,10 +1165,11 @@ export function App() {
           hasMore = Boolean(msgRes.has_more);
         }
 
-        const [jamRes, pinRes, draftsRes, statusesRes] = await Promise.all([
+        const [jamRes, pinRes, draftsRes, suggestionsRes, statusesRes] = await Promise.all([
           jamPromise,
           pinPromise,
           draftsPromise,
+          suggestionsPromise,
           statusesPromise,
         ]);
         if (cancelled) return;
@@ -1164,6 +1180,10 @@ export function App() {
         setMessagesByChannel((prev) => ({ ...prev, [activeChannelId]: msgs }));
         setPinsByChannel((prev) => ({ ...prev, [activeChannelId]: pinRes.pins ?? [] }));
         setDraftsByChannel((prev) => ({ ...prev, [activeChannelId]: draftsRes.drafts ?? [] }));
+        setSuggestionsByChannel((prev) => ({
+          ...prev,
+          [activeChannelId]: (suggestionsRes.suggestions ?? []).filter((s) => s.state === "pending"),
+        }));
         setAgentStatusesByChannel((prev) => {
           const map: Record<string, AgentStatus> = {};
           for (const st of statusesRes.statuses ?? []) {
@@ -1384,6 +1404,19 @@ export function App() {
 
         case "message.created": {
           const msg = payload as Message;
+          if (msg.channel_id && msg.author_id) {
+            setAcceptedSuggestionsByChannel((prev) => {
+              const list = prev[msg.channel_id];
+              if (!list || list.length === 0) return prev;
+              const filtered = list.filter(
+                (n) =>
+                  n.agent_actor_id !== msg.author_id ||
+                  (n.thread_root_id && msg.thread_root_id && n.thread_root_id !== msg.thread_root_id),
+              );
+              if (filtered.length === list.length) return prev;
+              return { ...prev, [msg.channel_id]: filtered };
+            });
+          }
           if (msg.client_nonce && msg.client_nonce.startsWith("sched:")) {
             const schedId = msg.client_nonce.slice("sched:".length);
             setScheduledMessages((prev) => prev.filter((sm) => sm.id !== schedId));
@@ -1729,6 +1762,17 @@ export function App() {
             );
             return { ...prev, [d.channel_id]: next };
           });
+          setAcceptedSuggestionsByChannel((prev) => {
+            const list = prev[d.channel_id];
+            if (!list || list.length === 0) return prev;
+            const filtered = list.filter(
+              (n) =>
+                n.agent_actor_id !== d.agent_actor_id ||
+                (n.thread_root_id && d.thread_root_id && n.thread_root_id !== d.thread_root_id),
+            );
+            if (filtered.length === list.length) return prev;
+            return { ...prev, [d.channel_id]: filtered };
+          });
           break;
         }
 
@@ -1740,6 +1784,45 @@ export function App() {
             if (!list) return prev;
             return { ...prev, [d.channel_id]: list.filter((x) => x.id !== d.id) };
           });
+          break;
+        }
+
+        case "agent.suggestion": {
+          const sug = payload as AgentSuggestion;
+          if (!sug?.id || !sug.channel_id || sug.state !== "pending") break;
+          setSuggestionsByChannel((prev) => {
+            const list = prev[sug.channel_id] ?? [];
+            const next = [...list.filter((x) => x.id !== sug.id), sug].sort((a, b) =>
+              a.created_at !== b.created_at ? a.created_at - b.created_at : a.id.localeCompare(b.id),
+            );
+            return { ...prev, [sug.channel_id]: next };
+          });
+          break;
+        }
+
+        case "agent.suggestion_resolved": {
+          const sug = payload as AgentSuggestion;
+          if (!sug?.id || !sug.channel_id) break;
+          setSuggestionsByChannel((prev) => {
+            const list = prev[sug.channel_id];
+            if (!list) return prev;
+            return { ...prev, [sug.channel_id]: list.filter((x) => x.id !== sug.id) };
+          });
+          if (sug.state === "accepted" && sug.summary) {
+            setAcceptedSuggestionsByChannel((prev) => {
+              const list = prev[sug.channel_id] ?? [];
+              if (list.some((n) => n.id === sug.id)) return prev;
+              const notice: AcceptedSuggestionNotice = {
+                id: sug.id,
+                channel_id: sug.channel_id,
+                thread_root_id: sug.thread_root_id || undefined,
+                agent_actor_id: sug.agent_actor_id,
+                summary: sug.summary,
+                accepted_at: sug.resolved_at || Math.floor(Date.now() / 1000),
+              };
+              return { ...prev, [sug.channel_id]: [...list, notice] };
+            });
+          }
           break;
         }
 
@@ -3413,6 +3496,22 @@ export function App() {
   const activeThreadDrafts = openThreadRoot
     ? activeChannelAllDrafts.filter((d) => d.thread_root_id === openThreadRoot.id)
     : [];
+  const activeChannelAllSuggestions = (suggestionsByChannel[activeChannelId] ?? []).filter(
+    (s) => s.state === "pending",
+  );
+  const activeTimelineSuggestions = activeChannelAllSuggestions.filter(
+    (s) => !s.thread_root_id || s.thread_root_id !== openThreadRoot?.id,
+  );
+  const activeThreadSuggestions = openThreadRoot
+    ? activeChannelAllSuggestions.filter((s) => s.thread_root_id === openThreadRoot.id)
+    : [];
+  const activeChannelAcceptedSuggestions = acceptedSuggestionsByChannel[activeChannelId] ?? [];
+  const activeTimelineAcceptedSuggestions = activeChannelAcceptedSuggestions.filter(
+    (n) => !n.thread_root_id || n.thread_root_id !== openThreadRoot?.id,
+  );
+  const activeThreadAcceptedSuggestions = openThreadRoot
+    ? activeChannelAcceptedSuggestions.filter((n) => n.thread_root_id === openThreadRoot.id)
+    : [];
   const isAgentStatusVisible = (st: AgentStatus) => {
     if (st.state === "idle") return false;
     if (actorsById[st.actor_id]?.status === "revoked") return false;
@@ -3515,6 +3614,53 @@ export function App() {
     setDraftsByChannel((prev) => ({
       ...prev,
       [discarded.channel_id]: (prev[discarded.channel_id] ?? []).filter((d) => d.id !== discarded.id),
+    }));
+  }
+
+  async function handleAcceptSuggestion(suggestion: AgentSuggestion) {
+    if (!api) return;
+    const res = await api.acceptSuggestion(suggestion.id);
+    const resolved = res.suggestion ?? suggestion;
+    setSuggestionsByChannel((prev) => ({
+      ...prev,
+      [resolved.channel_id]: (prev[resolved.channel_id] ?? []).filter((s) => s.id !== resolved.id),
+    }));
+    setAcceptedSuggestionsByChannel((prev) => {
+      const list = prev[resolved.channel_id] ?? [];
+      if (list.some((n) => n.id === resolved.id)) return prev;
+      const notice: AcceptedSuggestionNotice = {
+        id: resolved.id,
+        channel_id: resolved.channel_id,
+        thread_root_id: resolved.thread_root_id || undefined,
+        agent_actor_id: resolved.agent_actor_id,
+        summary: resolved.summary || suggestion.summary,
+        accepted_at: resolved.resolved_at || Math.floor(Date.now() / 1000),
+      };
+      return { ...prev, [resolved.channel_id]: [...list, notice] };
+    });
+  }
+
+  async function handleDismissSuggestion(suggestion: AgentSuggestion) {
+    if (!api) return;
+    const dismissed = await api.dismissSuggestion(suggestion.id);
+    const chId = dismissed.channel_id || suggestion.channel_id;
+    setSuggestionsByChannel((prev) => ({
+      ...prev,
+      [chId]: (prev[chId] ?? []).filter((s) => s.id !== suggestion.id),
+    }));
+  }
+
+  function handleStaleSuggestion(suggestionId: string, channelId: string) {
+    setSuggestionsByChannel((prev) => ({
+      ...prev,
+      [channelId]: (prev[channelId] ?? []).filter((s) => s.id !== suggestionId),
+    }));
+  }
+
+  function handleDismissAcceptedSuggestion(suggestionId: string, channelId: string) {
+    setAcceptedSuggestionsByChannel((prev) => ({
+      ...prev,
+      [channelId]: (prev[channelId] ?? []).filter((n) => n.id !== suggestionId),
     }));
   }
 
@@ -4458,7 +4604,10 @@ export function App() {
               </button>
             </div>
           )}
-          {activeMessages.length === 0 && activeTimelineDrafts.length === 0 ? (
+          {activeMessages.length === 0 &&
+          activeTimelineDrafts.length === 0 &&
+          activeTimelineSuggestions.length === 0 &&
+          activeTimelineAcceptedSuggestions.length === 0 ? (
             <div className="empty-state">
               <h3>Welcome to {activeChannel?.kind === "dm" ? activeChannel.name : `#${activeChannel?.name ?? "awen"}`}</h3>
               <p>
@@ -4494,7 +4643,8 @@ export function App() {
                   !isUnreadDivider &&
                   !isPinned &&
                   !isBroadcast &&
-                  !msg.approval,
+                  !msg.approval &&
+                  !msg.proactive,
               );
 
               return (
@@ -4588,6 +4738,14 @@ export function App() {
                           )}
                           <span className="message-time">{formatTime(msg.created_at)}</span>
                           {msg.edited_at ? <span className="message-time">(edited)</span> : null}
+                          {msg.proactive && (
+                            <span
+                              className="proactive-pill"
+                              title="Posted proactively by this agent without being mentioned"
+                            >
+                              unprompted
+                            </span>
+                          )}
                           {msg.approval && (
                             <span className="approval-pill" title="Approved from an agent draft">
                               <CheckCircle2 size={10} />
@@ -4833,6 +4991,56 @@ export function App() {
                       setOpenThreadId(null);
                     }
                   }}
+                />
+              ))}
+            </div>
+          )}
+          {(activeTimelineSuggestions.length > 0 || activeTimelineAcceptedSuggestions.length > 0) && (
+            <div className="drafts-stack">
+              {activeTimelineSuggestions.map((s) => (
+                <AgentSuggestionCard
+                  key={s.id}
+                  suggestion={s}
+                  agent={actorsById[s.agent_actor_id]}
+                  canResolve={me?.kind !== "agent"}
+                  showThreadLink={Boolean(s.thread_root_id)}
+                  currentHandle={me?.handle}
+                  knownHandles={knownHandles}
+                  knownChannels={knownChannels}
+                  customEmojiMap={customEmojiMap}
+                  onAccept={handleAcceptSuggestion}
+                  onDismiss={handleDismissSuggestion}
+                  onStale={handleStaleSuggestion}
+                  onInspectAgent={(actorId) => setInspectingAgentId(actorId)}
+                  onOpenThread={(rootId) => {
+                    setJoinedJam(null);
+                    setDetailsTab(null);
+                    setOpenThreadId(rootId);
+                  }}
+                  onMentionClick={(handle) => {
+                    const target = actors.find((a) => a.handle.toLowerCase() === handle);
+                    if (target?.kind === "agent") {
+                      setInspectingAgentId(target.id);
+                    } else if (target && target.id !== me?.id) {
+                      void openDirectMessage(target);
+                    }
+                  }}
+                  onChannelClick={(chName) => {
+                    const target = channels.find((c) => c.name.toLowerCase() === chName);
+                    if (target) {
+                      setActiveChannelId(target.id);
+                      setOpenThreadId(null);
+                    }
+                  }}
+                />
+              ))}
+              {activeTimelineAcceptedSuggestions.map((n) => (
+                <AcceptedSuggestionBanner
+                  key={n.id}
+                  notice={n}
+                  agent={actorsById[n.agent_actor_id]}
+                  onDismissNotice={handleDismissAcceptedSuggestion}
+                  onInspectAgent={(actorId) => setInspectingAgentId(actorId)}
                 />
               ))}
             </div>
@@ -5298,6 +5506,8 @@ export function App() {
           actorsById={actorsById}
           reactionsByMsg={reactionsByMsg}
           pendingDrafts={activeThreadDrafts}
+          pendingSuggestions={activeThreadSuggestions}
+          acceptedSuggestions={activeThreadAcceptedSuggestions}
           agentStatuses={activeThreadAgentStatuses}
           meId={me?.id}
           meKind={me?.kind}
@@ -5307,6 +5517,10 @@ export function App() {
           canModerate={isWorkspaceAdmin}
           onSendDraft={handleSendAgentDraft}
           onDiscardDraft={handleDiscardAgentDraft}
+          onAcceptSuggestion={handleAcceptSuggestion}
+          onDismissSuggestion={handleDismissSuggestion}
+          onStaleSuggestion={handleStaleSuggestion}
+          onDismissAcceptedSuggestion={handleDismissAcceptedSuggestion}
           onInspectAgent={(actorId) => setInspectingAgentId(actorId)}
           draft={getDraftText(drafts, threadDraftKey(openThreadRoot.id))}
           onDraftChange={(rootId, text) => setDraftForKey(threadDraftKey(rootId), text)}

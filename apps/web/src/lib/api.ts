@@ -1,6 +1,8 @@
 import type {
   ActivityItem,
   Actor,
+  AgentAutonomy,
+  AgentAutonomyListResponse,
   AgentAutomation,
   AgentAutomationCreate,
   AgentAutomationPatch,
@@ -10,6 +12,7 @@ import type {
   AgentProfile,
   AgentProfilePatch,
   AgentStatus,
+  AgentSuggestion,
   Attachment,
   AuditLogEntry,
   AuthSessionResponse,
@@ -17,6 +20,7 @@ import type {
   BookmarkItem,
   BootstrapResponse,
   Channel,
+  ChannelAutonomyResponse,
   ChannelMemberInfo,
   ChannelNotifLevel,
   ChannelNotifPref,
@@ -34,6 +38,7 @@ import type {
   Reminder,
   ScheduledMessage,
   SearchHit,
+  SuggestionAcceptResponse,
   ThreadSummary,
   UploadResponse,
   Workspace,
@@ -41,6 +46,16 @@ import type {
 
 /** Fired on window when a cookie session gets 401: Accounts or the server ended it. */
 export const SIGNED_OUT_EVENT = "awen:signed-out";
+
+export class AwenApiError extends Error {
+  readonly status: number;
+
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = "AwenApiError";
+    this.status = status;
+  }
+}
 
 export class AwenApi {
   readonly baseUrl: string;
@@ -74,9 +89,16 @@ export class AwenApi {
     }
 
     const text = await res.text();
-    const parsed = text ? JSON.parse(text) : {};
+    let parsed: { error?: string } = {};
+    if (text) {
+      try {
+        parsed = JSON.parse(text);
+      } catch {
+        parsed = { error: text };
+      }
+    }
     if (!res.ok) {
-      throw new Error(parsed?.error || `HTTP ${res.status}`);
+      throw new AwenApiError(res.status, parsed?.error || `HTTP ${res.status}`);
     }
     return parsed as T;
   }
@@ -218,6 +240,58 @@ export class AwenApi {
 
   discardDraft(draftId: string) {
     return this.request<AgentDraft>("POST", `/v1/drafts/${draftId}/discard`, {});
+  }
+
+  listChannelSuggestions(channelId: string) {
+    return this.request<{ suggestions: AgentSuggestion[] }>(
+      "GET",
+      `/v1/channels/${channelId}/suggestions`,
+    );
+  }
+
+  acceptSuggestion(suggestionId: string) {
+    return this.request<SuggestionAcceptResponse>(
+      "POST",
+      `/v1/suggestions/${suggestionId}/accept`,
+      {},
+    );
+  }
+
+  dismissSuggestion(suggestionId: string) {
+    return this.request<AgentSuggestion>(
+      "POST",
+      `/v1/suggestions/${suggestionId}/dismiss`,
+      {},
+    );
+  }
+
+  listAgentAutonomy(actorId: string) {
+    return this.request<AgentAutonomyListResponse>(
+      "GET",
+      `/v1/agents/${actorId}/autonomy`,
+    );
+  }
+
+  getAgentChannelAutonomy(actorId: string, channelId: string) {
+    return this.request<ChannelAutonomyResponse>(
+      "GET",
+      `/v1/agents/${actorId}/channels/${channelId}/autonomy`,
+    );
+  }
+
+  setAgentChannelAutonomy(actorId: string, channelId: string, autonomy: AgentAutonomy | null) {
+    return this.request<ChannelAutonomyResponse>(
+      "PUT",
+      `/v1/agents/${actorId}/channels/${channelId}/autonomy`,
+      { autonomy },
+    );
+  }
+
+  clearAgentChannelAutonomy(actorId: string, channelId: string) {
+    return this.request<ChannelAutonomyResponse>(
+      "DELETE",
+      `/v1/agents/${actorId}/channels/${channelId}/autonomy`,
+    );
   }
 
   listChannelAgentStatuses(channelId: string) {

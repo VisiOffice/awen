@@ -21,6 +21,7 @@ import type {
   Actor,
   AgentDraft,
   AgentStatus,
+  AgentSuggestion,
   Attachment,
   Channel,
   CustomEmoji,
@@ -28,6 +29,11 @@ import type {
   Reaction,
 } from "../lib/types";
 import { AgentDraftCard } from "./AgentDraftCard";
+import {
+  AcceptedSuggestionBanner,
+  AgentSuggestionCard,
+  type AcceptedSuggestionNotice,
+} from "./AgentSuggestionCard";
 import { EmojiPicker } from "./EmojiPicker";
 import {
   FormattingToolbar,
@@ -47,6 +53,8 @@ interface ThreadPanelProps {
   actorsById: Record<string, Actor>;
   reactionsByMsg: Record<string, Reaction[]>;
   pendingDrafts?: AgentDraft[];
+  pendingSuggestions?: AgentSuggestion[];
+  acceptedSuggestions?: AcceptedSuggestionNotice[];
   agentStatuses?: AgentStatus[];
   meId?: string;
   meKind?: Actor["kind"];
@@ -56,6 +64,10 @@ interface ThreadPanelProps {
   canModerate?: boolean;
   onSendDraft?: (draftId: string, editedBody?: string) => Promise<void>;
   onDiscardDraft?: (draftId: string) => Promise<void>;
+  onAcceptSuggestion?: (suggestion: AgentSuggestion) => Promise<void>;
+  onDismissSuggestion?: (suggestion: AgentSuggestion) => Promise<void>;
+  onStaleSuggestion?: (suggestionId: string, channelId: string) => void;
+  onDismissAcceptedSuggestion?: (suggestionId: string, channelId: string) => void;
   onInspectAgent?: (actorId: string) => void;
   draft: string;
   onDraftChange: (rootId: string, text: string) => void;
@@ -118,6 +130,8 @@ export function ThreadPanel({
   actorsById,
   reactionsByMsg,
   pendingDrafts = [],
+  pendingSuggestions = [],
+  acceptedSuggestions = [],
   agentStatuses = [],
   meId,
   meKind,
@@ -127,6 +141,10 @@ export function ThreadPanel({
   canModerate = false,
   onSendDraft,
   onDiscardDraft,
+  onAcceptSuggestion,
+  onDismissSuggestion,
+  onStaleSuggestion,
+  onDismissAcceptedSuggestion,
   onInspectAgent,
   draft,
   onDraftChange,
@@ -368,7 +386,8 @@ export function ThreadPanel({
         msg.created_at - prevMsg.created_at >= 0 &&
         msg.created_at - prevMsg.created_at <= 300 &&
         !msg.also_send_to_channel &&
-        !msg.approval,
+        !msg.approval &&
+        !msg.proactive,
     );
 
     return (
@@ -420,6 +439,11 @@ export function ThreadPanel({
                 {formatTime(msg.created_at)}
                 {msg.edited_at ? " (edited)" : ""}
               </span>
+              {msg.proactive && (
+                <span className="proactive-pill" title="Posted proactively by this agent without being mentioned">
+                  unprompted
+                </span>
+              )}
               {msg.approval && (
                 <span className="approval-pill" title="Approved from an agent draft">
                   <CheckCircle2 size={10} />
@@ -623,6 +647,40 @@ export function ThreadPanel({
             ))}
           </div>
         )}
+
+        {(pendingSuggestions.length > 0 || acceptedSuggestions.length > 0) &&
+          onAcceptSuggestion &&
+          onDismissSuggestion && (
+            <div className="drafts-stack" style={{ marginTop: 8 }}>
+              {pendingSuggestions.map((s) => (
+                <AgentSuggestionCard
+                  key={s.id}
+                  suggestion={s}
+                  agent={actorsById[s.agent_actor_id]}
+                  canResolve={meKind !== "agent"}
+                  currentHandle={currentHandle}
+                  knownHandles={knownHandles}
+                  knownChannels={knownChannels}
+                  customEmojiMap={customEmojiMap}
+                  onAccept={onAcceptSuggestion}
+                  onDismiss={onDismissSuggestion}
+                  onStale={onStaleSuggestion}
+                  onInspectAgent={onInspectAgent}
+                  onMentionClick={onMentionClick}
+                  onChannelClick={onChannelClick}
+                />
+              ))}
+              {acceptedSuggestions.map((n) => (
+                <AcceptedSuggestionBanner
+                  key={n.id}
+                  notice={n}
+                  agent={actorsById[n.agent_actor_id]}
+                  onDismissNotice={(id, chId) => onDismissAcceptedSuggestion?.(id, chId)}
+                  onInspectAgent={onInspectAgent}
+                />
+              ))}
+            </div>
+          )}
         <div ref={endRef} />
       </div>
 
