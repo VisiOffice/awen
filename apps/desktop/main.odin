@@ -48,7 +48,16 @@ AWEN_KEYMAP :: `{"bindings": [
 	{"keys": "alt-8",           "action": "awen.switch_ws_8"},
 	{"keys": "alt-9",           "action": "awen.switch_ws_9"},
 	{"keys": "escape",          "context": "composer", "action": "awen.cancel_edit"},
-	{"keys": "escape",          "action": "awen.cancel_edit"}
+	{"keys": "escape",          "action": "awen.cancel_edit"},
+	{"keys": "primary-b",       "context": "composer", "action": "awen.fmt_bold"},
+	{"keys": "primary-i",       "context": "composer", "action": "awen.fmt_italic"},
+	{"keys": "primary-shift-x", "context": "composer", "action": "awen.fmt_strike"},
+	{"keys": "primary-shift-c", "context": "composer", "action": "awen.fmt_code"},
+	{"keys": "enter",           "context": "composer", "action": "awen.send_message"},
+	{"keys": "enter",           "context": "thread_composer", "action": "awen.send_thread_reply"},
+	{"keys": "alt-shift-up",    "action": "awen.prev_unread_channel"},
+	{"keys": "alt-shift-down",  "action": "awen.next_unread_channel"},
+	{"keys": "shift-escape",    "action": "awen.mark_all_read"}
 ]}`
 
 @(private = "file")
@@ -132,6 +141,7 @@ start_editing_message :: proc(app: ^Desktop_App, msg_id, channel_id, body: strin
 	app.editing_channel_id = copy_into(app.editing_channel_buf[:], channel_id)
 	app.composer_text = copy_into(app.composer_buf[:], body)
 	app.composer_caret = len(app.composer_text)
+	app.composer_anchor = app.composer_caret
 	app.composer_dismiss = -1
 	_ = sdlhost.request_text_selection(ID_COMPOSER_FIELD, len(app.composer_text), len(app.composer_text))
 	return true
@@ -146,6 +156,7 @@ cancel_editing_message :: proc(app: ^Desktop_App, focus_composer := true) -> boo
 	app.editing_channel_id = ""
 	app.composer_text = copy_into(app.composer_buf[:], "")
 	app.composer_caret = 0
+	app.composer_anchor = 0
 	app.composer_dismiss = -1
 	if focus_composer {
 		_ = sdlhost.request_text_selection(ID_COMPOSER_FIELD, 0, 0)
@@ -249,6 +260,7 @@ submit_composer :: proc(app: ^Desktop_App) -> bool {
 	app.last_typing_sent_ok = false
 	app.composer_text = copy_into(app.composer_buf[:], "")
 	app.composer_caret = 0
+	app.composer_anchor = 0
 	app.composer_dismiss = -1
 	return true
 }
@@ -753,6 +765,11 @@ on_handle :: proc(ud: rawptr, id: dagda.Object_Id, action: dagda.Action) -> bool
 		}
 	}
 
+	// #35 Formatting, Block Markdown & Hotkeys
+	if handle_fmt_button_click(app, id) {
+		return true
+	}
+
 	if handle_attachment_click(app, id) {
 		return true
 	}
@@ -840,6 +857,37 @@ on_action :: proc(ud: rawptr, inv: sdlhost.Action_Invocation) -> bool {
 	case "awen.switch_ws_7": return switch_workspace_by_index(app, 6)
 	case "awen.switch_ws_8": return switch_workspace_by_index(app, 7)
 	case "awen.switch_ws_9": return switch_workspace_by_index(app, 8)
+	// #35 Formatting, Block Markdown & Hotkeys
+	case "awen.fmt_bold":
+		return apply_composer_format(app, .Bold)
+	case "awen.fmt_italic":
+		return apply_composer_format(app, .Italic)
+	case "awen.fmt_strike":
+		return apply_composer_format(app, .Strike)
+	case "awen.fmt_code":
+		return apply_composer_format(app, .Code)
+	case "awen.fmt_quote":
+		return apply_composer_format(app, .Quote)
+	case "awen.fmt_bullet":
+		return apply_composer_format(app, .Bullet)
+	case "awen.send_message":
+		if app.ac_count == 0 && submit_composer(app) {
+			_ = sdlhost.request_text_selection(ID_COMPOSER_FIELD, 0, 0)
+			return true
+		}
+		return false
+	case "awen.send_thread_reply":
+		if submit_thread_reply(app) {
+			_ = sdlhost.request_text_selection(ID_THREAD_FIELD, 0, 0)
+			return true
+		}
+		return false
+	case "awen.prev_unread_channel":
+		return step_unread_channel(app, -1)
+	case "awen.next_unread_channel":
+		return step_unread_channel(app, 1)
+	case "awen.mark_all_read":
+		return trigger_mark_all_read(app)
 	}
 	return false
 }
@@ -923,21 +971,10 @@ palette_rows :: proc(ud: rawptr, mode: sdlhost.Palette_Mode, query: string) -> [
 
 on_text_before_commit :: proc(ud: rawptr, prop: sdlhost.Text_Edit_Proposal) -> sdlhost.Text_Edit_Decision {
 	app := (^Desktop_App)(ud)
-	// Pressing Return in the composer submits the message when no autocomplete popover is open.
-	if prop.field_id == ID_COMPOSER_FIELD && prop.source == .Return && app.ac_count == 0 {
-		app.composer_text = copy_into(app.composer_buf[:], prop.current_text)
-		if submit_composer(app) {
-			return {kind = .Replace, text = "", caret = 0}
-		}
-		return {kind = .Refuse}
-	}
-	if prop.field_id == ID_THREAD_FIELD && prop.source == .Return {
-		app.thread_text = copy_into(app.thread_buf[:], prop.current_text)
-		if submit_thread_reply(app) {
-			return {kind = .Replace, text = "", caret = 0}
-		}
-		return {kind = .Refuse}
-	}
+	// #35 Formatting, Block Markdown & Hotkeys:
+	// Plain Enter in ID_COMPOSER_FIELD and ID_THREAD_FIELD is claimed by the
+	// scoped keymap ("enter" -> awen.send_message / awen.send_thread_reply),
+	// so Shift+Enter falls through natively here and inserts '\n' via .Accept.
 	if prop.field_id == ID_AGENT_HANDLE_FLD && prop.source == .Return {
 		app.agent_handle_text = copy_into(app.agent_handle_buf[:], prop.current_text)
 		if submit_spawn_agent(app) {
@@ -1038,9 +1075,13 @@ on_text_commit :: proc(ud: rawptr, id: dagda.Object_Id, new_text: string) -> boo
 on_text_selection :: proc(ud: rawptr, sel: sdlhost.Text_Selection) -> bool {
 	app := (^Desktop_App)(ud)
 	focused := sel.active && sel.id == ID_COMPOSER_FIELD
-	changed := focused != app.composer_focused || sel.caret != app.composer_caret
+	// #35 Formatting, Block Markdown & Hotkeys
+	changed := focused != app.composer_focused || sel.caret != app.composer_caret || sel.anchor != app.composer_anchor
 	app.composer_focused = focused
-	app.composer_caret = sel.caret
+	if focused {
+		app.composer_anchor = sel.anchor
+		app.composer_caret = sel.caret
+	}
 	if focused && app.emoji_picker_open {
 		app.emoji_picker_open = false
 		app.emoji_picker_msg_id = ""
@@ -1126,6 +1167,7 @@ on_popover :: proc(ud: rawptr, ev: sdlhost.Popover_Event) -> bool {
 		next := strings.concatenate({app.composer_text[:at], inserted, app.composer_text[caret:]}, context.temp_allocator)
 		app.composer_text = copy_into(app.composer_buf[:], next)
 		app.composer_caret = min(at + len(inserted), len(app.composer_text))
+		app.composer_anchor = app.composer_caret
 		app.composer_dismiss = -1
 		_ = sdlhost.request_text_selection(ID_COMPOSER_FIELD, app.composer_caret, app.composer_caret)
 		return true
@@ -1183,7 +1225,8 @@ on_appearance :: proc(ud: rawptr, ap: dagda.System_Appearance) {
 }
 
 keep_text_focus :: proc(_: rawptr, hit: sdlhost.Hover_Event) -> bool {
-	return hit.has_target && (hit.target_id == ID_SIGNIN_REVEAL_BTN || hit.target_id == ID_COMPOSER_SEND || hit.target_id == ID_EDIT_CANCEL_BTN)
+	// #35 Formatting, Block Markdown & Hotkeys
+	return hit.has_target && (hit.target_id == ID_SIGNIN_REVEAL_BTN || hit.target_id == ID_COMPOSER_SEND || hit.target_id == ID_EDIT_CANCEL_BTN || is_fmt_toolbar_id(hit.target_id))
 }
 
 on_ready :: proc(ud: rawptr, handle: sdlhost.Rebuild_Handle) {
@@ -1286,6 +1329,18 @@ init_menus_and_actions :: proc(app: ^Desktop_App) {
 		{name = "awen.new_channel",       label = "Create Channel"},
 		{name = "awen.new_dm",            label = "New Direct Message"},
 		{name = "awen.invite_people",     label = "Manage People & Invites"},
+		// #35 Formatting, Block Markdown & Hotkeys
+		{name = "awen.fmt_bold",          label = "Format: Bold"},
+		{name = "awen.fmt_italic",        label = "Format: Italic"},
+		{name = "awen.fmt_strike",        label = "Format: Strikethrough"},
+		{name = "awen.fmt_code",          label = "Format: Inline Code"},
+		{name = "awen.fmt_quote",         label = "Format: Blockquote"},
+		{name = "awen.fmt_bullet",        label = "Format: Bulleted List"},
+		{name = "awen.send_message",      label = "Send Message"},
+		{name = "awen.send_thread_reply", label = "Send Thread Reply"},
+		{name = "awen.prev_unread_channel", label = "Previous Unread Channel"},
+		{name = "awen.next_unread_channel", label = "Next Unread Channel"},
+		{name = "awen.mark_all_read",       label = "Mark All Channels Read"},
 	}
 	app.palette_info = {
 		{name = "awen.search",            category = "Navigation"},
@@ -1316,9 +1371,23 @@ init_menus_and_actions :: proc(app: ^Desktop_App) {
 		{name = "awen.new_channel",       category = "Workspace"},
 		{name = "awen.new_dm",            category = "Navigation"},
 		{name = "awen.invite_people",     category = "Workspace"},
+		// #35 Formatting, Block Markdown & Hotkeys
+		{name = "awen.fmt_bold",            category = "Composer"},
+		{name = "awen.fmt_italic",          category = "Composer"},
+		{name = "awen.fmt_strike",          category = "Composer"},
+		{name = "awen.fmt_code",            category = "Composer"},
+		{name = "awen.fmt_quote",           category = "Composer"},
+		{name = "awen.fmt_bullet",          category = "Composer"},
+		{name = "awen.send_message",        category = "Composer"},
+		{name = "awen.send_thread_reply",   category = "Composer"},
+		{name = "awen.prev_unread_channel", category = "Navigation"},
+		{name = "awen.next_unread_channel", category = "Navigation"},
+		{name = "awen.mark_all_read",       category = "Navigation"},
 	}
 	app.key_contexts = {
 		{id = ID_COMPOSER_FIELD, name = "composer"},
+		// #35 Formatting, Block Markdown & Hotkeys
+		{id = ID_THREAD_FIELD,   name = "thread_composer"},
 	}
 	app.palette_modes = {
 		{prefix = "#", label = "Jump to channel", action = "awen.open_channel"},
