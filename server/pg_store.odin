@@ -18,6 +18,7 @@ MIGRATION_0009_SQL :: #load("../schema/migrations/0009_notification_prefs.sql", 
 MIGRATION_0010_SQL :: #load("../schema/migrations/0010_reminders_scheduled.sql", string)
 MIGRATION_0011_SQL :: #load("../schema/migrations/0011_channel_stars.sql", string)
 MIGRATION_0012_SQL :: #load("../schema/migrations/0012_audit_logs.sql", string)
+MIGRATION_0014_SQL :: #load("../schema/migrations/0014_agent_drafts.sql", string)
 
 pg_run_migrations :: proc(conn: ^pq.PGconn) -> string {
 	if err := pq.exec_sql(conn, INITIAL_MIGRATION_SQL); err != "" {
@@ -53,7 +54,10 @@ pg_run_migrations :: proc(conn: ^pq.PGconn) -> string {
 	if err := pq.exec_sql(conn, MIGRATION_0011_SQL); err != "" {
 		return err
 	}
-	return pq.exec_sql(conn, MIGRATION_0012_SQL)
+	if err := pq.exec_sql(conn, MIGRATION_0012_SQL); err != "" {
+		return err
+	}
+	return pq.exec_sql(conn, MIGRATION_0014_SQL)
 }
 
 pg_exec_checked :: proc(conn: ^pq.PGconn, sql: string, params: []pq.Param) -> string {
@@ -326,7 +330,7 @@ store_hydrate_from_pg :: proc(s: ^Store) -> string {
 	{
 		res, ok := pq.exec_params(
 			s.pg,
-			"SELECT id, seq, workspace_id, channel_id, thread_root_id, also_send_to_channel, author_id, body, client_nonce, reply_count, last_reply_at, edited_at, deleted_at, created_at FROM messages ORDER BY seq ASC, created_at ASC",
+			"SELECT id, seq, workspace_id, channel_id, thread_root_id, also_send_to_channel, author_id, body, client_nonce, reply_count, last_reply_at, edited_at, deleted_at, created_at, approved_by, approval_edited, approval_draft_id FROM messages ORDER BY seq ASC, created_at ASC",
 			nil,
 		)
 		if res == nil || !ok {
@@ -350,6 +354,13 @@ store_hydrate_from_pg :: proc(s: ^Store) -> string {
 				edited_at            = pq.cell_i64(res, i, 11),
 				deleted_at           = pq.cell_i64(res, i, 12),
 				created_at           = pq.cell_i64(res, i, 13),
+			}
+			if approved_by := pq.cell_string(res, i, 14); approved_by != "" {
+				m.approval = protocol.Message_Approval{
+					approved_by = approved_by,
+					edited      = pq.cell_bool(res, i, 15),
+					draft_id    = pq.cell_string(res, i, 16),
+				}
 			}
 			if m.seq > max_seq {
 				max_seq = m.seq
@@ -765,6 +776,36 @@ store_hydrate_from_pg :: proc(s: ^Store) -> string {
 				created_at   = pq.cell_i64(res, i, 6),
 			}
 			append(&s.audit_logs, entry)
+		}
+	}
+
+	// 10g. Agent drafts
+	{
+		res, ok := pq.exec_params(
+			s.pg,
+			"SELECT id, workspace_id, channel_id, thread_root_id, agent_actor_id, body, state, resolved_by, resolved_at, message_id, created_at FROM agent_drafts",
+			nil,
+		)
+		if res == nil || !ok {
+			defer if res != nil { pq.PQclear(res) }
+			return fmt.tprintf("hydrate agent_drafts failed: %s", pq.result_error(res))
+		}
+		defer pq.PQclear(res)
+		for i := 0; i < pq.row_count(res); i += 1 {
+			d := protocol.Agent_Draft{
+				id             = pq.cell_string(res, i, 0),
+				workspace_id   = pq.cell_string(res, i, 1),
+				channel_id     = pq.cell_string(res, i, 2),
+				thread_root_id = pq.cell_string(res, i, 3),
+				agent_actor_id = pq.cell_string(res, i, 4),
+				body           = pq.cell_string(res, i, 5),
+				state          = pq.cell_string(res, i, 6),
+				resolved_by    = pq.cell_string(res, i, 7),
+				resolved_at    = pq.cell_i64(res, i, 8),
+				message_id     = pq.cell_string(res, i, 9),
+				created_at     = pq.cell_i64(res, i, 10),
+			}
+			s.agent_drafts[d.id] = d
 		}
 	}
 

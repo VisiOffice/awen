@@ -171,6 +171,12 @@ infer_workspace_from_path :: proc(srv: ^Server, segs: []string) -> string {
 		if j, ok := srv.store.jams[segs[2]]; ok {
 			return j.workspace_id
 		}
+	case "drafts":
+		sync.mutex_lock(&srv.store.mu)
+		defer sync.mutex_unlock(&srv.store.mu)
+		if d, ok := srv.store.agent_drafts[segs[2]]; ok {
+			return d.workspace_id
+		}
 	}
 	return ""
 }
@@ -410,6 +416,10 @@ dispatch_api :: proc(srv: ^Server, req: Http_Request) -> Http_Response {
 		return handle_attachments_route(srv, req, actor, segs)
 	case "jams":
 		return handle_jams_route(srv, req, actor, segs)
+	case "agents":
+		return handle_agents_route(srv, req, actor, segs)
+	case "drafts":
+		return handle_drafts_route(srv, req, actor, segs)
 	}
 
 	return json_error(404, "not found")
@@ -1121,6 +1131,18 @@ handle_channels_route :: proc(srv: ^Server, req: Http_Request, actor: protocol.A
 				return json_error(404 if serr == "channel not found" else 400, serr)
 			}
 			return json_response(201, sm)
+		}
+
+	case "drafts":
+		if req.method == "GET" && len(segs) == 4 {
+			drafts, serr := store_list_channel_drafts(&srv.store, actor, ch_id)
+			if serr != "" {
+				return json_error(draft_error_status(serr), serr)
+			}
+			Resp :: struct {
+				drafts: []protocol.Agent_Draft `json:"drafts"`,
+			}
+			return json_response(200, Resp{drafts = drafts})
 		}
 
 	case "uploads":
