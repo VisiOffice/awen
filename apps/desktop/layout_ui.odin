@@ -670,8 +670,9 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 	app := (^Desktop_App)(user_data)
 	vp, has_vp := sdlhost.current_viewport()
 	win := has_vp ? vp : dagda.Size{DEFAULT_WIN_W, DEFAULT_WIN_H}
-	// On macOS, menu_bar = .Platform uses the native Cocoa bar and reclaims 32pt (#352).
-	top_y := sdlhost.menu_bar_is_native() ? f32(0) : f32(sdlhost.MENU_BAR_HEIGHT)
+	// On macOS, menu_bar = .Platform uses the native Cocoa bar (#352); on Linux/Windows,
+	// the in-window bar is hidden by default for a clean edge-to-edge layout (toggleable via Ctrl+K).
+	top_y := (sdlhost.menu_bar_is_native() || app.menus_hidden) ? f32(0) : sdlhost.menu_bar_height()
 
 	sync_host_notifications_and_tray(app)
 

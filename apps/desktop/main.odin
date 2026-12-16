@@ -633,6 +633,9 @@ on_action :: proc(ud: rawptr, inv: sdlhost.Action_Invocation) -> bool {
 	case "awen.toggle_sidebar":
 		app.sidebar_hidden = !app.sidebar_hidden
 		return true
+	case "awen.toggle_menubar":
+		app.menus_hidden = !app.menus_hidden
+		return true
 	case "awen.prev_channel":
 		return step_channel(app, -1)
 	case "awen.next_channel":
@@ -979,6 +982,7 @@ init_menus_and_actions :: proc(app: ^Desktop_App) {
 		{name = "awen.activity",          label = "Open Activity"},
 		{name = "awen.later",             label = "Open Saved for Later"},
 		{name = "awen.toggle_sidebar",    label = "Toggle Sidebar"},
+		{name = "awen.toggle_menubar",    label = "Toggle Menu Bar"},
 		{name = "awen.prev_channel",      label = "Previous Channel"},
 		{name = "awen.next_channel",      label = "Next Channel"},
 		{name = "awen.jam",               label = "Start or Join Jam"},
@@ -995,6 +999,7 @@ init_menus_and_actions :: proc(app: ^Desktop_App) {
 		{name = "awen.activity",          category = "Navigation"},
 		{name = "awen.later",             category = "Navigation"},
 		{name = "awen.toggle_sidebar",    category = "View"},
+		{name = "awen.toggle_menubar",    category = "View"},
 		{name = "awen.prev_channel",      category = "Navigation"},
 		{name = "awen.next_channel",      category = "Navigation"},
 		{name = "awen.jam",               category = "Workspace"},
@@ -1119,6 +1124,7 @@ main :: proc() {
 		}
 	}
 
+	app.menus_hidden = ODIN_OS != .Darwin
 	apply_scheme(app, scheme)
 	init_menus_and_actions(app)
 
@@ -1187,6 +1193,7 @@ main :: proc() {
 		on_popover               = on_popover,
 		menus                    = app.menus[:],
 		menu_bar                 = .Platform,
+		menus_hidden             = &app.menus_hidden,
 		menu_checks              = app.menu_checks[:],
 		menu_shortcuts           = app.menu_shortcuts[:],
 		actions                  = app.actions[:],
