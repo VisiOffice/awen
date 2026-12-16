@@ -34,6 +34,7 @@ Commands:
   awen jam start <channel_id> [title]
   awen jam transcripts <jam_id>
   awen import slack <workspace_id> <export_dir_or_zip>
+  awen status <channel_id> <state> [detail...] [--thread <thread_root_id>]
   awen mcp                                     Start MCP JSON-RPC 2.0 server over stdio`)
 }
 
@@ -200,6 +201,40 @@ main :: proc() {
 		}
 		fmt.eprintln(`{"error":"usage: awen import slack <workspace_id> <export_dir_or_zip>"}`)
 		os.exit(1)
+
+	case "status":
+		if len(args) < 3 {
+			fmt.eprintln(`{"error":"usage: awen status <channel_id> <thinking|searching|replying|working|idle> [detail...] [--thread <thread_root_id>]"}`)
+			os.exit(1)
+		}
+		Payload :: struct {
+			channel_id:     string `json:"channel_id"`,
+			thread_root_id: string `json:"thread_root_id,omitempty"`,
+			state:          string `json:"state"`,
+			detail:         string `json:"detail,omitempty"`,
+		}
+		thread_root_id := ""
+		detail_parts := make([dynamic]string, context.temp_allocator)
+		for i := 3; i < len(args); i += 1 {
+			if args[i] == "--thread" && i + 1 < len(args) {
+				thread_root_id = args[i + 1]
+				i += 1
+				continue
+			}
+			append(&detail_parts, args[i])
+		}
+		detail := strings.join(detail_parts[:], " ", context.temp_allocator)
+		pb, _ := json.marshal(
+			Payload{
+				channel_id     = args[1],
+				thread_root_id = thread_root_id,
+				state          = args[2],
+				detail         = detail,
+			},
+			allocator = context.temp_allocator,
+		)
+		st, body, err := client_request(client, "POST", "/v1/agents/me/status", string(pb))
+		emit_and_exit(st, body, err)
 
 	case:
 		fmt.eprintf(`{"error":"unknown command: %s"}` + "\n", cmd)
