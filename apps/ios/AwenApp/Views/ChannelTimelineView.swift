@@ -41,7 +41,7 @@ struct ChannelTimelineView: View {
                         .font(.footnote.bold())
                         .foregroundStyle(.green)
                     Spacer()
-                    Button("Join Jam") {
+                    Button("Join Sync") {
                         Task {
                             await store.startOrJoinJam()
                             store.showJamSheet = true
@@ -338,7 +338,7 @@ struct ChannelTimelineView: View {
         } label: {
             Image(systemName: "waveform")
         }
-        .help("Start or join Jam")
+        .help("Start or join Sync")
     }
 
     @ViewBuilder

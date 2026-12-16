@@ -32,7 +32,7 @@ export function ShortcutsModal({ onClose }: ShortcutsModalProps) {
         { label: "Quick Switcher (channels, DMs & people)", keys: [mod, "K"] },
         { label: "Open Direct Messages switcher", keys: [mod, shift, "K"] },
         { label: "Open Threads inbox", keys: [mod, shift, "T"] },
-        { label: "Search messages & Jam transcripts", keys: [mod, "G"] },
+        { label: "Search messages & Sync transcripts", keys: [mod, "G"] },
         { label: "Previous / Next channel", keys: [alt, "↑ / ↓"] },
         { label: "Previous / Next unread channel", keys: [alt, shift, "↑ / ↓"] },
         { label: "Switch workspace 1–9", keys: [alt, "1–9"] },
@@ -59,10 +59,10 @@ export function ShortcutsModal({ onClose }: ShortcutsModalProps) {
       ],
     },
     {
-      title: "Voice Jams & Help",
+      title: "Live Syncs & Help",
       items: [
-        { label: "Start, join, or leave Voice Jam", keys: [mod, shift, "H"] },
-        { label: "Toggle microphone mute in Jam", keys: [mod, shift, "Space"] },
+        { label: "Start, join, or leave Live Sync", keys: [mod, shift, "H"] },
+        { label: "Toggle microphone mute in Sync", keys: [mod, shift, "Space"] },
         { label: "Keyboard shortcuts cheat sheet", keys: ["?", "or", `${mod} /`] },
       ],
     },

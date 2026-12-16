@@ -472,7 +472,7 @@ fun WorkspaceScreen(vm: AwenViewModel, state: AwenUiState) {
                                 val live = state.activeJamByChannel[state.activeChannelId] != null
                                 Icon(
                                     Icons.Default.GraphicEq,
-                                    contentDescription = "Jam",
+                                    contentDescription = "Sync",
                                     tint = if (live) AwenGreen else MaterialTheme.colorScheme.onSurface,
                                 )
                             }
@@ -482,7 +482,7 @@ fun WorkspaceScreen(vm: AwenViewModel, state: AwenUiState) {
             },
         ) { padding ->
             Column(modifier = Modifier.fillMaxSize().padding(padding)) {
-                // Live Jam banner
+                // Live Sync banner
                 val liveJam = state.activeChannelId?.let { state.activeJamByChannel[it] }
                 if (liveJam != null && state.joinedJam == null) {
                     Row(
@@ -496,7 +496,7 @@ fun WorkspaceScreen(vm: AwenViewModel, state: AwenUiState) {
                         FilledTonalButton(onClick = {
                             vm.startOrJoinJam()
                             showJamSheet = true
-                        }) { Text("Join Jam") }
+                        }) { Text("Join Sync") }
                     }
                 }
 

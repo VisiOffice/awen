@@ -24,16 +24,29 @@ Commands:
   awen health
   awen bootstrap <slug> <handle> [display_name]
   awen me
-  awen agents create <workspace_id> <handle> [display_name]
+  awen agents create <workspace_id> <handle> [display_name] [profile flags...]
+  awen agents profile get <actor_id>
+  awen agents profile set <actor_id> [profile flags...]
+  awen automations list <workspace_id> [agent_actor_id]
+  awen automations get <automation_id>
+  awen automations create <workspace_id> <agent_actor_id> <channel_id> <schedule> <prompt...> [--tz <tz>] [--disabled]
+  awen automations update <automation_id> [--schedule <cron>] [--tz <tz>] [--channel <ch_id>] [--prompt <text>] [--enable|--disable]
+  awen automations delete <automation_id>
+  awen automations run <automation_id>
   awen channels list <workspace_id>
   awen channels create <workspace_id> <name> [kind] [topic]
   awen send <channel_id> <body...>
   awen messages <channel_id> [thread_root_id]
   awen react <message_id> <emoji>
   awen search <workspace_id> <query...>
-  awen jam start <channel_id> [title]
-  awen jam transcripts <jam_id>
+  awen sync start <channel_id> [title]
+  awen sync transcripts <sync_id>
+  awen drafts create <channel_id> [--thread <root_id>] <body...>
+  awen drafts list <channel_id>
+  awen drafts send <draft_id> [edited_body...]
+  awen drafts discard <draft_id>
   awen import slack <workspace_id> <export_dir_or_zip>
+  awen status <channel_id> <state> [detail...] [--thread <thread_root_id>]
   awen mcp                                     Start MCP JSON-RPC 2.0 server over stdio`)
 }
 
@@ -98,18 +111,7 @@ main :: proc() {
 		emit_and_exit(st, body, err)
 
 	case "agents":
-		if len(args) >= 4 && args[1] == "create" {
-			Payload :: struct {
-				handle:       string `json:"handle"`,
-				display_name: string `json:"display_name"`,
-			}
-			dname := args[4] if len(args) >= 5 else args[3]
-			pb, _ := json.marshal(Payload{handle = args[3], display_name = dname}, allocator = context.temp_allocator)
-			st, body, err := client_request(client, "POST", fmt.tprintf("/v1/workspaces/%s/agents", args[2]), string(pb))
-			emit_and_exit(st, body, err)
-		}
-		fmt.eprintln(`{"error":"usage: awen agents create <workspace_id> <handle> [display_name]"}`)
-		os.exit(1)
+		run_agents_command(client, args)
 
 	case "channels":
 		if len(args) >= 3 && args[1] == "list" {
@@ -177,7 +179,7 @@ main :: proc() {
 		st, body, err := client_request(client, "GET", fmt.tprintf("/v1/workspaces/%s/search?q=%s", args[1], q))
 		emit_and_exit(st, body, err)
 
-	case "jam":
+	case "sync", "jam":
 		if len(args) >= 3 && args[1] == "start" {
 			Payload :: struct {
 				title: string `json:"title,omitempty"`,
@@ -191,7 +193,7 @@ main :: proc() {
 			st, body, err := client_request(client, "GET", fmt.tprintf("/v1/jams/%s/transcripts", args[2]))
 			emit_and_exit(st, body, err)
 		}
-		fmt.eprintln(`{"error":"usage: awen jam start <channel_id> [title] | awen jam transcripts <jam_id>"}`)
+		fmt.eprintln(`{"error":"usage: awen sync start <channel_id> [title] | awen sync transcripts <sync_id>"}`)
 		os.exit(1)
 
 	case "import":
@@ -200,6 +202,89 @@ main :: proc() {
 		}
 		fmt.eprintln(`{"error":"usage: awen import slack <workspace_id> <export_dir_or_zip>"}`)
 		os.exit(1)
+
+	case "drafts":
+		if len(args) >= 4 && args[1] == "create" {
+			channel_id := args[2]
+			thread_root_id := ""
+			body_start := 3
+			if len(args) >= 6 && args[3] == "--thread" {
+				thread_root_id = args[4]
+				body_start = 5
+			}
+			Payload :: struct {
+				channel_id:     string `json:"channel_id"`,
+				body:           string `json:"body"`,
+				thread_root_id: string `json:"thread_root_id,omitempty"`,
+			}
+			draft_body := strings.join(args[body_start:], " ", context.temp_allocator)
+			pb, _ := json.marshal(
+				Payload{channel_id = channel_id, body = draft_body, thread_root_id = thread_root_id},
+				allocator = context.temp_allocator,
+			)
+			st, body, err := client_request(client, "POST", "/v1/agents/me/drafts", string(pb))
+			emit_and_exit(st, body, err)
+		}
+		if len(args) >= 3 && args[1] == "list" {
+			st, body, err := client_request(client, "GET", fmt.tprintf("/v1/channels/%s/drafts", args[2]))
+			emit_and_exit(st, body, err)
+		}
+		if len(args) >= 3 && args[1] == "send" {
+			req_body := "{}"
+			if len(args) >= 4 {
+				Payload :: struct {
+					body: string `json:"body"`,
+				}
+				edited_body := strings.join(args[3:], " ", context.temp_allocator)
+				pb, _ := json.marshal(Payload{body = edited_body}, allocator = context.temp_allocator)
+				req_body = string(pb)
+			}
+			st, body, err := client_request(client, "POST", fmt.tprintf("/v1/drafts/%s/send", args[2]), req_body)
+			emit_and_exit(st, body, err)
+		}
+		if len(args) >= 3 && args[1] == "discard" {
+			st, body, err := client_request(client, "POST", fmt.tprintf("/v1/drafts/%s/discard", args[2]), "{}")
+			emit_and_exit(st, body, err)
+		}
+		fmt.eprintln(`{"error":"usage: awen drafts create|list|send|discard ..."}`)
+		os.exit(1)
+
+	case "status":
+		if len(args) < 3 {
+			fmt.eprintln(`{"error":"usage: awen status <channel_id> <thinking|searching|replying|working|idle> [detail...] [--thread <thread_root_id>]"}`)
+			os.exit(1)
+		}
+		Payload :: struct {
+			channel_id:     string `json:"channel_id"`,
+			thread_root_id: string `json:"thread_root_id,omitempty"`,
+			state:          string `json:"state"`,
+			detail:         string `json:"detail,omitempty"`,
+		}
+		thread_root_id := ""
+		detail_parts := make([dynamic]string, context.temp_allocator)
+		for i := 3; i < len(args); i += 1 {
+			if args[i] == "--thread" && i + 1 < len(args) {
+				thread_root_id = args[i + 1]
+				i += 1
+				continue
+			}
+			append(&detail_parts, args[i])
+		}
+		detail := strings.join(detail_parts[:], " ", context.temp_allocator)
+		pb, _ := json.marshal(
+			Payload{
+				channel_id     = args[1],
+				thread_root_id = thread_root_id,
+				state          = args[2],
+				detail         = detail,
+			},
+			allocator = context.temp_allocator,
+		)
+		st, body, err := client_request(client, "POST", "/v1/agents/me/status", string(pb))
+		emit_and_exit(st, body, err)
+	case "automations":
+		run_automations_cmd(client, args[1:])
+		return
 
 	case:
 		fmt.eprintf(`{"error":"unknown command: %s"}` + "\n", cmd)

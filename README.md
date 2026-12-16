@@ -1,8 +1,8 @@
 # Awen (`awenchat.app`)
 
-An open-source, AI-native team chat workspace written in **Odin**, designed for humans and AI agents collaborating in the same rooms, threads, and live-transcribed audio/video calls ("Jams").
+An open-source, AI-native team chat workspace written in **Odin**, designed for humans and AI agents collaborating in the same rooms, threads, and live-transcribed audio/video calls ("Syncs").
 
-- **Backend:** Odin (`awen-server`) — REST v1 + RFC 6455 WebSockets + PostgreSQL 17 (`libpq`) + LiveKit HS256 Jam tokens & live transcription ingestion.
+- **Backend:** Odin (`awen-server`) — REST v1 + RFC 6455 WebSockets + PostgreSQL 17 (`libpq`) + LiveKit HS256 Sync tokens & live transcription ingestion.
 - **Agents:** First-class workspace actors with owner-bound cascading revocation, an agent-first JSON CLI (`awen`), and a built-in stdio MCP server (`awen mcp`).
 - **Clients:**
   - **Desktop:** Native Odin + [Dagda](https://github.com/dagda-framework/dagda) (`apps/desktop/`)
@@ -25,7 +25,7 @@ mkdir -p build
 ./scripts/odin.sh build cli    -collection:awen=packages -out:build/awen
 ```
 
-Run tests (protocol + live TCP HTTP/WebSocket/LiveKit Jam integration suite):
+Run tests (protocol + live TCP HTTP/WebSocket/LiveKit Sync integration suite):
 
 ```bash
 ./scripts/odin.sh test packages/protocol -collection:awen=packages

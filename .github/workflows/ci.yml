@@ -97,3 +97,38 @@ jobs:
           name: awen-android-debug-apk
           path: apps/android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+
+  desktop-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install SDL3, FreeType, libcurl, and fonts
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libsdl3-dev libfreetype-dev libcurl4-openssl-dev fonts-liberation fonts-noto-color-emoji \
+            ca-certificates curl tar python3 clang lld
+      - name: Install pinned Odin compiler and Dagda v0.18.0
+        run: |
+          bash scripts/setup-odin.sh
+          bash scripts/setup-dagda.sh
+      - name: Build desktop client (dev and driver-free release)
+        run: |
+          mkdir -p build
+          ./scripts/odin.sh build apps/desktop \
+            -collection:awen=packages \
+            -collection:dagda=.tools/dagda-v0.18.0 \
+            -out:build/awen-desktop
+          ./scripts/odin.sh build apps/desktop \
+            -collection:awen=packages \
+            -collection:dagda=.tools/dagda-v0.18.0 \
+            -define:DAGDA_DRIVER=false \
+            -o:speed \
+            -out:build/awen-desktop-release
+          ls -lh build/awen-desktop build/awen-desktop-release
+      - name: Headless snapshot smoke test
+        run: |
+          SDL_VIDEODRIVER=dummy ./build/awen-desktop \
+            --no-single-instance --no-close-to-tray \
+            --snap build/awen-desktop.png --tree build/awen-desktop.json
+          grep -q '"drawn":{' build/awen-desktop.json

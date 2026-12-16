@@ -106,23 +106,30 @@ ws_client_subscribe :: proc(ws: ^WS_Client, channel_ids: []string) {
 			append(&ws.subscribed, strings.clone(cid, ws.alloc))
 		}
 	}
-	Sub_Msg :: struct {
-		op:          string   `json:"op"`,
-		channel_ids: []string `json:"channel_ids"`,
-	}
-	if b, err := json.marshal(Sub_Msg{op = "subscribe", channel_ids = ws.subscribed[:]}, allocator = context.temp_allocator); err == nil {
-		append(&ws.outgoing_queue, strings.clone(string(b), ws.alloc))
+	if ws.status == .Connected {
+		Sub_Msg :: struct {
+			op:          string   `json:"op"`,
+			channel_ids: []string `json:"channel_ids"`,
+		}
+		if b, err := json.marshal(Sub_Msg{op = "subscribe", channel_ids = ws.subscribed[:]}, allocator = context.temp_allocator); err == nil {
+			append(&ws.outgoing_queue, strings.clone(string(b), ws.alloc))
+		}
 	}
 }
 
 ws_client_send_typing :: proc(ws: ^WS_Client, channel_id: string) {
+	if channel_id == "" {
+		return
+	}
 	Typing_Msg :: struct {
 		op:         string `json:"op"`,
 		channel_id: string `json:"channel_id"`,
 	}
 	if b, err := json.marshal(Typing_Msg{op = "typing", channel_id = channel_id}, allocator = context.temp_allocator); err == nil {
 		sync.mutex_lock(&ws.mu)
-		append(&ws.outgoing_queue, strings.clone(string(b), ws.alloc))
+		if ws.status == .Connected {
+			append(&ws.outgoing_queue, strings.clone(string(b), ws.alloc))
+		}
 		sync.mutex_unlock(&ws.mu)
 	}
 }
@@ -228,8 +235,12 @@ ws_run_single_session :: proc(ws: ^WS_Client) -> bool {
 	connect_url, host_hdr := parse_host_and_connect_url(ws.base_url)
 	curl_url := strings.clone_to_cstring(connect_url, context.temp_allocator)
 	curl.easy_setopt(handle, .URL, curl_url)
+	// RFC 6455 WebSocket Upgrade requires an HTTP/1.1 TLS ALPN connection; letting libcurl
+	// negotiate HTTP/2 (h2) with CONNECT_ONLY attaches nghttp2 and crashes inside curl_easy_recv.
+	curl.easy_setopt(handle, .HTTP_VERSION, c.long(curl.HTTP_VERSION_1_1))
 	curl.easy_setopt(handle, .CONNECT_ONLY, c.long(1))
 	curl.easy_setopt(handle, .CONNECTTIMEOUT, c.long(10))
+	curl.easy_setopt(handle, .NOSIGNAL, c.long(1))
 
 	if cres := curl.easy_perform(handle); cres != .E_OK {
 		return false
@@ -294,6 +305,10 @@ ws_run_single_session :: proc(ws: ^WS_Client) -> bool {
 		return false
 	}
 	hs_text := string(rx_buf[:hs_end])
+	if status_line, _, _ := strings.partition(hs_text, "\r\n"); strings.contains(status_line, " 401") {
+		mark_unauthorized()
+		return false
+	}
 	if !strings.contains(hs_text, "101") || !strings.contains(hs_text, expected_accept) {
 		return false
 	}

@@ -3,6 +3,7 @@ package protocol
 
 import "core:crypto/rsa"
 import "core:encoding/base64"
+import "core:encoding/json"
 import "core:strings"
 import "core:testing"
 import "core:time"
@@ -123,4 +124,62 @@ test_rs256_jwks_sign_and_verify :: proc(t: ^testing.T) {
 	tampered := strings.concatenate({tok[:len(tok) - 2], "AA"}, context.temp_allocator)
 	_, _, st3 := verify_rs256_jwt(tampered, &keys, context.temp_allocator)
 	testing.expect_value(t, st3, RS256_Verify_Status.Invalid_Signature)
+}
+
+@(test)
+test_message_approval_and_agent_draft_json :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	plain := Message{
+		id           = "msg_1",
+		seq          = 1,
+		workspace_id = "ws_1",
+		channel_id   = "ch_1",
+		author_id    = "act_1",
+		body         = "hello",
+		created_at   = 100,
+	}
+	plain_bytes, perr := json.marshal(plain, allocator = context.temp_allocator)
+	testing.expect(t, perr == nil)
+	testing.expect(t, !strings.contains(string(plain_bytes), `"approval"`), "plain message must omit approval field")
+
+	approved := plain
+	approved.author_id = "agt_1"
+	approved.approval = Message_Approval{
+		approved_by = "act_1",
+		edited      = true,
+		draft_id    = "drf_1",
+	}
+	app_bytes, aerr := json.marshal(approved, allocator = context.temp_allocator)
+	testing.expect(t, aerr == nil)
+	testing.expect(t, strings.contains(string(app_bytes), `"approval":{`))
+	testing.expect(t, strings.contains(string(app_bytes), `"approved_by":"act_1"`))
+	testing.expect(t, strings.contains(string(app_bytes), `"edited":true`))
+
+	decoded: Message
+	testing.expect(t, json.unmarshal(app_bytes, &decoded, allocator = context.temp_allocator) == nil)
+	app, has_app := decoded.approval.?
+	testing.expect(t, has_app, "decoded message must retain approval metadata")
+	testing.expect_value(t, app.approved_by, "act_1")
+	testing.expect_value(t, app.edited, true)
+	testing.expect_value(t, app.draft_id, "drf_1")
+
+	draft := Agent_Draft{
+		id             = "drf_1",
+		workspace_id   = "ws_1",
+		channel_id     = "ch_1",
+		thread_root_id = "msg_root",
+		agent_actor_id = "agt_1",
+		body           = "proposed reply",
+		state          = "pending",
+		created_at     = 101,
+	}
+	dbytes, derr := json.marshal(draft, allocator = context.temp_allocator)
+	testing.expect(t, derr == nil)
+	testing.expect(t, !strings.contains(string(dbytes), `"resolved_by"`))
+	decoded_draft: Agent_Draft
+	testing.expect(t, json.unmarshal(dbytes, &decoded_draft, allocator = context.temp_allocator) == nil)
+	testing.expect_value(t, decoded_draft.id, "drf_1")
+	testing.expect_value(t, decoded_draft.state, "pending")
+	testing.expect_value(t, decoded_draft.thread_root_id, "msg_root")
 }

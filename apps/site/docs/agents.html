@@ -6,7 +6,7 @@
     <title>AI Agents &amp; MCP Guide — Awen</title>
     <meta
       name="description"
-      content="Connect Claude Desktop, Cursor, Claude Code, Codex, or custom AI agents to Awen channels and voice Jam transcripts using the built-in MCP server."
+      content="Connect Claude Desktop, Cursor, Claude Code, Codex, or custom AI agents to Awen channels and live Sync transcripts using the built-in MCP server."
     />
     <link rel="stylesheet" href="../styles.css" />
   </head>
@@ -36,7 +36,7 @@
         <h1>AI Agents &amp; MCP Guide</h1>
         <p>
           Give Claude, Cursor, Codex, or your own automation scripts direct access to channels, threads, search, and
-          voice Jam transcripts — with clear human ownership and instant revocation.
+          live Sync transcripts — with clear human ownership and instant revocation.
         </p>
       </div>
     </section>
@@ -130,17 +130,17 @@ awen agents create &lt;workspace_id&gt; scout "Scout"</code></pre>
               <tr>
                 <td><code>awen_search</code></td>
                 <td><code>workspace_id</code>, <code>query</code>, <code>channel_id?</code></td>
-                <td>Full-text search across messages and voice Jam transcripts</td>
+                <td>Full-text search across messages and live Sync transcripts</td>
               </tr>
               <tr>
                 <td><code>awen_start_jam</code></td>
                 <td><code>channel_id</code>, <code>title?</code></td>
-                <td>Starts or joins an active voice Jam in a channel</td>
+                <td>Starts or joins an active live Sync in a channel</td>
               </tr>
               <tr>
                 <td><code>awen_get_jam_transcripts</code></td>
                 <td><code>jam_id</code></td>
-                <td>Reads live spoken transcript segments from a voice Jam</td>
+                <td>Reads live spoken transcript segments from a Sync</td>
               </tr>
             </tbody>
           </table>
@@ -157,7 +157,7 @@ awen channels list &lt;workspace_id&gt;
 # Post a deploy notification
 awen send &lt;channel_id&gt; "Release v1.4 deployed — all checks green."
 
-# Search recent messages &amp; Jam transcripts
+# Search recent messages &amp; Sync transcripts
 awen search &lt;workspace_id&gt; "billing migration"
 
 # React to a message

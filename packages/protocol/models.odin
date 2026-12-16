@@ -70,6 +70,21 @@ Actor :: struct {
 	created_at:     i64    `json:"created_at"`,
 }
 
+Agent_Profile :: struct {
+	actor_id:          string          `json:"actor_id"`,
+	workspace_id:      string          `json:"workspace_id"`,
+	instructions:      string          `json:"instructions"`,
+	model:             string          `json:"model,omitempty"`,
+	autonomy:          string          `json:"autonomy"`, // "on_request" | "suggest" | "act"
+	send_mode:         string          `json:"send_mode"`, // "draft" | "direct"
+	runtime:           string          `json:"runtime"`, // "hosted" | "external"
+	enabled:           bool            `json:"enabled"`,
+	daily_turn_budget: Maybe(i32)      `json:"daily_turn_budget"`, // nil = unlimited / workspace default
+	allowed_tools:     Maybe([]string) `json:"allowed_tools"`, // nil = safe default set
+	created_at:        i64             `json:"created_at"`,
+	updated_at:        i64             `json:"updated_at"`,
+}
+
 Channel_Notif_Pref :: struct {
 	channel_id: string `json:"channel_id"`,
 	level:      string `json:"level"`, // "all" | "mentions" | "muted"
@@ -115,6 +130,12 @@ Link_Unfurl :: struct {
 	image_url:   string `json:"image_url,omitempty"`,
 }
 
+Message_Approval :: struct {
+	approved_by: string `json:"approved_by"`,
+	edited:      bool   `json:"edited"`,
+	draft_id:    string `json:"draft_id,omitempty"`,
+}
+
 Message :: struct {
 	id:                     string        `json:"id"`,
 	seq:                    i64           `json:"seq"`,
@@ -134,6 +155,21 @@ Message :: struct {
 	edited_at:              i64           `json:"edited_at,omitempty"`,
 	deleted_at:             i64           `json:"deleted_at,omitempty"`,
 	created_at:             i64           `json:"created_at"`,
+	approval:               Maybe(Message_Approval) `json:"approval,omitempty"`,
+}
+
+Agent_Draft :: struct {
+	id:             string `json:"id"`,
+	workspace_id:   string `json:"workspace_id"`,
+	channel_id:     string `json:"channel_id"`,
+	thread_root_id: string `json:"thread_root_id,omitempty"`,
+	agent_actor_id: string `json:"agent_actor_id"`,
+	body:           string `json:"body"`,
+	state:          string `json:"state"`, // "pending" | "sent" | "edited_sent" | "discarded"
+	resolved_by:    string `json:"resolved_by,omitempty"`,
+	resolved_at:    i64    `json:"resolved_at,omitempty"`,
+	message_id:     string `json:"message_id,omitempty"`,
+	created_at:     i64    `json:"created_at"`,
 }
 
 Thread_Summary :: struct {
@@ -341,6 +377,45 @@ Slack_Import_Result :: struct {
 	replies_imported:   int `json:"replies_imported"`,
 	reactions_imported: int `json:"reactions_imported"`,
 	skipped:            int `json:"skipped"`,
+}
+
+Agent_Status :: struct {
+	actor_id:       string `json:"actor_id"`,
+	channel_id:     string `json:"channel_id"`,
+	thread_root_id: string `json:"thread_root_id,omitempty"`,
+	state:          string `json:"state"`, // "thinking" | "searching" | "replying" | "working" | "idle"
+	detail:         string `json:"detail,omitempty"`,
+	updated_at:     i64    `json:"updated_at"`,
+	expires_at:     i64    `json:"expires_at,omitempty"`,
+}
+
+Agent_Automation :: struct {
+	id:             string `json:"id"`,
+	workspace_id:   string `json:"workspace_id"`,
+	agent_actor_id: string `json:"agent_actor_id"`,
+	schedule:       string `json:"schedule"`,
+	timezone:       string `json:"timezone"`,
+	channel_id:     string `json:"channel_id"`,
+	prompt:         string `json:"prompt"`,
+	enabled:        bool   `json:"enabled"`,
+	next_run_at:    i64    `json:"next_run_at"`,
+	last_run_at:    i64    `json:"last_run_at,omitempty"`,
+	last_result:    string `json:"last_result,omitempty"`,
+	created_by:     string `json:"created_by"`,
+	created_at:     i64    `json:"created_at"`,
+	updated_at:     i64    `json:"updated_at"`,
+}
+
+Agent_Automation_Due :: struct {
+	automation_id:  string `json:"automation_id"`,
+	workspace_id:   string `json:"workspace_id"`,
+	agent_actor_id: string `json:"agent_actor_id"`,
+	channel_id:     string `json:"channel_id"`,
+	prompt:         string `json:"prompt"`,
+	schedule:       string `json:"schedule"`,
+	timezone:       string `json:"timezone"`,
+	triggered_at:   i64    `json:"triggered_at"`,
+	manual:         bool   `json:"manual,omitempty"`,
 }
 
 now_unix :: proc() -> i64 {

@@ -29,6 +29,9 @@ import type {
   Workspace,
 } from "./types";
 
+/** Fired on window when a cookie session gets 401: Accounts or the server ended it. */
+export const SIGNED_OUT_EVENT = "awen:signed-out";
+
 export class AwenApi {
   readonly baseUrl: string;
   readonly token: string;
@@ -55,6 +58,10 @@ export class AwenApi {
       credentials: "include",
       body: body !== undefined ? JSON.stringify(body) : undefined,
     });
+
+    if (res.status === 401 && !this.token) {
+      window.dispatchEvent(new Event(SIGNED_OUT_EVENT));
+    }
 
     const text = await res.text();
     const parsed = text ? JSON.parse(text) : {};

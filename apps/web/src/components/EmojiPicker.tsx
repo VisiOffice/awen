@@ -76,8 +76,8 @@ const EMOJI_CATALOG: EmojiEntry[] = [
   { e: "📦", n: "package release build", cat: "work" },
   { e: "🚢", n: "ship deploy release", cat: "work" },
   { e: "☕", n: "coffee break morning", cat: "work" },
-  { e: "🎧", n: "headphones jam audio focus", cat: "work" },
-  { e: "🎙️", n: "mic microphone jam voice", cat: "work" },
+  { e: "🎧", n: "headphones sync audio focus", cat: "work" },
+  { e: "🎙️", n: "mic microphone sync voice", cat: "work" },
 
   // Symbols
   { e: "✅", n: "check done complete green yes", cat: "symbols" },

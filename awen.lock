@@ -29,5 +29,11 @@
       "sha256": "d2eb99e47200927217e45a7be8de807178bf635111ff43041795290fa2ddaea8",
       "compiler_version": "dev-2026-12-nightly:709b1cf"
     }
+  },
+  "dagda": {
+    "version": "v0.18.0",
+    "commit": "8cccaffbe710b213cf629db149b3ae2caede5293",
+    "url": "https://github.com/dagda-framework/dagda/archive/8cccaffbe710b213cf629db149b3ae2caede5293.tar.gz",
+    "sha256": "a6ba8919a5fb0b12134005494297e9c0b3fd290cbde39893226a87b376bd651c"
   }
 }

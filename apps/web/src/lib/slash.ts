@@ -15,14 +15,15 @@ export const SLASH_COMMANDS: SlashCommandDef[] = [
     requiresArgs: true,
   },
   {
-    name: "jam",
-    usage: "/jam [title]",
-    description: "Start or join a live audio/video Jam in this channel",
+    name: "sync",
+    aliases: ["jam"],
+    usage: "/sync [title]",
+    description: "Start or join a live audio/video Sync in this channel",
   },
   {
     name: "leave",
     usage: "/leave",
-    description: "Leave your current Jam",
+    description: "Leave your current Sync",
   },
   {
     name: "open",
@@ -89,7 +90,7 @@ export const SLASH_COMMANDS: SlashCommandDef[] = [
   {
     name: "search",
     usage: "/search <query>",
-    description: "Search messages and Jam transcripts",
+    description: "Search messages and Sync transcripts",
     requiresArgs: true,
   },
   {
@@ -192,7 +193,7 @@ export const STANDARD_EMOJI_SHORTCODES: StandardEmojiShortcode[] = [
   { shortcode: "package", emoji: "📦", keywords: "release build" },
   { shortcode: "ship", emoji: "🚢", keywords: "deploy release" },
   { shortcode: "coffee", emoji: "☕", keywords: "break morning" },
-  { shortcode: "headphones", emoji: "🎧", keywords: "jam audio focus" },
+  { shortcode: "headphones", emoji: "🎧", keywords: "sync audio focus" },
   { shortcode: "warning", emoji: "⚠️", keywords: "alert caution" },
   { shortcode: "rotating_light", emoji: "🚨", keywords: "siren incident urgent" },
   { shortcode: "x", emoji: "❌", keywords: "cross cancel fail no" },

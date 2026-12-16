@@ -42,6 +42,7 @@ Device_Token :: struct {
 	token_hash: string,
 	platform:   string,
 	label:      string,
+	sid:        string, // Accounts sign-in (OIDC sid) that minted it; "" for older tokens
 	expires_at: i64,
 	revoked_at: i64,
 	created_at: i64,
@@ -90,7 +91,10 @@ Store :: struct {
 	custom_emoji:          map[string]protocol.Custom_Emoji, // key: "<workspace_id>:<shortcode>"
 	reminders:             map[string]protocol.Reminder,
 	scheduled_messages:    map[string]protocol.Scheduled_Message,
+	agent_drafts:          map[string]protocol.Agent_Draft,
+	agent_automations:     map[string]protocol.Agent_Automation,
 	audit_logs:            [dynamic]protocol.Audit_Log_Entry,
+	agent_profiles:        map[string]protocol.Agent_Profile, // key: agent actor_id
 	events:                [dynamic]protocol.Event,
 }
 
@@ -125,7 +129,10 @@ store_init :: proc(s: ^Store, database_url := "") -> (err_msg: string) {
 	s.custom_emoji = make(map[string]protocol.Custom_Emoji)
 	s.reminders = make(map[string]protocol.Reminder)
 	s.scheduled_messages = make(map[string]protocol.Scheduled_Message)
+	s.agent_drafts = make(map[string]protocol.Agent_Draft)
+	s.agent_automations = make(map[string]protocol.Agent_Automation)
 	s.audit_logs = make([dynamic]protocol.Audit_Log_Entry)
+	s.agent_profiles = make(map[string]protocol.Agent_Profile)
 	s.events = make([dynamic]protocol.Event)
 
 	if database_url != "" {
@@ -185,7 +192,10 @@ store_destroy :: proc(s: ^Store) {
 	delete(s.custom_emoji)
 	delete(s.reminders)
 	delete(s.scheduled_messages)
+	delete(s.agent_drafts)
+	delete(s.agent_automations)
 	delete(s.audit_logs)
+	destroy_agent_profiles(s)
 	delete(s.events)
 }
 
@@ -400,8 +410,9 @@ store_authenticate :: proc(s: ^Store, raw_token: string) -> (actor: protocol.Act
 }
 
 Agent_Result :: struct {
-	actor: protocol.Actor `json:"actor"`,
-	token: string         `json:"token"`,
+	actor:   protocol.Actor         `json:"actor"`,
+	token:   string                 `json:"token"`,
+	profile: protocol.Agent_Profile `json:"profile"`,
 }
 
 store_create_agent :: proc(
@@ -414,58 +425,8 @@ store_create_agent :: proc(
 	res: Agent_Result,
 	err_msg: string,
 ) {
-	sync.mutex_lock(&s.mu)
-	defer sync.mutex_unlock(&s.mu)
-
-	if owner.workspace_id != workspace_id {
-		return {}, "forbidden: workspace mismatch"
-	}
-	if owner.kind != "human" {
-		return {}, "forbidden: only human actors can spawn agents"
-	}
-	if handle == "" {
-		return {}, "handle is required"
-	}
-	for _, existing in s.actors {
-		if existing.workspace_id == workspace_id && existing.handle == handle {
-			return {}, "handle already exists in workspace"
-		}
-	}
-
-	now := protocol.now_unix()
-	agent := protocol.Actor{
-		id             = protocol.new_id("agt"),
-		workspace_id   = strings.clone(workspace_id),
-		kind           = "agent",
-		handle         = strings.clone(handle),
-		display_name   = strings.clone(display_name if display_name != "" else handle),
-		avatar_url     = "",
-		owner_actor_id = strings.clone(owner.id),
-		status         = "active",
-		created_at     = now,
-	}
-	s.actors[agent.id] = agent
-
-	if s.pg != nil {
-		if r, _ := pq.exec_params(
-			s.pg,
-			"INSERT INTO actors (id, workspace_id, kind, handle, display_name, owner_actor_id, status, created_at) VALUES ($1, $2, 'agent', $3, $4, $5, 'active', $6)",
-			{agent.id, agent.workspace_id, agent.handle, agent.display_name, agent.owner_actor_id, fmt.tprintf("%d", now)},
-		); r != nil {
-			pq.PQclear(r)
-		}
-	}
-
-	token := issue_token_locked(s, workspace_id, agent.id, "agent-primary")
-	_ = record_audit_log_locked(
-		s,
-		workspace_id,
-		owner.id,
-		"agent.created",
-		agent.id,
-		fmt.tprintf("Spawned agent @%s (%s)", agent.handle, agent.display_name),
-	)
-	return Agent_Result{actor = agent, token = token}, ""
+	res, _, err_msg = store_create_agent_with_profile(s, owner, workspace_id, handle, display_name)
+	return res, err_msg
 }
 
 store_revoke_actor :: proc(
@@ -1765,7 +1726,7 @@ store_list_events :: proc(
 		if evt.workspace_id != workspace_id || evt.seq <= after_seq {
 			continue
 		}
-		if evt.type == "reminder.triggered" && evt.actor_id != actor.id {
+		if (evt.type == "reminder.triggered" || evt.type == "agent.automation_due") && evt.actor_id != actor.id {
 			continue
 		}
 		if evt.channel_id != "" {
