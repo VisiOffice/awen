@@ -776,6 +776,7 @@ async def test_e2e_draft_mode_blocks_reply_in_thread_bypass_and_empty_allowed_to
             ).json()["drafts"]
             assert len(drafts) == 1
             assert drafts[0]["body"] == "Drafted via tool"
+            assert t1.created_draft_id == drafts[0]["id"]
 
             # Denied-all agent gets `search` rejected and receives empty tools list.
             d2 = await rt_client.poll_trigger(ag_locked["actor"]["id"], wait_secs=1)

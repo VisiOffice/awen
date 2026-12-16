@@ -1305,6 +1305,9 @@ handle_channels_route :: proc(srv: ^Server, req: Http_Request, actor: protocol.A
 			if serr != "" {
 				return json_error(404, serr)
 			}
+			if via_hosted_runtime {
+				audit_runtime_jam_start(srv, actor, jam, created)
+			}
 			if created {
 				hub_broadcast_event(&srv.hub, evt)
 			}

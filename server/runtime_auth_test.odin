@@ -407,6 +407,23 @@ test_runtime_impersonation_auth_membership_audit_and_list :: proc(t: ^testing.T)
 	)
 	testing.expect(t, ok && st == 201)
 
+	// Start jam via impersonation.
+	st, body, ok = test_http_call_with_headers(
+		p,
+		"POST",
+		fmt.tprintf("/v1/channels/%s/jams", priv_ch.id),
+		secret,
+		act_as_scout,
+		`{"title":"Incident Sync"}`,
+	)
+	testing.expect(t, ok && st == 201)
+	Jam_Resp :: struct {
+		jam: protocol.Jam `json:"jam"`,
+	}
+	jam_resp: Jam_Resp
+	testing.expect(t, json.unmarshal(transmute([]byte)body, &jam_resp, allocator = context.temp_allocator) == nil)
+	testing.expect(t, jam_resp.jam.id != "")
+
 	// Ack trigger via impersonation.
 	st, _, ok = test_http_call_with_headers(
 		p,
@@ -418,7 +435,7 @@ test_runtime_impersonation_auth_membership_audit_and_list :: proc(t: ^testing.T)
 	)
 	testing.expect(t, ok && st == 200)
 
-	// 5. Verify audit logs record "via hosted runtime" for message post, draft creation, and reaction.
+	// 5. Verify audit logs record "via hosted runtime" for message post, draft creation, reaction, and jam start.
 	Audit_Resp :: struct {
 		audit_logs: []protocol.Audit_Log_Entry `json:"audit_logs"`,
 	}
@@ -430,6 +447,7 @@ test_runtime_impersonation_auth_membership_audit_and_list :: proc(t: ^testing.T)
 	found_msg_audit := false
 	found_draft_audit := false
 	found_react_audit := false
+	found_jam_audit := false
 	for e in audits.audit_logs {
 		if e.actor_id != scout.actor.id {
 			continue
@@ -443,10 +461,14 @@ test_runtime_impersonation_auth_membership_audit_and_list :: proc(t: ^testing.T)
 		if e.action == "reaction.added" && e.target_id == alice_msg.id && strings.contains(e.detail, "via hosted runtime") {
 			found_react_audit = true
 		}
+		if e.action == "jam.started" && e.target_id == jam_resp.jam.id && strings.contains(e.detail, "via hosted runtime") {
+			found_jam_audit = true
+		}
 	}
 	testing.expect(t, found_msg_audit, "expected message.created audit log via hosted runtime")
 	testing.expect(t, found_draft_audit, "expected agent.draft audit log via hosted runtime")
 	testing.expect(t, found_react_audit, "expected reaction.added audit log via hosted runtime")
+	testing.expect(t, found_jam_audit, "expected jam.started audit log via hosted runtime")
 }
 
 @(test)

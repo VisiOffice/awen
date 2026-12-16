@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+from collections import deque
 import logging
 import signal
 import sys
@@ -26,10 +27,15 @@ class AgentRuntimeWorker:
         *,
         client: AwenClient | None = None,
         providers: ProviderRegistry | None = None,
+        max_completed_turns: int = 200,
     ) -> None:
         self.config = config
         self._owns_client = client is None
-        self.client = client or AwenClient(config.awen_url, config.runtime_secret)
+        self.client = client or AwenClient(
+            config.awen_url,
+            config.runtime_secret,
+            workspace_id=config.workspace_id,
+        )
         self.providers = providers or ProviderRegistry(config)
         self._semaphore = asyncio.Semaphore(config.concurrency)
         self._rate_limiter = ChannelRateLimiter(config.channel_rate_limit_per_min)
@@ -37,7 +43,7 @@ class AgentRuntimeWorker:
         self._poll_tasks: dict[str, asyncio.Task[None]] = {}
         self._actors: dict[str, dict[str, Any]] = {}
         self._in_flight: set[asyncio.Task[TurnResult]] = set()
-        self.completed_turns: list[TurnResult] = []
+        self.completed_turns: deque[TurnResult] = deque(maxlen=max(0, max_completed_turns))
 
     def request_stop(self) -> None:
         self._stop_event.set()
@@ -53,6 +59,8 @@ class AgentRuntimeWorker:
         if self._in_flight:
             await asyncio.gather(*list(self._in_flight), return_exceptions=True)
             self._in_flight.clear()
+
+        await self.providers.aclose()
 
         if self._owns_client:
             await self.client.aclose()
@@ -95,12 +103,28 @@ class AgentRuntimeWorker:
     async def _poll_agent_loop(self, agent_id: str) -> None:
         backoff = 0.5
         while not self._stop_event.is_set():
+            # Acquire a concurrency slot BEFORE polling so triggers are never
+            # claimed server-side while all worker slots are saturated.
+            await self._semaphore.acquire()
+            handed_off = False
+            sleep_backoff: float | None = None
             try:
+                if self._stop_event.is_set():
+                    return
                 delivery = await self.client.poll_trigger(
                     agent_id,
                     wait_secs=self.config.poll_wait_secs,
                 )
                 backoff = 0.5
+                if delivery and delivery.get("trigger"):
+                    actor = self._actors.get(agent_id, {"id": agent_id})
+                    task = asyncio.create_task(
+                        self._run_bounded_turn(actor, delivery),
+                        name=f"turn-{delivery['trigger'].get('id', '')}",
+                    )
+                    self._in_flight.add(task)
+                    task.add_done_callback(self._in_flight.discard)
+                    handed_off = True
             except asyncio.CancelledError:
                 raise
             except AwenAPIError as exc:
@@ -113,28 +137,18 @@ class AgentRuntimeWorker:
                     )
                     return
                 logger.warning("Poll error for agent %s: %s", agent_id, exc)
-                await self._sleep_or_stop(backoff)
+                sleep_backoff = backoff
                 backoff = min(backoff * 2.0, 15.0)
-                continue
             except Exception as exc:
                 logger.warning("Unexpected poll error for agent %s: %s", agent_id, exc)
-                await self._sleep_or_stop(backoff)
+                sleep_backoff = backoff
                 backoff = min(backoff * 2.0, 15.0)
-                continue
+            finally:
+                if not handed_off:
+                    self._semaphore.release()
 
-            if not delivery or not delivery.get("trigger"):
-                continue
-
-            actor = self._actors.get(agent_id, {"id": agent_id})
-            # Acquire semaphore BEFORE launching the turn task so we do not claim more
-            # work than our concurrency budget allows.
-            await self._semaphore.acquire()
-            task = asyncio.create_task(
-                self._run_bounded_turn(actor, delivery),
-                name=f"turn-{delivery['trigger'].get('id', '')}",
-            )
-            self._in_flight.add(task)
-            task.add_done_callback(self._in_flight.discard)
+            if sleep_backoff is not None:
+                await self._sleep_or_stop(sleep_backoff)
 
     async def _run_bounded_turn(self, actor: dict[str, Any], delivery: dict[str, Any]) -> TurnResult:
         try:
@@ -182,6 +196,9 @@ def _configure_logging(level: str) -> None:
         level=getattr(logging, level.upper(), logging.INFO),
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
+    # Clamp HTTP wire loggers so DEBUG never leaks Authorization / runtime secret headers.
+    for noisy in ("httpx", "httpcore", "httpx2", "httpcore2"):
+        logging.getLogger(noisy).setLevel(logging.WARNING)
 
 
 def main(argv: list[str] | None = None) -> int:

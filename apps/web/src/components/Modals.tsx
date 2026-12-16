@@ -1,7 +1,16 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
-import { Bot, Check, Copy, Hash, Mic, Search, UserPlus, X } from "lucide-react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { Bot, Check, Copy, Hash, Lock, Mic, Search, UserPlus, X } from "lucide-react";
 import type { AwenApi } from "../lib/api";
-import type { Actor, AgentCreateResponse, Channel, SearchHit } from "../lib/types";
+import { AUTONOMY_OPTIONS, SEND_MODE_OPTIONS } from "../lib/agents";
+import type {
+  Actor,
+  AgentAutonomy,
+  AgentCreateResponse,
+  AgentProfile,
+  AgentSendMode,
+  Channel,
+  SearchHit,
+} from "../lib/types";
 
 export function CreateChannelModal({
   api,
@@ -89,30 +98,81 @@ export function SpawnAgentModal({
   api,
   workspaceId,
   serverUrl,
+  channels = [],
+  activeChannelId,
   onSpawned,
   onClose,
 }: {
   api: AwenApi;
   workspaceId: string;
   serverUrl: string;
-  onSpawned: (actor: Actor) => void;
+  channels?: Channel[];
+  activeChannelId?: string;
+  onSpawned: (actor: Actor, profile?: AgentProfile, addedChannelIds?: string[]) => void;
   onClose: () => void;
 }) {
+  const selectableChannels = useMemo(
+    () => channels.filter((c) => !c.archived_at && (c.kind === "public" || c.kind === "private")),
+    [channels],
+  );
   const [handle, setHandle] = useState("scout");
   const [displayName, setDisplayName] = useState("Scout Agent");
+  const [instructions, setInstructions] = useState("");
+  const [autonomy, setAutonomy] = useState<AgentAutonomy>("on_request");
+  const [sendMode, setSendMode] = useState<AgentSendMode>("draft");
+  const [selectedChannelIds, setSelectedChannelIds] = useState<string[]>(() => {
+    if (activeChannelId && selectableChannels.some((c) => c.id === activeChannelId)) {
+      return [activeChannelId];
+    }
+    const general = selectableChannels.find((c) => c.name === "general");
+    return general ? [general.id] : [];
+  });
   const [created, setCreated] = useState<AgentCreateResponse | null>(null);
+  const [addedChannelNames, setAddedChannelNames] = useState<string[]>([]);
+  const [channelWarnings, setChannelWarnings] = useState<string[]>([]);
   const [copied, setCopied] = useState(false);
+  const [copiedMcp, setCopiedMcp] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+
+  function toggleChannel(channelId: string) {
+    setSelectedChannelIds((prev) =>
+      prev.includes(channelId) ? prev.filter((id) => id !== channelId) : [...prev, channelId],
+    );
+  }
 
   async function submit(e: FormEvent) {
     e.preventDefault();
     setError("");
     setBusy(true);
     try {
-      const res = await api.createAgent(workspaceId, handle.trim(), displayName.trim() || handle.trim());
+      const res = await api.createAgent(workspaceId, {
+        handle: handle.trim(),
+        display_name: displayName.trim() || handle.trim(),
+        instructions: instructions.trim(),
+        autonomy,
+        send_mode: sendMode,
+      });
+
+      const addedIds: string[] = [];
+      const addedNames: string[] = [];
+      const warnings: string[] = [];
+      for (const cid of selectedChannelIds) {
+        const ch = selectableChannels.find((c) => c.id === cid);
+        try {
+          await api.addChannelMember(cid, res.actor.id, "member");
+          addedIds.push(cid);
+          if (ch) addedNames.push(`#${ch.name}`);
+        } catch (err) {
+          const reason = err instanceof Error ? err.message : "failed to add";
+          warnings.push(`#${ch?.name ?? cid}: ${reason}`);
+        }
+      }
+
+      setAddedChannelNames(addedNames);
+      setChannelWarnings(warnings);
       setCreated(res);
-      onSpawned(res.actor);
+      onSpawned(res.actor, res.profile, addedIds);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to spawn agent");
     } finally {
@@ -142,7 +202,11 @@ export function SpawnAgentModal({
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+      <div
+        className="modal-card spawn-agent-modal"
+        style={{ maxWidth: 560 }}
+        onClick={(e) => e.stopPropagation()}
+      >
         <div className="modal-header">
           <h3 className="modal-title" style={{ display: "flex", alignItems: "center", gap: 8 }}>
             <Bot size={18} color="#38bdf8" /> Spawn First-Class AI Agent
@@ -153,30 +217,110 @@ export function SpawnAgentModal({
         </div>
 
         {!created ? (
-          <form onSubmit={submit}>
+          <form onSubmit={submit} className="spawn-agent-form">
             {error && <div className="error-banner">{error}</div>}
             <p className="auth-subtitle" style={{ marginBottom: 14 }}>
-              Agents get their own workspace identity, channel memberships, and audit trail, linked to your account.
+              Agents get their own workspace identity, channel memberships, profile, and audit trail, linked to your account.
             </p>
+            <div className="agent-form-row">
+              <div className="field" style={{ flex: 1 }}>
+                <label>Agent Handle</label>
+                <input
+                  className="input"
+                  required
+                  autoFocus
+                  placeholder="scout"
+                  value={handle}
+                  onChange={(e) => setHandle(e.target.value)}
+                />
+              </div>
+              <div className="field" style={{ flex: 1 }}>
+                <label>Display Name</label>
+                <input
+                  className="input"
+                  placeholder="Scout Agent"
+                  value={displayName}
+                  onChange={(e) => setDisplayName(e.target.value)}
+                />
+              </div>
+            </div>
+
             <div className="field">
-              <label>Agent Handle</label>
-              <input
-                className="input"
-                required
-                autoFocus
-                value={handle}
-                onChange={(e) => setHandle(e.target.value)}
+              <label>Role &amp; Instructions</label>
+              <textarea
+                className="textarea"
+                rows={3}
+                placeholder="e.g. Triage customer issues in #support, summarize context, and draft clear replies."
+                value={instructions}
+                onChange={(e) => setInstructions(e.target.value)}
               />
             </div>
+
             <div className="field">
-              <label>Display Name</label>
-              <input
-                className="input"
-                value={displayName}
-                onChange={(e) => setDisplayName(e.target.value)}
-              />
+              <label>Autonomy</label>
+              <div className="choice-grid cols-3">
+                {AUTONOMY_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    className={`choice-card ${autonomy === opt.value ? "active" : ""}`}
+                    onClick={() => setAutonomy(opt.value)}
+                  >
+                    <span className="choice-card-title">{opt.label}</span>
+                    <span className="choice-card-desc">{opt.description}</span>
+                  </button>
+                ))}
+              </div>
             </div>
-            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+
+            <div className="field">
+              <label>Send Mode</label>
+              <div className="choice-grid cols-2">
+                {SEND_MODE_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    className={`choice-card ${sendMode === opt.value ? "active" : ""}`}
+                    onClick={() => setSendMode(opt.value)}
+                  >
+                    <span className="choice-card-title">{opt.label}</span>
+                    <span className="choice-card-desc">{opt.description}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {selectableChannels.length > 0 && (
+              <div className="field">
+                <label>
+                  Add to Channels{" "}
+                  <span style={{ fontWeight: 400, color: "var(--text-muted)" }}>
+                    ({selectedChannelIds.length} selected · channel membership is the permission boundary)
+                  </span>
+                </label>
+                <div className="channel-checklist">
+                  {selectableChannels.map((ch) => {
+                    const checked = selectedChannelIds.includes(ch.id);
+                    return (
+                      <label
+                        key={ch.id}
+                        className={`channel-check-item ${checked ? "checked" : ""}`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => toggleChannel(ch.id)}
+                        />
+                        {ch.kind === "private" ? <Lock size={12} /> : <Hash size={12} />}
+                        <span>{ch.name}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 4 }}>
               <button type="button" className="btn" onClick={onClose}>
                 Cancel
               </button>
@@ -190,6 +334,16 @@ export function SpawnAgentModal({
             <p className="auth-subtitle" style={{ marginBottom: 10 }}>
               Agent <strong>@{created.actor.handle}</strong> is live. Save this bearer token — it is only shown once.
             </p>
+            {addedChannelNames.length > 0 && (
+              <div className="agent-spawn-summary">
+                Added to channels: <strong>{addedChannelNames.join(", ")}</strong>
+              </div>
+            )}
+            {channelWarnings.length > 0 && (
+              <div className="error-banner" style={{ marginBottom: 10 }}>
+                Could not add to some channels: {channelWarnings.join("; ")}
+              </div>
+            )}
             <div className="field">
               <label>Agent Bearer Token</label>
               <div style={{ display: "flex", gap: 6 }}>
@@ -208,7 +362,21 @@ export function SpawnAgentModal({
               </div>
             </div>
             <div className="field">
-              <label>Connect via MCP (`awen mcp`)</label>
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+                <label>Connect via MCP (`awen mcp`)</label>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-ghost"
+                  onClick={() => {
+                    void navigator.clipboard.writeText(mcpSnippet);
+                    setCopiedMcp(true);
+                    window.setTimeout(() => setCopiedMcp(false), 1800);
+                  }}
+                >
+                  {copiedMcp ? <Check size={12} /> : <Copy size={12} />}
+                  <span>{copiedMcp ? "Copied" : "Copy"}</span>
+                </button>
+              </div>
               <pre className="code-block">{mcpSnippet}</pre>
             </div>
             <div style={{ display: "flex", justifyContent: "flex-end" }}>

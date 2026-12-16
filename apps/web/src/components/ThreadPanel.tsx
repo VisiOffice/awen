@@ -8,6 +8,7 @@ import {
 } from "react";
 import {
   Bot,
+  CheckCircle2,
   FileText,
   Forward,
   Link2,
@@ -21,7 +22,18 @@ import {
   X,
 } from "lucide-react";
 import type { AwenApi } from "../lib/api";
-import type { Actor, Attachment, Channel, CustomEmoji, Message, Reaction } from "../lib/types";
+import { formatSingleAgentStatus } from "../lib/agents";
+import type {
+  Actor,
+  AgentDraft,
+  AgentStatus,
+  Attachment,
+  Channel,
+  CustomEmoji,
+  Message,
+  Reaction,
+} from "../lib/types";
+import { AgentDraftCard } from "./AgentDraftCard";
 import { EmojiPicker } from "./EmojiPicker";
 import {
   FormattingToolbar,
@@ -39,8 +51,17 @@ interface ThreadPanelProps {
   replies: Message[];
   actorsById: Record<string, Actor>;
   reactionsByMsg: Record<string, Reaction[]>;
+  pendingDrafts?: AgentDraft[];
+  agentStatuses?: AgentStatus[];
   meId?: string;
+  meKind?: Actor["kind"];
+  currentHandle?: string;
+  knownHandles?: Set<string>;
+  knownChannels?: Set<string>;
   canModerate?: boolean;
+  onSendDraft?: (draftId: string, editedBody?: string) => Promise<void>;
+  onDiscardDraft?: (draftId: string) => Promise<void>;
+  onInspectAgent?: (actorId: string) => void;
   draft: string;
   onDraftChange: (rootId: string, text: string) => void;
   onClearDraft: (rootId: string) => void;
@@ -86,8 +107,17 @@ export function ThreadPanel({
   replies,
   actorsById,
   reactionsByMsg,
+  pendingDrafts = [],
+  agentStatuses = [],
   meId,
+  meKind,
+  currentHandle,
+  knownHandles,
+  knownChannels,
   canModerate = false,
+  onSendDraft,
+  onDiscardDraft,
+  onInspectAgent,
   draft,
   onDraftChange,
   onClearDraft,
@@ -325,21 +355,49 @@ export function ThreadPanel({
         data-msg-id={msg.id}
         className={`message-card ${isAgent ? "from-agent" : ""} ${isRoot ? "thread-root-card" : ""} ${highlightedMsgId === msg.id ? "msg-highlight" : ""}`}
       >
-        <div className={`avatar ${isAgent ? "agent" : ""}`}>
+        <div
+          className={`avatar ${isAgent ? "agent" : ""} ${isAgent && onInspectAgent ? "avatar-clickable" : ""}`}
+          onClick={() => {
+            if (isAgent && onInspectAgent) onInspectAgent(msg.author_id);
+          }}
+        >
           {isAgent ? <Bot size={14} /> : (author?.display_name ?? "?").slice(0, 1).toUpperCase()}
         </div>
         <div className="message-content">
           <div className="message-meta">
-            <span className="message-author">{author?.display_name ?? msg.author_id}</span>
+            {isAgent && onInspectAgent ? (
+              <button
+                type="button"
+                className="message-author author-link"
+                onClick={() => onInspectAgent(msg.author_id)}
+              >
+                {author?.display_name ?? msg.author_id}
+              </button>
+            ) : (
+              <span className="message-author">{author?.display_name ?? msg.author_id}</span>
+            )}
             {isAgent && (
-              <span className="badge badge-agent">
-                <Bot size={10} /> Agent
-              </span>
+              <button
+                type="button"
+                className="badge badge-agent badge-btn"
+                onClick={() => onInspectAgent?.(msg.author_id)}
+              >
+                <Bot size={10} /> AI
+              </button>
             )}
             <span className="message-time">
               {formatTime(msg.created_at)}
               {msg.edited_at ? " (edited)" : ""}
             </span>
+            {msg.approval && (
+              <span className="approval-pill" title="Approved from an agent draft">
+                <CheckCircle2 size={10} />
+                <span>
+                  Approved by {actorsById[msg.approval.approved_by]?.display_name ?? msg.approval.approved_by}
+                  {msg.approval.edited ? " (edited)" : ""}
+                </span>
+              </span>
+            )}
             {!isRoot && msg.also_send_to_channel && (
               <span className="broadcast-pill">also sent to channel</span>
             )}
@@ -554,10 +612,42 @@ export function ThreadPanel({
         )}
 
         {replies.map((r) => renderMessage(r, false))}
+
+        {pendingDrafts.length > 0 && onSendDraft && onDiscardDraft && (
+          <div className="drafts-stack" style={{ marginTop: 8 }}>
+            {pendingDrafts.map((d) => (
+              <AgentDraftCard
+                key={d.id}
+                draft={d}
+                agent={actorsById[d.agent_actor_id]}
+                canResolve={meKind !== "agent"}
+                currentHandle={currentHandle}
+                knownHandles={knownHandles}
+                knownChannels={knownChannels}
+                customEmojiMap={customEmojiMap}
+                onSend={onSendDraft}
+                onDiscard={onDiscardDraft}
+                onInspectAgent={onInspectAgent}
+                onMentionClick={onMentionClick}
+                onChannelClick={onChannelClick}
+              />
+            ))}
+          </div>
+        )}
         <div ref={endRef} />
       </div>
 
       <div className="composer-wrap" style={{ padding: 12 }}>
+        {agentStatuses.length > 0 && (
+          <div className="typing-bar" style={{ marginBottom: 4 }}>
+            <span className="agent-status-inline">
+              <span className="agent-status-dot" />
+              <span>
+                {agentStatuses.map((s) => formatSingleAgentStatus(s, actorsById)).join(" · ")}
+              </span>
+            </span>
+          </div>
+        )}
         {emojiTarget?.kind === "composer" && (
           <div className="composer-emoji-anchor">
             <EmojiPicker
