@@ -25,6 +25,12 @@ Commands:
   awen bootstrap <slug> <handle> [display_name]
   awen me
   awen agents create <workspace_id> <handle> [display_name]
+  awen automations list <workspace_id> [agent_actor_id]
+  awen automations get <automation_id>
+  awen automations create <workspace_id> <agent_actor_id> <channel_id> <schedule> <prompt...> [--tz <tz>] [--disabled]
+  awen automations update <automation_id> [--schedule <cron>] [--tz <tz>] [--channel <ch_id>] [--prompt <text>] [--enable|--disable]
+  awen automations delete <automation_id>
+  awen automations run <automation_id>
   awen channels list <workspace_id>
   awen channels create <workspace_id> <name> [kind] [topic]
   awen send <channel_id> <body...>
@@ -200,6 +206,10 @@ main :: proc() {
 		}
 		fmt.eprintln(`{"error":"usage: awen import slack <workspace_id> <export_dir_or_zip>"}`)
 		os.exit(1)
+
+	case "automations":
+		run_automations_cmd(client, args[1:])
+		return
 
 	case:
 		fmt.eprintf(`{"error":"unknown command: %s"}` + "\n", cmd)
