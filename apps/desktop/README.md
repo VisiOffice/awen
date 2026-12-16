@@ -1,6 +1,6 @@
 # Awen Desktop (Odin + Dagda v0.18)
 
-GPU-rendered native Linux, macOS, and Windows desktop client built in Odin on [Dagda `v0.18.0`](https://github.com/dagda-framework/dagda/releases/tag/v0.18.0) and `packages/client/`.
+GPU-rendered native Linux, macOS, and Windows desktop client built in Odin on [Dagda `v0.19.0`](https://github.com/dagda-framework/dagda/releases/tag/v0.19.0) and `packages/client/`.
 
 ## Features
 - **Sign-in & Secrets:** System-browser OIDC SSO (`awen://auth/callback`) with single-instance handoff, masked token entry (`dagda.Masked_Field`), and OS credential store persistence (`app.visioffice.awen`).
@@ -27,13 +27,13 @@ bash scripts/setup-dagda.sh
 # Development build (includes Dagda driver for inspection & automated UI tests):
 ./scripts/odin.sh build apps/desktop \
   -collection:awen=packages \
-  -collection:dagda=.tools/dagda-v0.18.0 \
+  -collection:dagda=.tools/dagda-v0.19.0 \
   -out:build/awen-desktop
 
 # Release build (excludes the Dagda driver per Dagda #354):
 ./scripts/odin.sh build apps/desktop \
   -collection:awen=packages \
-  -collection:dagda=.tools/dagda-v0.18.0 \
+  -collection:dagda=.tools/dagda-v0.19.0 \
   -define:DAGDA_DRIVER=false \
   -o:speed \
   -out:build/awen-desktop-release

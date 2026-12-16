@@ -382,7 +382,7 @@ test_unified_composer_toolbar_actions_and_seamless_focus_border :: proc(t: ^test
 	g_card_focused, ok_cf := comp_find_graphic(app, ID_COMPOSER_CARD)
 	testing.expect(t, ok_cf)
 	testing.expect_value(t, g_card_focused.stroke, app.theme.accent)
-	testing.expect_value(t, app.palette.field_focus_border, app.theme.bg_surface)
+	testing.expect_value(t, app.palette.field_focus_border, app.tokens.accent)
 
 	// Clicking '@' twice in a row does not double-insert '@@'.
 	testing.expect(t, on_handle(app, ID_COMP_MENTION_BTN, .Activate))

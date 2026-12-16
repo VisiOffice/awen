@@ -303,7 +303,7 @@ test_p2_unified_thread_composer_parity_and_hit_testing :: proc(t: ^testing.T) {
 	app.thread_text = string(app.thread_buf[:len("Looks great, shipping now!")])
 
 	c_act := build_canvas(app)
-	testing.expect_value(t, app.palette.field_focus_border, app.theme.bg_surface)
+	testing.expect_value(t, app.palette.field_focus_border, app.tokens.accent)
 	g_card_act, _ := p2_find_graphic(app, ID_POLISH_THREAD_CARD)
 	g_send_act, _ := p2_find_graphic(app, ID_POLISH_TH_SEND_BG)
 	g_sico_act, _ := p2_find_graphic(app, ID_POLISH_TH_SEND_ICON)
@@ -523,4 +523,62 @@ test_timeline_short_history_is_bottom_anchored :: proc(t: ^testing.T) {
 	testing.expectf(t, gap >= 0 && gap < 40, "last message must sit at the bottom of the timeline (gap %v)", gap)
 	testing.expectf(t, first_meta.bounds.y > 200, "short history leaves the empty space above it (first row at %v)", first_meta.bounds.y)
 	testing.expect(t, scroll.viewport.y + scroll.viewport.height <= composer.bounds.y, "the timeline never overlaps the composer")
+}
+
+@(test)
+test_dagda_v019_field_styles_and_hover_change :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	app := p2_make_test_app()
+	defer p2_destroy_test_app(app)
+
+	init_desktop_field_styles(app)
+	found_comp, found_thread, found_signin := false, false, false
+	for fs in app.field_styles {
+		if fs.id == ID_COMPOSER_FIELD {
+			found_comp = true
+			box, has_box := fs.box.?
+			rad, has_rad := fs.corner_radius.?
+			testing.expect(t, has_box && box == .None, "composer field must use borderless Field_Box.None")
+			testing.expect(t, has_rad && rad == 8, "composer field must set corner_radius = 8")
+		} else if fs.id == ID_THREAD_FIELD {
+			found_thread = true
+			box, has_box := fs.box.?
+			testing.expect(t, has_box && box == .None, "thread field must use borderless Field_Box.None")
+		} else if fs.id == ID_SIGNIN_SERVER_FLD {
+			found_signin = true
+			rad, has_rad := fs.corner_radius.?
+			testing.expect(t, has_rad && rad == 8, "standalone fields must set corner_radius = 8")
+			testing.expect(t, fs.box == nil, "standalone fields must keep default Field_Box.Box")
+		}
+	}
+	testing.expect(t, found_comp && found_thread && found_signin)
+
+	// Build timeline so visible row hover slots are populated.
+	_ = build_canvas(app)
+	testing.expect(t, app.msg_pill.vis_count >= 2)
+	row0 := app.msg_pill.vis_row_ids[0]
+	mid0 := app.msg_pill.vis_msg_ids[0]
+	row1 := app.msg_pill.vis_row_ids[1]
+	mid1 := app.msg_pill.vis_msg_ids[1]
+
+	// 1. Entering row 0 via on_hover_change reveals pill for row 0.
+	ch0 := sdlhost.Hover_Change{has_target = true, target_id = row0, stack_len = 1}
+	ch0.stack[0] = row0
+	testing.expect(t, on_hover_change(app, ch0))
+	testing.expect_value(t, app.hovered_msg_id, mid0)
+
+	// 2. Same row fires no rebuild.
+	testing.expect(t, !on_hover_change(app, ch0))
+
+	// 3. Moving to row 1 switches hovered message cleanly.
+	ch1 := sdlhost.Hover_Change{has_target = true, target_id = row1, stack_len = 1}
+	ch1.stack[0] = row1
+	testing.expect(t, on_hover_change(app, ch1))
+	testing.expect_value(t, app.hovered_msg_id, mid1)
+
+	// 4. Leaving window / touch clear (`has_target = false`) clears hover cleanly.
+	ch_leave := sdlhost.Hover_Change{has_target = false, stack_len = 0}
+	testing.expect(t, on_hover_change(app, ch_leave))
+	testing.expect_value(t, app.hovered_msg_id, "")
+	testing.expect(t, !on_hover_change(app, ch_leave))
 }
