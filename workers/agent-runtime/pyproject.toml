@@ -9,7 +9,7 @@ description = "Hosted AI agent runtime worker for Awen"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
-    "anthropic>=0.40",
+    "anthropic>=2.22",  # needs server-side `fallbacks` on beta.messages.create
     "httpx>=0.27",
 ]
 
