@@ -51,7 +51,8 @@ MAX_SELECTABLE              :: 64
 MAX_WRAP                    :: 128
 MAX_TEXT_LINKS              :: 256
 MAX_STYLED_TEXTS            :: 144
-MAX_SPANS_PER_MSG           :: 12
+// #35 Formatting, Block Markdown & Hotkeys
+MAX_SPANS_PER_MSG           :: 48
 MAX_POPOVER_ITEMS           :: 8
 MAX_RX_PILLS_PER_MSG        :: 6
 EMOJI_PICKER_COUNT          :: 24
@@ -406,6 +407,8 @@ Net_Job_Kind :: enum {
 	Load_Audit_Logs,
 	Upload_Custom_Emoji,
 	Delete_Custom_Emoji,
+	// #35 Formatting, Block Markdown & Hotkeys
+	Mark_All_Read,
 }
 
 Net_Job :: struct {
@@ -621,6 +624,8 @@ Desktop_App :: struct {
 	composer_buf:        [2048]u8,
 	composer_focused:    bool,
 	composer_caret:      int,
+	// #35 Formatting, Block Markdown & Hotkeys
+	composer_anchor:     int,
 	composer_dismiss:    int,
 	editing_msg_id:      string,
 	editing_msg_buf:     [128]u8,
@@ -825,10 +830,10 @@ Desktop_App :: struct {
 	tray_unread_rgba:  [TRAY_ICON_SZ * TRAY_ICON_SZ * 4]u8,
 	url_schemes:       [1]string,
 	menus_hidden:      bool,
-	// #36 (+3) + #32 (+1) + #33 (+2) palette actions
-	actions:           [34]dagda.Named_Action,
-	palette_info:      [34]sdlhost.Palette_Action_Info,
-	key_contexts:      [1]sdlhost.Key_Context,
+	// #36 (+3) + #32 (+1) + #33 (+2) + #35 (+11) palette actions
+	actions:           [45]dagda.Named_Action,
+	palette_info:      [45]sdlhost.Palette_Action_Info,
+	key_contexts:      [2]sdlhost.Key_Context,
 	palette_modes:     [3]sdlhost.Palette_Mode,
 	palette_rows:      [MAX_PALETTE_ROWS]sdlhost.Palette_Row,
 	palette_labels:    [MAX_PALETTE_ROWS][96]u8,

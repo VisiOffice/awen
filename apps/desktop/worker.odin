@@ -1100,6 +1100,10 @@ process_net_job :: proc(app: ^Desktop_App, job: ^Net_Job) {
 	case .Open_Attachment:
 		att_open_attachment_worker(app, job.str1)
 
+	// #35 Formatting, Block Markdown & Hotkeys
+	case .Mark_All_Read:
+		worker_mark_all_read(app, job.str1)
+
 	case .Sign_Out:
 		clear_all_pending_attachments(app)
 		clear_minted_agent_token(app)

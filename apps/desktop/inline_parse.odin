@@ -15,7 +15,8 @@ is_url_char :: proc(c: byte) -> bool {
 	return c > ' ' && c != '<' && c != '>' && c != '"' && c != '\'' && c != ')' && c != ']'
 }
 
-// Strips inline Markdown delimiters (**bold**, ~~strike~~, _italic_, `code`) into
+// Strips block & inline Markdown delimiters (fenced code blocks, blockquotes,
+// bulleted/numbered lists, **bold**, ~~strike~~, _italic_, *italic*, `code`) into
 // clean display text stored in dst_buf, records rich Text_Style_Span ranges, and
 // emits theme-aware clickable Text_Link runs for URLs, @mentions, and #channels.
 format_and_parse_message_body :: proc(
@@ -28,112 +29,22 @@ format_and_parse_message_body :: proc(
 	t := app.theme
 	row_buf.span_count = 0
 
-	// Pass 1: strip Markdown syntax into row_buf.body_buf while recording style spans.
-	out_len := 0
-	write_slice :: proc(dst: []u8, out_len: ^int, src: string) -> (start, end: int) {
-		start = out_len^
-		avail := len(dst) - out_len^
-		n := min(len(src), avail)
-		if n > 0 {
-			copy(dst[out_len^:out_len^ + n], src[:n])
-			out_len^ += n
-		}
-		return start, out_len^
-	}
+	// #35 Formatting, Block Markdown & Hotkeys
+	// Pass 1: parse block + inline Markdown into row_buf.body_buf and row_buf.spans.
+	parsed := parse_block_markdown(raw, t, row_buf.body_buf[:], row_buf.spans[:], record_spans = true)
+	row_buf.span_count = parsed.span_count
+	text := parsed.text
+	code_ranges := parsed.code_ranges[:parsed.code_range_count]
 
-	n := len(raw)
-	i := 0
-	for i < n && out_len < len(row_buf.body_buf) {
-		// **bold**
-		if i + 4 < n && raw[i] == '*' && raw[i + 1] == '*' {
-			if end_rel := strings.index(raw[i + 2:], "**"); end_rel > 0 {
-				inner := raw[i + 2:i + 2 + end_rel]
-				s, e := write_slice(row_buf.body_buf[:], &out_len, inner)
-				if e > s && row_buf.span_count < MAX_SPANS_PER_MSG {
-					row_buf.spans[row_buf.span_count] = {
-						start = s,
-						end   = e,
-						style = {bold = true, color = t.text_primary},
-					}
-					row_buf.span_count += 1
-				}
-				i += 2 + end_rel + 2
-				continue
-			}
-		}
-
-		// ~~strikethrough~~
-		if i + 4 < n && raw[i] == '~' && raw[i + 1] == '~' {
-			if end_rel := strings.index(raw[i + 2:], "~~"); end_rel > 0 {
-				inner := raw[i + 2:i + 2 + end_rel]
-				s, e := write_slice(row_buf.body_buf[:], &out_len, inner)
-				if e > s && row_buf.span_count < MAX_SPANS_PER_MSG {
-					row_buf.spans[row_buf.span_count] = {
-						start = s,
-						end   = e,
-						style = {strikethrough = true, color = t.text_muted},
-					}
-					row_buf.span_count += 1
-				}
-				i += 2 + end_rel + 2
-				continue
-			}
-		}
-
-		// `inline code`
-		if raw[i] == '`' && i + 2 < n {
-			if end_rel := strings.index_byte(raw[i + 1:], '`'); end_rel > 0 {
-				inner := raw[i + 1:i + 1 + end_rel]
-				s, e := write_slice(row_buf.body_buf[:], &out_len, inner)
-				if e > s && row_buf.span_count < MAX_SPANS_PER_MSG {
-					row_buf.spans[row_buf.span_count] = {
-						start = s,
-						end   = e,
-						style = {
-							color       = t.code_fg,
-							background  = t.code_bg,
-							font_family = "monospace",
-						},
-					}
-					row_buf.span_count += 1
-				}
-				i += 1 + end_rel + 1
-				continue
-			}
-		}
-
-		// _italic_ (bounded by whitespace or start/end so snake_case isn't touched)
-		if raw[i] == '_' && i + 2 < n && (i == 0 || raw[i - 1] == ' ' || raw[i - 1] == '\n') {
-			if end_rel := strings.index_byte(raw[i + 1:], '_'); end_rel > 0 {
-				after := i + 1 + end_rel + 1
-				if after == n || raw[after] == ' ' || raw[after] == '\n' || raw[after] == '.' || raw[after] == ',' || raw[after] == '!' {
-					inner := raw[i + 1:i + 1 + end_rel]
-					s, e := write_slice(row_buf.body_buf[:], &out_len, inner)
-					if e > s && row_buf.span_count < MAX_SPANS_PER_MSG {
-						row_buf.spans[row_buf.span_count] = {
-							start = s,
-							end   = e,
-							style = {italic = true, color = t.text_secondary},
-						}
-						row_buf.span_count += 1
-					}
-					i = after
-					continue
-				}
-			}
-		}
-
-		row_buf.body_buf[out_len] = raw[i]
-		out_len += 1
-		i += 1
-	}
-
-	text := string(row_buf.body_buf[:out_len])
-
-	// Pass 2: detect clickable URLs, @mentions, and #channels on the clean display string.
+	// Pass 2: detect clickable URLs, @mentions, and #channels on the clean display string
+	// (skipping any byte ranges inside inline code or fenced code blocks).
 	m := len(text)
 	p := 0
 	for p < m {
+		if in_code, skip_to := offset_in_code_ranges(p, code_ranges); in_code {
+			p = max(skip_to, p + 1)
+			continue
+		}
 		if (strings.has_prefix(text[p:], "https://") || strings.has_prefix(text[p:], "http://")) &&
 		   (p == 0 || text[p - 1] == ' ' || text[p - 1] == '\n' || text[p - 1] == '(') {
 			j := p
@@ -287,37 +198,11 @@ format_and_parse_message_body :: proc(
 	return text
 }
 
-// Computes plain-text length after stripping Markdown syntax for accurate virtual-list height estimation.
+// #35 Formatting, Block Markdown & Hotkeys
+// Computes plain-text after stripping block & inline Markdown syntax identically
+// to format_and_parse_message_body for accurate virtual-list height estimation.
 strip_markdown_for_measure :: proc(raw: string, allocator := context.temp_allocator) -> string {
-	b := strings.builder_make(0, len(raw), allocator)
-	n := len(raw)
-	i := 0
-	for i < n {
-		if i + 4 < n && raw[i] == '*' && raw[i + 1] == '*' {
-			if rel := strings.index(raw[i + 2:], "**"); rel > 0 {
-				strings.write_string(&b, raw[i + 2:i + 2 + rel])
-				i += 2 + rel + 2
-				continue
-			}
-		}
-		if i + 4 < n && raw[i] == '~' && raw[i + 1] == '~' {
-			if rel := strings.index(raw[i + 2:], "~~"); rel > 0 {
-				strings.write_string(&b, raw[i + 2:i + 2 + rel])
-				i += 2 + rel + 2
-				continue
-			}
-		}
-		if raw[i] == '`' && i + 2 < n {
-			if rel := strings.index_byte(raw[i + 1:], '`'); rel > 0 {
-				strings.write_string(&b, raw[i + 1:i + 1 + rel])
-				i += 1 + rel + 1
-				continue
-			}
-		}
-		strings.write_byte(&b, raw[i])
-		i += 1
-	}
-	return strings.to_string(b)
+	return strip_block_markdown_for_measure(raw, allocator)
 }
 
 // Detects active /, @, or # autocomplete token right before the composer caret.

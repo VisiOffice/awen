@@ -313,13 +313,10 @@ vlist_measure_row :: proc(data: rawptr, row_index: int, id: dagda.Object_Id) -> 
 	is_own := app.client_state.me.id != "" && item.msg.author_id == app.client_state.me.id
 	measure_w := item.grouped ? max(row_w - 60 - (is_own ? 266 : 190), 140) : content_w
 
+	// #35 Formatting, Block Markdown & Hotkeys
 	vis_h: f32 = 0
 	if strings.trim_space(item.msg.body) != "" || len(item.msg.attachments) == 0 {
-		plain := strip_markdown_for_measure(item.msg.body, context.temp_allocator)
-		m := sdlhost.measure_text(plain, 15, max_width = measure_w)
-		// Account for Dagda's 1.35x multiline line-height and emoji descenders.
-		lines := max(math.ceil(m.height / 18.0), 1)
-		vis_h = max(math.ceil(m.height) + 6, lines * 22 + 4)
+		vis_h = measure_message_body_height(item.msg.body, measure_w)
 	}
 
 	next_is_grouped := row_index + 1 < len(app.timeline_items) && app.timeline_items[row_index + 1].grouped
@@ -331,7 +328,7 @@ vlist_measure_row :: proc(data: rawptr, row_index: int, id: dagda.Object_Id) -> 
 	hdr_h: f32 = item.grouped ? 4 : 32
 	pad_b: f32 = next_is_grouped ? 4 : (item.grouped ? 8 : 14)
 	min_h: f32 = item.grouped ? 30 : (next_is_grouped ? 60 : 72)
-	return clamp(hdr_h + vis_h + att_h + unfurl_h + footer_h + pad_b, min_h, 960) + date_h + div_h, true
+	return clamp(hdr_h + vis_h + att_h + unfurl_h + footer_h + pad_b, min_h, 1600) + date_h + div_h, true
 }
 
 @(private = "file")
@@ -1810,11 +1807,8 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 	add_button(app, &c, ID_COMPOSER_SEND, "composer.send", send_lbl, {main_x + main_w - 90, comp_y + 14, 74, 44}, {
 		fill = t.accent, hover = t.accent_hover, border = t.accent, text = {255, 255, 255, 255}, corner_radius = 8, font_size = 13,
 	})
-	default_hint := "Enter to send  ·  ⌘U attach  ·  / commands  ·  ⌘/ shortcuts" when ODIN_OS == .Darwin else "Enter to send  ·  Ctrl+U attach  ·  / commands  ·  Ctrl+/ shortcuts"
-	hint_txt := "Enter to save  ·  Esc to cancel" if is_editing else default_hint
-	add_label(app, &c, ID_COMPOSER_HINT, "composer.hint", hint_txt, {main_x + 18, comp_y + 66, main_w - 36, 18}, {
-		box = .None, color = t.text_muted, font_size = 11, align = .Left, valign = .Middle, inset = 0,
-	})
+	// #35 Formatting, Block Markdown & Hotkeys
+	build_composer_formatting_strip(app, &c, &tip_n, main_x, comp_y, main_w, is_editing)
 
 	// 5. Caret-anchored /, @, # Autocomplete Popover (#346).
 	refresh_composer_autocomplete(app)
