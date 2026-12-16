@@ -8,15 +8,16 @@ import "core:sync"
 import "awen:protocol"
 
 Auth_Context :: struct {
-	actor:           protocol.Actor,
-	user:            protocol.User,
-	has_user:        bool,
-	session_id:      string,
-	device_token_id: string,
-	is_cookie:       bool,
-	ok:              bool,
-	err_status:      int,
-	err_msg:         string,
+	actor:              protocol.Actor,
+	user:               protocol.User,
+	has_user:           bool,
+	session_id:         string,
+	device_token_id:    string,
+	is_cookie:          bool,
+	via_hosted_runtime: bool,
+	ok:                 bool,
+	err_status:         int,
+	err_msg:            string,
 }
 
 json_response :: proc(status: int, payload: any) -> Http_Response {
@@ -57,6 +58,10 @@ resolve_workspace_for_user :: proc(srv: ^Server, user: protocol.User, ws_hint: s
 // Authenticates either a Bearer token (actor/agent token or native device token)
 // OR an HttpOnly browser session cookie (with SameOrigin CSRF protection on unsafe methods).
 authenticate_request :: proc(srv: ^Server, req: Http_Request, ws_hint := "", check_csrf := true) -> Auth_Context {
+	if rt_ctx, handled := authenticate_runtime_request(srv, req); handled {
+		return rt_ctx
+	}
+
 	ws_id := ws_hint
 	if ws_id == "" {
 		if h, ok := req.headers["x-awen-workspace"]; ok && h != "" {
@@ -278,6 +283,10 @@ dispatch_api :: proc(srv: ^Server, req: Http_Request) -> Http_Response {
 		return json_error(404, "not found")
 	}
 
+	if segs[1] == "runtime" {
+		return handle_runtime_route(srv, req, segs)
+	}
+
 	// Workspace list endpoint works even when a user has 0 workspaces yet!
 	if req.method == "GET" && req.path == "/v1/workspaces" {
 		auth_ctx := authenticate_request(srv, req, "", check_csrf = false)
@@ -427,15 +436,15 @@ dispatch_api :: proc(srv: ^Server, req: Http_Request) -> Http_Response {
 	case "workspaces":
 		return handle_workspaces_route(srv, req, actor, segs)
 	case "channels":
-		return handle_channels_route(srv, req, actor, segs)
+		return handle_channels_route(srv, req, actor, segs, auth_ctx.via_hosted_runtime)
 	case "messages":
-		return handle_messages_route(srv, req, actor, segs)
+		return handle_messages_route(srv, req, actor, segs, auth_ctx.via_hosted_runtime)
 	case "attachments":
 		return handle_attachments_route(srv, req, actor, segs)
 	case "jams":
 		return handle_jams_route(srv, req, actor, segs)
 	case "agents":
-		return handle_agents_route(srv, req, actor, segs)
+		return handle_agents_route(srv, req, actor, segs, auth_ctx.via_hosted_runtime)
 	case "drafts":
 		return handle_drafts_route(srv, req, actor, segs)
 	case "automations":
@@ -934,7 +943,7 @@ handle_workspaces_route :: proc(srv: ^Server, req: Http_Request, actor: protocol
 }
 
 @(private)
-handle_channels_route :: proc(srv: ^Server, req: Http_Request, actor: protocol.Actor, segs: []string) -> Http_Response {
+handle_channels_route :: proc(srv: ^Server, req: Http_Request, actor: protocol.Actor, segs: []string, via_hosted_runtime := false) -> Http_Response {
 	if len(segs) < 3 {
 		return json_error(404, "not found")
 	}
@@ -1130,6 +1139,9 @@ handle_channels_route :: proc(srv: ^Server, req: Http_Request, actor: protocol.A
 				return json_error(400, serr)
 			}
 			if !dup {
+				if via_hosted_runtime {
+					audit_runtime_message_post(srv, actor, msg)
+				}
 				hub_broadcast_event(&srv.hub, evt)
 				server_notify_triggers_for_seq(srv, evt.seq)
 				push_dispatch_message_wake(srv, msg)
@@ -1317,7 +1329,7 @@ handle_channels_route :: proc(srv: ^Server, req: Http_Request, actor: protocol.A
 }
 
 @(private)
-handle_messages_route :: proc(srv: ^Server, req: Http_Request, actor: protocol.Actor, segs: []string) -> Http_Response {
+handle_messages_route :: proc(srv: ^Server, req: Http_Request, actor: protocol.Actor, segs: []string, via_hosted_runtime := false) -> Http_Response {
 	if len(segs) < 3 {
 		return json_error(404, "not found")
 	}
@@ -1362,6 +1374,9 @@ handle_messages_route :: proc(srv: ^Server, req: Http_Request, actor: protocol.A
 		rx, evt, serr := store_add_reaction(&srv.store, actor, msg_id, b.emoji)
 		if serr != "" {
 			return json_error(400, serr)
+		}
+		if via_hosted_runtime {
+			audit_runtime_reaction_add(srv, actor, msg_id, b.emoji)
 		}
 		hub_broadcast_event(&srv.hub, evt)
 		return json_response(201, rx)

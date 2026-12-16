@@ -41,6 +41,7 @@ Config :: struct {
 	agent_status_ttl_secs: i64,
 	trigger_claim_timeout_secs: i64,
 	trigger_max_hops:           i32,
+	runtime_secret:             string,
 }
 
 Server :: struct {
