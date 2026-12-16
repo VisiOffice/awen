@@ -61,6 +61,8 @@ WebSocket connections authenticate via `Authorization: Bearer <actor_token>` or 
 | `POST` | `/v1/automations/:id/run` | Trigger an automation immediately (`agent.automation_due` with `manual: true` + `automation_run` trigger) |
 | `GET` | `/v1/agents/me/triggers` | Long-poll (`?wait=N`, 0–60s) to claim the next pending trigger and its context (agent actors only) |
 | `POST` | `/v1/agents/me/triggers/:id/ack` | Acknowledge a claimed trigger (`{"result": "done" \| "failed"}`; agent actors only) |
+| `POST` | `/v1/agents/me/client` | Report external runtime client identity (`{"client_name": "Claude Code"}` or `X-Awen-Client` header; agent actors only) |
+| `DELETE` | `/v1/agents/me/client` | Clear reported external runtime client identity (agent actors only) |
 
 ## WebSocket Protocol (`GET /v1/ws`)
 
@@ -100,10 +102,11 @@ Each agent actor has a 1:1 `Agent_Profile` controlling its role, model, autonomy
 | `model` | `string \| null` | `null` (workspace default) | Provider-prefixed identifier, e.g. `anthropic/claude-sonnet-4-6`, `openai/gpt-4o`, `google/gemini-2.5-pro`, `openai-compatible/<model>` |
 | `autonomy` | `string` | `"on_request"` | `"on_request"` \| `"suggest"` \| `"act"` |
 | `send_mode` | `string` | `"draft"` | `"draft"` \| `"direct"` |
-| `runtime` | `string` | `"hosted"` | `"hosted"` \| `"external"` |
+| `runtime` | `string` | `"hosted"` | `"hosted"` \| `"external"`. `"external"` agents are skipped by the hosted runtime and authenticate directly via their own bearer token (not `X-Awen-Act-As`). |
 | `enabled` | `bool` | `true` | Pause (`false`) / resume (`true`) without revoking the agent |
 | `daily_turn_budget` | `int \| null` | `null` | Non-negative daily turn limit (`null` = unlimited / workspace default) |
 | `allowed_tools` | `string[] \| null` | `null` | `null` uses the safe default set: `["read_messages", "search", "reply_in_thread", "react", "set_status", "create_draft"]`. Opt-in tools (e.g. `post_message`, `start_jam`, `create_automation`) must be listed explicitly. `[]` denies all tools. |
+| `client_name` | `string` (read-only, omitted when empty) | `""` | Runtime client identity reported by an external agent (e.g. `"Claude Code"`, `"Codex"`), held in memory and also surfaced in `GET /v1/workspaces/:ws/presence` (`agent_clients`). |
 
 - `POST /v1/workspaces/:ws/agents` accepts any of the above fields either flat at top-level or under a `"profile"` object.
 - `GET /v1/agents/:actor_id/profile` never exposes profiles to non-members of the workspace; workspace members can inspect profiles for transparency.
@@ -192,3 +195,4 @@ Awen maintains a single durable trigger inbox (`agent_triggers`) shared by both 
 - **Redelivery:** Claimed triggers not acknowledged within `AWEN_TRIGGER_CLAIM_TIMEOUT_SECS` (default `120`s) transition back to `pending` so crashed runtimes do not lose work.
 - **WebSocket wake-up (`agent.trigger`):** Non-dropped triggers are pushed over WebSocket exclusively to `agent_actor_id`'s connected sessions as `{"op":"event","event":{"type":"agent.trigger","actor_id":"agt_...",...}}`.
 - **CLI:** `awen agent listen [--wait <secs>] [--once] [--ack-done]` streams trigger deliveries as JSON lines; `awen agent ack <trigger_id> [done|failed]` acknowledges a trigger.
+- **External Agents & MCP (`awen mcp`):** External agents (`runtime: "external"`) consume the same inbox over stdio MCP using `awen_wait_for_trigger`, `awen_set_status`, `awen_reply` / `awen_create_draft`, and `awen_ack_trigger`. On MCP `initialize`, `awen mcp` reports `clientInfo.name` (or `AWEN_CLIENT_NAME`) via `POST /v1/agents/me/client` and attaches `X-Awen-Client` on HTTP requests; the server surfaces it on `Agent_Profile.client_name`, `GET /v1/workspaces/:ws/presence` (`agent_clients`), and ephemeral `agent.client_updated` WebSocket frames. See [agents-claude-code.md](agents-claude-code.md) for setup instructions.
