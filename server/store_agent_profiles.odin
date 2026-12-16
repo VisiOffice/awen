@@ -25,6 +25,7 @@ MAX_AGENT_INSTRUCTIONS_BYTES :: 32 * 1024
 MAX_AGENT_MODEL_BYTES :: 256
 MAX_AGENT_ALLOWED_TOOLS :: 128
 MAX_AGENT_TOOL_NAME_BYTES :: 64
+MAX_ACCOUNTS_AGENT_ID_BYTES :: 128
 
 Agent_Profile_Patch :: struct {
 	has_instructions:      bool,
@@ -43,6 +44,8 @@ Agent_Profile_Patch :: struct {
 	daily_turn_budget:     Maybe(i32), // nil clears to unlimited / workspace default
 	has_allowed_tools:     bool,
 	allowed_tools:         Maybe([]string), // nil resets to safe default set
+	has_accounts_agent_id: bool,
+	accounts_agent_id:     Maybe(string), // nil unlinks from Accounts agent
 }
 
 // Returns the default profile for an agent actor.
@@ -64,6 +67,7 @@ agent_profile_default :: proc(
 		enabled           = true,
 		daily_turn_budget = nil,
 		allowed_tools     = nil,
+		accounts_agent_id = nil,
 		created_at        = ts,
 		updated_at        = ts,
 	}
@@ -84,6 +88,7 @@ agent_profile_clone :: proc(
 		enabled           = p.enabled,
 		daily_turn_budget = p.daily_turn_budget,
 		allowed_tools     = nil,
+		accounts_agent_id = nil,
 		created_at        = p.created_at,
 		updated_at        = p.updated_at,
 	}
@@ -93,6 +98,9 @@ agent_profile_clone :: proc(
 			cloned[i] = strings.clone(t, allocator)
 		}
 		out.allowed_tools = cloned
+	}
+	if aid, has_aid := p.accounts_agent_id.?; has_aid {
+		out.accounts_agent_id = strings.clone(aid, allocator)
 	}
 	return out
 }
@@ -250,6 +258,32 @@ validate_agent_tool_name :: proc(raw: string) -> (clean: string, ok: bool) {
 }
 
 @(private)
+validate_accounts_agent_id :: proc(raw: string) -> (clean: Maybe(string), err_msg: string) {
+	trimmed := strings.trim_space(raw)
+	if trimmed == "" {
+		return nil, ""
+	}
+	if len(trimmed) > MAX_ACCOUNTS_AGENT_ID_BYTES {
+		return nil, "accounts_agent_id exceeds maximum length (128 bytes)"
+	}
+	for i := 0; i < len(trimmed); i += 1 {
+		ch := trimmed[i]
+		valid :=
+			(ch >= 'a' && ch <= 'z') ||
+			(ch >= 'A' && ch <= 'Z') ||
+			(ch >= '0' && ch <= '9') ||
+			ch == '_' ||
+			ch == '-' ||
+			ch == ':' ||
+			ch == '.'
+		if !valid {
+			return nil, "accounts_agent_id contains invalid characters"
+		}
+	}
+	return trimmed, ""
+}
+
+@(private)
 validate_agent_profile_patch :: proc(
 	patch: Agent_Profile_Patch,
 	allocator := context.temp_allocator,
@@ -310,6 +344,21 @@ validate_agent_profile_patch :: proc(
 				}
 			}
 			clean.allowed_tools = dedup[:]
+		}
+	}
+	if patch.has_accounts_agent_id {
+		if aid, has_aid := patch.accounts_agent_id.?; has_aid {
+			validated, aerr := validate_accounts_agent_id(aid)
+			if aerr != "" {
+				return {}, aerr
+			}
+			if s, ok := validated.?; ok {
+				clean.accounts_agent_id = strings.clone(s, allocator)
+			} else {
+				clean.accounts_agent_id = nil
+			}
+		} else {
+			clean.accounts_agent_id = nil
 		}
 	}
 	return clean, ""
@@ -432,6 +481,19 @@ parse_agent_profile_patch :: proc(
 		}
 	}
 
+	if v, ok := obj["accounts_agent_id"]; ok {
+		has_any = true
+		patch.has_accounts_agent_id = true
+		switch x in v {
+		case json.Null:
+			patch.accounts_agent_id = nil
+		case json.String:
+			patch.accounts_agent_id = x
+		case json.Integer, json.Float, json.Boolean, json.Array, json.Object:
+			return {}, false, "accounts_agent_id must be a string or null"
+		}
+	}
+
 	return patch, has_any, ""
 }
 
@@ -469,6 +531,10 @@ merge_agent_profile_patch :: proc(base, override: Agent_Profile_Patch) -> Agent_
 	if override.has_allowed_tools {
 		out.has_allowed_tools = true
 		out.allowed_tools = override.allowed_tools
+	}
+	if override.has_accounts_agent_id {
+		out.has_accounts_agent_id = true
+		out.accounts_agent_id = override.accounts_agent_id
 	}
 	return out
 }
@@ -513,6 +579,13 @@ apply_agent_profile_patch :: proc(
 			updated.allowed_tools = nil
 		}
 	}
+	if patch.has_accounts_agent_id {
+		if aid, has_aid := patch.accounts_agent_id.?; has_aid && aid != "" {
+			updated.accounts_agent_id = strings.clone(aid, allocator)
+		} else {
+			updated.accounts_agent_id = nil
+		}
+	}
 	updated.updated_at = now
 	return updated
 }
@@ -534,12 +607,16 @@ pg_upsert_agent_profile_locked :: proc(s: ^Store, p: protocol.Agent_Profile) -> 
 		}
 		tools_param = string(tb)
 	}
+	accounts_agent_param: pq.Param = nil
+	if aid, has_aid := p.accounts_agent_id.?; has_aid && aid != "" {
+		accounts_agent_param = aid
+	}
 	return pg_exec_checked(
 		s.pg,
 		`INSERT INTO agent_profiles (
 			actor_id, workspace_id, instructions, model, autonomy, send_mode, runtime,
-			enabled, daily_turn_budget, allowed_tools, created_at, updated_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11, $12)
+			enabled, daily_turn_budget, allowed_tools, accounts_agent_id, created_at, updated_at
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11, $12, $13)
 		ON CONFLICT (actor_id) DO UPDATE SET
 			instructions      = EXCLUDED.instructions,
 			model             = EXCLUDED.model,
@@ -549,6 +626,7 @@ pg_upsert_agent_profile_locked :: proc(s: ^Store, p: protocol.Agent_Profile) -> 
 			enabled           = EXCLUDED.enabled,
 			daily_turn_budget = EXCLUDED.daily_turn_budget,
 			allowed_tools     = EXCLUDED.allowed_tools,
+			accounts_agent_id = EXCLUDED.accounts_agent_id,
 			updated_at        = EXCLUDED.updated_at`,
 		{
 			p.actor_id,
@@ -561,6 +639,7 @@ pg_upsert_agent_profile_locked :: proc(s: ^Store, p: protocol.Agent_Profile) -> 
 			"true" if p.enabled else "false",
 			budget_param,
 			tools_param,
+			accounts_agent_param,
 			fmt.tprintf("%d", p.created_at),
 			fmt.tprintf("%d", p.updated_at),
 		},
@@ -573,7 +652,7 @@ hydrate_agent_profiles_from_pg :: proc(s: ^Store) -> string {
 	}
 	res, ok := pq.exec_params(
 		s.pg,
-		"SELECT actor_id, workspace_id, instructions, model, autonomy, send_mode, runtime, enabled, daily_turn_budget, allowed_tools::text, created_at, updated_at FROM agent_profiles",
+		"SELECT actor_id, workspace_id, instructions, model, autonomy, send_mode, runtime, enabled, daily_turn_budget, allowed_tools::text, accounts_agent_id, created_at, updated_at FROM agent_profiles",
 		nil,
 	)
 	if res == nil || !ok {
@@ -592,8 +671,8 @@ hydrate_agent_profiles_from_pg :: proc(s: ^Store) -> string {
 			send_mode    = pq.cell_string(res, i, 5),
 			runtime      = pq.cell_string(res, i, 6),
 			enabled      = pq.cell_bool(res, i, 7),
-			created_at   = pq.cell_i64(res, i, 10),
-			updated_at   = pq.cell_i64(res, i, 11),
+			created_at   = pq.cell_i64(res, i, 11),
+			updated_at   = pq.cell_i64(res, i, 12),
 		}
 		if pq.PQgetisnull(res, c.int(i), 8) == 0 {
 			p.daily_turn_budget = pq.cell_i32(res, i, 8)
@@ -603,6 +682,12 @@ hydrate_agent_profiles_from_pg :: proc(s: ^Store) -> string {
 			parsed_tools: []string
 			if uerr := json.unmarshal(transmute([]byte)raw_tools, &parsed_tools, allocator = context.allocator); uerr == nil {
 				p.allowed_tools = parsed_tools
+			}
+		}
+		if pq.PQgetisnull(res, c.int(i), 10) == 0 {
+			aid := pq.cell_string(res, i, 10)
+			if aid != "" {
+				p.accounts_agent_id = aid
 			}
 		}
 		s.agent_profiles[p.actor_id] = p
@@ -894,6 +979,7 @@ handle_agent_profile_route :: proc(
 				return json_error(status, serr)
 			}
 			hub_broadcast_event(&srv.hub, evt)
+			write_token_cache_invalidate_agent(&srv.write_tokens, prof.actor_id)
 			if prof.enabled {
 				trigger_notifier_wake(&srv.trigger_notifier)
 			}

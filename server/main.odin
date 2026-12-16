@@ -124,6 +124,9 @@ main :: proc() {
 		proactive_noise_budget     = int(env_i64_positive("AWEN_PROACTIVE_NOISE_BUDGET", i64(DEFAULT_PROACTIVE_NOISE_BUDGET))),
 		proactive_debounce_secs    = env_i64_positive("AWEN_PROACTIVE_DEBOUNCE_SECS", DEFAULT_PROACTIVE_DEBOUNCE_SECS),
 		suggestion_ttl_secs        = env_i64_positive("AWEN_SUGGESTION_TTL_SECS", DEFAULT_SUGGESTION_TTL_SECS),
+		accounts_base_url          = env_or("AWEN_ACCOUNTS_BASE_URL", ""),
+		accounts_agent_token_path  = env_or("AWEN_ACCOUNTS_AGENT_TOKEN_PATH", DEFAULT_ACCOUNTS_AGENT_TOKEN_PATH),
+		accounts_write_audience    = env_or("AWEN_ACCOUNTS_WRITE_AUDIENCE", DEFAULT_ACCOUNTS_WRITE_AUDIENCE),
 	}
 
 	srv: Server
