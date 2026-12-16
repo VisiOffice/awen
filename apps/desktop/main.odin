@@ -397,6 +397,74 @@ on_handle :: proc(ud: rawptr, id: dagda.Object_Id, action: dagda.Action) -> bool
 			enqueue_job(app, {kind = .Load_Bookmarks_List})
 		}
 		return true
+	case ID_NAV_AGENTS, ID_NAV_ICON_AGENTS:
+		if app.right_panel == .Admin && app.admin_tab == .Agents {
+			app.right_panel = .None
+		} else {
+			open_admin_panel(app, .Agents)
+		}
+		return true
+	case ID_BTN_NEW_CH:
+		if app.right_panel == .New_Channel {
+			app.right_panel = .None
+		} else {
+			open_new_channel_panel(app)
+		}
+		return true
+	case ID_BTN_NEW_DM:
+		if app.right_panel == .New_DM {
+			app.right_panel = .None
+		} else {
+			open_new_dm_panel(app)
+		}
+		return true
+
+	case ID_ADMIN_TAB_AGENTS:
+		app.admin_tab = .Agents
+		return true
+	case ID_ADMIN_TAB_SETTINGS:
+		app.admin_tab = .Settings
+		sync_ws_rename_field(app, force = true)
+		return true
+	case ID_AGENT_TOK_COPY:
+		sync.mutex_lock(&app.job_mu)
+		tok := strings.clone(app.minted_agent_token, context.temp_allocator)
+		sync.mutex_unlock(&app.job_mu)
+		if tok != "" && set_clipboard_text(tok) {
+			sync.mutex_lock(&app.job_mu)
+			app.minted_token_copied = true
+			sync.mutex_unlock(&app.job_mu)
+			set_status_banner(app, "Agent MCP token copied to clipboard")
+		} else {
+			set_status_banner(app, "Failed to copy token to clipboard")
+		}
+		return true
+	case ID_AGENT_TOK_DISMISS:
+		clear_minted_agent_token(app)
+		return true
+	case ID_AGENT_SPAWN_BTN:
+		return submit_spawn_agent(app)
+	case ID_WS_NAME_SAVE_BTN:
+		return submit_rename_workspace(app)
+	case ID_SETTINGS_INVITE_BTN:
+		open_people_and_invites(app, allow_cloud_fallback = true)
+		return true
+	case ID_NEW_CH_PUB_BTN:
+		app.new_ch_private = false
+		return true
+	case ID_NEW_CH_PRIV_BTN:
+		app.new_ch_private = true
+		return true
+	case ID_NEW_CH_CANCEL_BTN:
+		app.right_panel = .None
+		return true
+	case ID_NEW_CH_SUBMIT_BTN:
+		return submit_create_channel(app)
+	case ID_NEW_DM_CLEAR_BTN:
+		new_dm_clear_selected(app)
+		return true
+	case ID_NEW_DM_START_BTN:
+		return submit_start_dm(app)
 
 	case ID_BTN_STAR:
 		cid := active_channel_id(app)
@@ -503,6 +571,35 @@ on_handle :: proc(ud: rawptr, id: dagda.Object_Id, action: dagda.Action) -> bool
 		if cid != "" {
 			_ = cancel_editing_message(app, focus_composer = false)
 			enqueue_job(app, {kind = .Select_Channel, str1 = cid})
+			return true
+		}
+	}
+
+	// Right-panel Admin agent actions (DM & Revoke) and New DM participant rows.
+	if id >= ID_ADMIN_AGENT_DM_BASE && id < ID_ADMIN_AGENT_DM_BASE + dagda.Object_Id(app.admin_agent_count) {
+		idx := int(id - ID_ADMIN_AGENT_DM_BASE)
+		aid := app.admin_agent_ids[idx]
+		if aid != "" {
+			_ = cancel_editing_message(app, focus_composer = false)
+			app.right_panel = .None
+			enqueue_job(app, {kind = .Create_DM, str1 = aid})
+			return true
+		}
+	}
+	if id >= ID_ADMIN_AGENT_REVOKE_BASE && id < ID_ADMIN_AGENT_REVOKE_BASE + dagda.Object_Id(app.admin_agent_count) {
+		idx := int(id - ID_ADMIN_AGENT_REVOKE_BASE)
+		aid := app.admin_agent_ids[idx]
+		hdl := app.admin_agent_handles[idx]
+		if aid != "" {
+			enqueue_job(app, {kind = .Revoke_Actor, str1 = aid, str2 = hdl})
+			return true
+		}
+	}
+	if id >= ID_NEW_DM_ROW_BASE && id < ID_NEW_DM_ROW_BASE + dagda.Object_Id(app.new_dm_row_count) {
+		idx := int(id - ID_NEW_DM_ROW_BASE)
+		aid := app.new_dm_row_actor_ids[idx]
+		if aid != "" {
+			_ = new_dm_toggle_selected(app, aid)
 			return true
 		}
 	}
@@ -681,6 +778,22 @@ on_action :: proc(ud: rawptr, inv: sdlhost.Action_Invocation) -> bool {
 		app.right_panel = app.right_panel == .Later ? .None : .Later
 		if app.right_panel == .Later { enqueue_job(app, {kind = .Load_Bookmarks_List}) }
 		return true
+	case "awen.admin":
+		if app.right_panel == .Admin {
+			app.right_panel = .None
+		} else {
+			open_admin_panel(app, .Agents)
+		}
+		return true
+	case "awen.new_channel":
+		open_new_channel_panel(app)
+		return true
+	case "awen.new_dm":
+		open_new_dm_panel(app)
+		return true
+	case "awen.invite_people":
+		open_people_and_invites(app)
+		return true
 	case "awen.toggle_sidebar":
 		app.sidebar_hidden = !app.sidebar_hidden
 		return true
@@ -825,6 +938,44 @@ on_text_before_commit :: proc(ud: rawptr, prop: sdlhost.Text_Edit_Proposal) -> s
 		}
 		return {kind = .Refuse}
 	}
+	if prop.field_id == ID_AGENT_HANDLE_FLD && prop.source == .Return {
+		app.agent_handle_text = copy_into(app.agent_handle_buf[:], prop.current_text)
+		if submit_spawn_agent(app) {
+			return {kind = .Replace, text = "", caret = 0}
+		}
+		return {kind = .Refuse}
+	}
+	if prop.field_id == ID_AGENT_NAME_FLD && prop.source == .Return {
+		app.agent_name_text = copy_into(app.agent_name_buf[:], prop.current_text)
+		if submit_spawn_agent(app) {
+			return {kind = .Replace, text = "", caret = 0}
+		}
+		return {kind = .Refuse}
+	}
+	if prop.field_id == ID_WS_NAME_FLD && prop.source == .Return {
+		app.ws_rename_text = copy_into(app.ws_rename_buf[:], prop.current_text)
+		_ = submit_rename_workspace(app)
+		return {kind = .Refuse}
+	}
+	if prop.field_id == ID_NEW_CH_NAME_FLD && prop.source == .Return {
+		app.new_ch_name_text = copy_into(app.new_ch_name_buf[:], prop.current_text)
+		_ = submit_create_channel(app)
+		return {kind = .Refuse}
+	}
+	if prop.field_id == ID_NEW_CH_TOPIC_FLD && prop.source == .Return {
+		app.new_ch_topic_text = copy_into(app.new_ch_topic_buf[:], prop.current_text)
+		_ = submit_create_channel(app)
+		return {kind = .Refuse}
+	}
+	if prop.field_id == ID_NEW_DM_FILTER_FLD && prop.source == .Return {
+		app.new_dm_filter_text = copy_into(app.new_dm_filter_buf[:], prop.current_text)
+		if app.new_dm_selected_count > 0 {
+			_ = submit_start_dm(app)
+		} else if app.new_dm_row_count > 0 && app.new_dm_row_actor_ids[0] != "" {
+			_ = new_dm_toggle_selected(app, app.new_dm_row_actor_ids[0])
+		}
+		return {kind = .Refuse}
+	}
 	return {kind = .Accept}
 }
 
@@ -862,6 +1013,24 @@ on_text_commit :: proc(ud: rawptr, id: dagda.Object_Id, new_text: string) -> boo
 	case ID_SEARCH_FIELD:
 		app.search_text = copy_into(app.search_buf[:], new_text)
 		return true
+	case ID_AGENT_HANDLE_FLD:
+		app.agent_handle_text = copy_into(app.agent_handle_buf[:], new_text)
+		return true
+	case ID_AGENT_NAME_FLD:
+		app.agent_name_text = copy_into(app.agent_name_buf[:], new_text)
+		return true
+	case ID_WS_NAME_FLD:
+		app.ws_rename_text = copy_into(app.ws_rename_buf[:], new_text)
+		return true
+	case ID_NEW_CH_NAME_FLD:
+		app.new_ch_name_text = copy_into(app.new_ch_name_buf[:], new_text)
+		return true
+	case ID_NEW_CH_TOPIC_FLD:
+		app.new_ch_topic_text = copy_into(app.new_ch_topic_buf[:], new_text)
+		return true
+	case ID_NEW_DM_FILTER_FLD:
+		app.new_dm_filter_text = copy_into(app.new_dm_filter_buf[:], new_text)
+		return true
 	}
 	return false
 }
@@ -896,8 +1065,16 @@ on_popover :: proc(ud: rawptr, ev: sdlhost.Popover_Event) -> bool {
 			app.ws_picker_open = false
 			return true
 		case .Accept:
-			idx := int(ev.item_id - ID_WS_POP_ITEM_BASE)
 			app.ws_picker_open = false
+			if ev.item_id == ID_WS_POP_ADMIN {
+				open_admin_panel(app, .Agents)
+				return true
+			}
+			if ev.item_id == ID_WS_POP_INVITE {
+				open_people_and_invites(app)
+				return true
+			}
+			idx := int(ev.item_id - ID_WS_POP_ITEM_BASE)
 			if idx >= 0 && idx < app.ws_pop_count {
 				wid := app.ws_pop_ws_ids[idx]
 				if wid != "" {
@@ -1105,6 +1282,10 @@ init_menus_and_actions :: proc(app: ^Desktop_App) {
 		{name = "awen.switch_ws_7",       label = "Switch to Entity 7"},
 		{name = "awen.switch_ws_8",       label = "Switch to Entity 8"},
 		{name = "awen.switch_ws_9",       label = "Switch to Entity 9"},
+		{name = "awen.admin",             label = "Workspace Settings & AI Agents"},
+		{name = "awen.new_channel",       label = "Create Channel"},
+		{name = "awen.new_dm",            label = "New Direct Message"},
+		{name = "awen.invite_people",     label = "Manage People & Invites"},
 	}
 	app.palette_info = {
 		{name = "awen.search",            category = "Navigation"},
@@ -1131,6 +1312,10 @@ init_menus_and_actions :: proc(app: ^Desktop_App) {
 		{name = "awen.switch_ws_7",       category = "Workspace"},
 		{name = "awen.switch_ws_8",       category = "Workspace"},
 		{name = "awen.switch_ws_9",       category = "Workspace"},
+		{name = "awen.admin",             category = "Workspace"},
+		{name = "awen.new_channel",       category = "Workspace"},
+		{name = "awen.new_dm",            category = "Navigation"},
+		{name = "awen.invite_people",     category = "Workspace"},
 	}
 	app.key_contexts = {
 		{id = ID_COMPOSER_FIELD, name = "composer"},
@@ -1254,7 +1439,19 @@ main :: proc() {
 	apply_scheme(app, scheme)
 	init_menus_and_actions(app)
 
-	app.editable_targets = {ID_SIGNIN_SERVER_FLD, ID_SIGNIN_TOKEN_FLD, ID_COMPOSER_FIELD, ID_THREAD_FIELD, ID_SEARCH_FIELD}
+	app.editable_targets = {
+		ID_SIGNIN_SERVER_FLD,
+		ID_SIGNIN_TOKEN_FLD,
+		ID_COMPOSER_FIELD,
+		ID_THREAD_FIELD,
+		ID_SEARCH_FIELD,
+		ID_AGENT_HANDLE_FLD,
+		ID_AGENT_NAME_FLD,
+		ID_WS_NAME_FLD,
+		ID_NEW_CH_NAME_FLD,
+		ID_NEW_CH_TOPIC_FLD,
+		ID_NEW_DM_FILTER_FLD,
+	}
 	app.multiline_targets = {ID_COMPOSER_FIELD, ID_THREAD_FIELD}
 	app.field_styles = {
 		{id = ID_SIGNIN_SERVER_FLD, font_size = 14},
@@ -1262,6 +1459,12 @@ main :: proc() {
 		{id = ID_COMPOSER_FIELD,    font_size = 14},
 		{id = ID_THREAD_FIELD,      font_size = 13},
 		{id = ID_SEARCH_FIELD,      font_size = 13},
+		{id = ID_AGENT_HANDLE_FLD,  font_size = 13},
+		{id = ID_AGENT_NAME_FLD,    font_size = 13},
+		{id = ID_WS_NAME_FLD,       font_size = 13},
+		{id = ID_NEW_CH_NAME_FLD,   font_size = 13},
+		{id = ID_NEW_CH_TOPIC_FLD,  font_size = 13},
+		{id = ID_NEW_DM_FILTER_FLD, font_size = 13},
 	}
 	app.placeholders = {
 		{id = ID_SIGNIN_SERVER_FLD, text = "https://chat.visioffice.app"},
@@ -1269,6 +1472,12 @@ main :: proc() {
 		{id = ID_COMPOSER_FIELD,    text = "Message channel… (Enter to send, / for commands, @ to mention)"},
 		{id = ID_THREAD_FIELD,      text = "Reply in thread…"},
 		{id = ID_SEARCH_FIELD,      text = "Search (from:@user in:#chan has:link)…"},
+		{id = ID_AGENT_HANDLE_FLD,  text = "codex-bot"},
+		{id = ID_AGENT_NAME_FLD,    text = "Codex Bot"},
+		{id = ID_WS_NAME_FLD,       text = "Workspace display name"},
+		{id = ID_NEW_CH_NAME_FLD,   text = "engineering"},
+		{id = ID_NEW_CH_TOPIC_FLD,  text = "What happens in this room?"},
+		{id = ID_NEW_DM_FILTER_FLD, text = "Search people or AI agents…"},
 	}
 	app.url_schemes = {URL_SCHEME}
 

@@ -34,8 +34,11 @@ TRAY_ICON_SZ  :: 24
 
 // Fixed capacities for Dagda's borrowed App slices (host-thread refreshed in build_canvas).
 MAX_RAIL_WORKSPACES         :: 9
-NUM_UI_ICONS                :: 7
+NUM_UI_ICONS                :: 8
 MAX_TOOLTIPS                :: 24
+MAX_ADMIN_AGENTS            :: 16
+MAX_DM_PICKER_ROWS          :: 32
+MAX_NEW_DM_SELECT           :: 16
 MAX_SIDEBAR_CHANNELS        :: 64
 MAX_VISIBLE_MSGS            :: 48
 MAX_RIGHT_ITEMS             :: 40
@@ -198,6 +201,9 @@ ID_WS_DROPDOWN_BTN   :: dagda.Object_Id(430)
 ID_WS_CHEVRON_ICON   :: dagda.Object_Id(431)
 ID_WS_POP            :: dagda.Object_Id(432)
 ID_WS_POP_ITEM_BASE  :: dagda.Object_Id(440) // 440..455 workspace dropdown items
+ID_WS_POP_DIVIDER    :: dagda.Object_Id(456)
+ID_WS_POP_ADMIN      :: dagda.Object_Id(457)
+ID_WS_POP_INVITE     :: dagda.Object_Id(458)
 ID_SIDEBAR_JUMP      :: dagda.Object_Id(460)
 ID_SIDEBAR_JUMP_ICON :: dagda.Object_Id(461)
 ID_SIDEBAR_JUMP_KBD  :: dagda.Object_Id(462)
@@ -213,6 +219,79 @@ ID_BTN_PINS_TXT      :: dagda.Object_Id(472)
 ID_BTN_SEARCH_TXT    :: dagda.Object_Id(473)
 ID_BTN_JAM_TXT       :: dagda.Object_Id(474)
 ID_COMPOSER_SEND_TXT :: dagda.Object_Id(475)
+
+// Sidebar AI Agents nav & quick-create "+" buttons (480..489).
+ID_NAV_AGENTS        :: dagda.Object_Id(480)
+ID_NAV_ICON_AGENTS   :: dagda.Object_Id(481)
+ID_BTN_NEW_CH        :: dagda.Object_Id(482)
+ID_BTN_NEW_DM        :: dagda.Object_Id(483)
+
+// Right-panel Workspace Admin & Agents static IDs (500..559).
+ID_ADMIN_TAB_BAR         :: dagda.Object_Id(500)
+ID_ADMIN_TAB_AGENTS      :: dagda.Object_Id(501)
+ID_ADMIN_TAB_SETTINGS    :: dagda.Object_Id(502)
+ID_AGENT_TOK_CARD        :: dagda.Object_Id(505)
+ID_AGENT_TOK_TITLE       :: dagda.Object_Id(506)
+ID_AGENT_TOK_SUB         :: dagda.Object_Id(507)
+ID_AGENT_TOK_BOX         :: dagda.Object_Id(508)
+ID_AGENT_TOK_VAL         :: dagda.Object_Id(509)
+ID_AGENT_TOK_COPY        :: dagda.Object_Id(510)
+ID_AGENT_TOK_DISMISS     :: dagda.Object_Id(511)
+ID_AGENT_FORM_CARD       :: dagda.Object_Id(515)
+ID_AGENT_FORM_TITLE      :: dagda.Object_Id(516)
+ID_AGENT_HANDLE_LBL      :: dagda.Object_Id(517)
+ID_AGENT_HANDLE_FLD      :: dagda.Object_Id(518)
+ID_AGENT_NAME_LBL        :: dagda.Object_Id(519)
+ID_AGENT_NAME_FLD        :: dagda.Object_Id(520)
+ID_AGENT_SPAWN_BTN       :: dagda.Object_Id(521)
+ID_AGENT_NOTE_LBL        :: dagda.Object_Id(522)
+ID_AGENT_LIST_HDR        :: dagda.Object_Id(523)
+ID_AGENT_EMPTY_LBL       :: dagda.Object_Id(524)
+ID_SETTINGS_WS_CARD      :: dagda.Object_Id(530)
+ID_SETTINGS_WS_TITLE     :: dagda.Object_Id(531)
+ID_WS_NAME_FLD           :: dagda.Object_Id(532)
+ID_WS_NAME_SAVE_BTN      :: dagda.Object_Id(533)
+ID_SETTINGS_WS_HINT      :: dagda.Object_Id(534)
+ID_SETTINGS_META_CARD    :: dagda.Object_Id(535)
+ID_SETTINGS_META_SLUG    :: dagda.Object_Id(536)
+ID_SETTINGS_META_ROLE    :: dagda.Object_Id(537)
+ID_SETTINGS_META_GOV     :: dagda.Object_Id(538)
+ID_SETTINGS_PEOPLE_CARD  :: dagda.Object_Id(540)
+ID_SETTINGS_PEOPLE_TITLE :: dagda.Object_Id(541)
+ID_SETTINGS_PEOPLE_DESC  :: dagda.Object_Id(542)
+ID_SETTINGS_INVITE_BTN   :: dagda.Object_Id(543)
+
+// Right-panel Create Channel static IDs (560..579).
+ID_NEW_CH_CARD           :: dagda.Object_Id(560)
+ID_NEW_CH_NAME_LBL       :: dagda.Object_Id(561)
+ID_NEW_CH_NAME_FLD       :: dagda.Object_Id(562)
+ID_NEW_CH_VIS_LBL        :: dagda.Object_Id(563)
+ID_NEW_CH_PUB_BTN        :: dagda.Object_Id(564)
+ID_NEW_CH_PRIV_BTN       :: dagda.Object_Id(565)
+ID_NEW_CH_VIS_HINT       :: dagda.Object_Id(566)
+ID_NEW_CH_TOPIC_LBL      :: dagda.Object_Id(567)
+ID_NEW_CH_TOPIC_FLD      :: dagda.Object_Id(568)
+ID_NEW_CH_CANCEL_BTN     :: dagda.Object_Id(569)
+ID_NEW_CH_SUBMIT_BTN     :: dagda.Object_Id(570)
+
+// Right-panel New DM static IDs (580..599).
+ID_NEW_DM_SUB_LBL        :: dagda.Object_Id(580)
+ID_NEW_DM_FILTER_FLD     :: dagda.Object_Id(581)
+ID_NEW_DM_EMPTY_LBL      :: dagda.Object_Id(582)
+ID_NEW_DM_SEL_LBL        :: dagda.Object_Id(583)
+ID_NEW_DM_CLEAR_BTN      :: dagda.Object_Id(584)
+ID_NEW_DM_START_BTN      :: dagda.Object_Id(585)
+ID_NEW_DM_FOOTER_DIV     :: dagda.Object_Id(586)
+
+// Right-panel Admin Agent dynamic list IDs (600..699).
+ID_ADMIN_AGENT_CARD_BASE   :: dagda.Object_Id(600) // 600..615
+ID_ADMIN_AGENT_NAME_BASE   :: dagda.Object_Id(620) // 620..635
+ID_ADMIN_AGENT_META_BASE   :: dagda.Object_Id(640) // 640..655
+ID_ADMIN_AGENT_DM_BASE     :: dagda.Object_Id(660) // 660..675
+ID_ADMIN_AGENT_REVOKE_BASE :: dagda.Object_Id(680) // 680..695
+
+// Right-panel New DM dynamic actor rows (700..739).
+ID_NEW_DM_ROW_BASE         :: dagda.Object_Id(700) // 700..731
 
 // Dynamic item ID ranges (stable hash-based or slot-addressed).
 ID_SIDEBAR_CH_BASE     :: dagda.Object_Id(1_000) // + slot idx mapped via sidebar_ch_ids
@@ -244,6 +323,14 @@ Right_Panel_Mode :: enum {
 	Activity,
 	Later,
 	Search,
+	Admin,
+	New_Channel,
+	New_DM,
+}
+
+Admin_Tab :: enum {
+	Agents,
+	Settings,
 }
 
 Autocomplete_Kind :: enum {
@@ -278,6 +365,7 @@ Net_Job_Kind :: enum {
 	Set_DND,
 	Set_Notif_Level,
 	Open_DM_By_Handle,
+	Create_DM,
 	Start_Jam,
 	Leave_Jam,
 	Create_Channel,
@@ -286,6 +374,8 @@ Net_Job_Kind :: enum {
 	Archive_Channel,
 	Create_Reminder,
 	Create_Agent,
+	Revoke_Actor,
+	Rename_Workspace,
 	Sync_Workspace_Meta,
 	Upload_File,
 	Fetch_Image,
@@ -538,12 +628,63 @@ Desktop_App :: struct {
 	rail_ws_init_bufs: [MAX_RAIL_WORKSPACES][4]u8,
 	rail_ws_count:     int,
 	ws_picker_open:    bool,
-	ws_pop_ids:        [MAX_RAIL_WORKSPACES]dagda.Object_Id,
+	ws_pop_content:    [MAX_RAIL_WORKSPACES + 4]dagda.Object_Id,
+	ws_pop_items:      [MAX_RAIL_WORKSPACES + 2]dagda.Object_Id,
 	ws_pop_labels:     [MAX_RAIL_WORKSPACES][96]u8,
 	ws_pop_ws_ids:     [MAX_RAIL_WORKSPACES]string,
 	ws_pop_count:      int,
 	tooltips:          [MAX_TOOLTIPS]dagda.Tooltip,
 	tooltip_bufs:      [MAX_TOOLTIPS][96]u8,
+
+	// Workspace Admin, AI Agents, Create Channel & New DM panel state.
+	admin_tab:                 Admin_Tab,
+	agent_handle_text:         string,
+	agent_handle_buf:          [64]u8,
+	agent_name_text:           string,
+	agent_name_buf:            [96]u8,
+	agent_spawning:            bool,
+	minted_agent_handle:       string,
+	minted_agent_handle_buf:   [64]u8,
+	minted_agent_token:        string,
+	minted_agent_token_buf:    [256]u8,
+	minted_token_copied:       bool,
+	minted_token_title_buf:    [96]u8,
+	minted_token_preview_buf:  [64]u8,
+	admin_agent_ids:           [MAX_ADMIN_AGENTS]string,
+	admin_agent_handles:       [MAX_ADMIN_AGENTS]string,
+	admin_agent_name_bufs:     [MAX_ADMIN_AGENTS][96]u8,
+	admin_agent_meta_bufs:     [MAX_ADMIN_AGENTS][96]u8,
+	admin_agent_count:         int,
+	admin_tab_agents_buf:      [32]u8,
+	admin_list_hdr_buf:        [48]u8,
+
+	ws_rename_text:            string,
+	ws_rename_buf:             [96]u8,
+	ws_rename_synced_id:       string,
+	ws_rename_synced_id_buf:   [64]u8,
+	ws_rename_synced_name:     string,
+	ws_rename_synced_name_buf: [96]u8,
+	ws_renaming:               bool,
+	settings_slug_buf:         [96]u8,
+	settings_role_buf:         [96]u8,
+	settings_gov_buf:          [96]u8,
+
+	new_ch_name_text:          string,
+	new_ch_name_buf:           [96]u8,
+	new_ch_topic_text:         string,
+	new_ch_topic_buf:          [256]u8,
+	new_ch_private:            bool,
+
+	new_dm_filter_text:        string,
+	new_dm_filter_buf:         [96]u8,
+	new_dm_row_actor_ids:      [MAX_DM_PICKER_ROWS]string,
+	new_dm_row_labels:         [MAX_DM_PICKER_ROWS][128]u8,
+	new_dm_row_count:          int,
+	new_dm_selected_ids:       [MAX_NEW_DM_SELECT][64]u8,
+	new_dm_selected_lens:      [MAX_NEW_DM_SELECT]int,
+	new_dm_selected_count:     int,
+	new_dm_sel_buf:            [64]u8,
+	new_dm_start_buf:          [48]u8,
 
 	// Sidebar channel lookup (slot index -> channel ID).
 	sidebar_ch_ids:         [MAX_SIDEBAR_CHANNELS]string,
@@ -607,6 +748,7 @@ Desktop_App :: struct {
 	nav_threads_buf:   [40]u8,
 	nav_activity_buf:  [40]u8,
 	nav_later_buf:     [40]u8,
+	nav_agents_buf:    [40]u8,
 	right_title_buf:   [96]u8,
 	new_msgs_buf:      [48]u8,
 	typing_buf:        [160]u8,
@@ -623,13 +765,13 @@ Desktop_App :: struct {
 	graphics:          [MAX_GRAPHICS]sdlhost.Graphic,
 	label_styles:      [MAX_LABEL_STYLES]dagda.Label_Style_Entry,
 	button_styles:     [MAX_BUTTON_STYLES]dagda.Button_Style_Entry,
-	editable_targets:  [5]dagda.Object_Id,
+	editable_targets:  [11]dagda.Object_Id,
 	multiline_targets: [2]dagda.Object_Id,
 	wrap_targets:      [MAX_WRAP]dagda.Object_Id,
 	selectable_targets:[MAX_SELECTABLE]dagda.Object_Id,
-	field_styles:      [5]dagda.Field_Style,
+	field_styles:      [11]dagda.Field_Style,
 	masked_fields:     [1]dagda.Masked_Field,
-	placeholders:      [5]sdlhost.Text_Placeholder,
+	placeholders:      [11]sdlhost.Text_Placeholder,
 	text_links:        [MAX_TEXT_LINKS]dagda.Text_Link,
 	styled_texts:      [MAX_STYLED_TEXTS]dagda.Styled_Text_Entry,
 	popovers:          [3]dagda.Popover,
@@ -650,8 +792,8 @@ Desktop_App :: struct {
 	tray_unread_rgba:  [TRAY_ICON_SZ * TRAY_ICON_SZ * 4]u8,
 	url_schemes:       [1]string,
 	menus_hidden:      bool,
-	actions:           [24]dagda.Named_Action,
-	palette_info:      [24]sdlhost.Palette_Action_Info,
+	actions:           [28]dagda.Named_Action,
+	palette_info:      [28]sdlhost.Palette_Action_Info,
 	key_contexts:      [1]sdlhost.Key_Context,
 	palette_modes:     [3]sdlhost.Palette_Mode,
 	palette_rows:      [MAX_PALETTE_ROWS]sdlhost.Palette_Row,

@@ -13,6 +13,7 @@ IMG_ICON_SEARCH   :: u64(4)
 IMG_ICON_LOCK     :: u64(5)
 IMG_ICON_CHEVRON  :: u64(6)
 IMG_ICON_PLUS     :: u64(7)
+IMG_ICON_BOT      :: u64(8)
 
 // Clean filled/stroked 20x20 Lucide-style SVGs rasterized and tinted by Dagda's SVG engine.
 @(private = "file")
@@ -58,6 +59,16 @@ SVG_PLUS_STR :: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" wid
 	`<path fill="none" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round" d="M5 12h14"/>` +
 	`</svg>`
 
+@(private = "file")
+SVG_BOT_STR :: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24">` +
+	`<path fill="none" stroke="#ffffff" stroke-width="2.1" stroke-linecap="round" d="M12 8V4H8"/>` +
+	`<rect fill="none" stroke="#ffffff" stroke-width="2.1" x="4" y="8" width="16" height="12" rx="2"/>` +
+	`<path fill="none" stroke="#ffffff" stroke-width="2.1" stroke-linecap="round" d="M2 14h2"/>` +
+	`<path fill="none" stroke="#ffffff" stroke-width="2.1" stroke-linecap="round" d="M20 14h2"/>` +
+	`<path fill="none" stroke="#ffffff" stroke-width="2.1" stroke-linecap="round" d="M9 13v2"/>` +
+	`<path fill="none" stroke="#ffffff" stroke-width="2.1" stroke-linecap="round" d="M15 13v2"/>` +
+	`</svg>`
+
 // Populates the reserved trailing slots of app.dagda_images with monochrome SVG icons.
 register_ui_svg_icons :: proc(app: ^Desktop_App) {
 	base := MAX_CACHED_IMAGES
@@ -68,6 +79,7 @@ register_ui_svg_icons :: proc(app: ^Desktop_App) {
 	app.dagda_images[base + 4] = {id = IMG_ICON_LOCK,     format = .SVG, bytes = transmute([]byte)string(SVG_LOCK_STR)}
 	app.dagda_images[base + 5] = {id = IMG_ICON_CHEVRON,  format = .SVG, bytes = transmute([]byte)string(SVG_CHEVRON_STR)}
 	app.dagda_images[base + 6] = {id = IMG_ICON_PLUS,     format = .SVG, bytes = transmute([]byte)string(SVG_PLUS_STR)}
+	app.dagda_images[base + 7] = {id = IMG_ICON_BOT,      format = .SVG, bytes = transmute([]byte)string(SVG_BOT_STR)}
 }
 
 // Emits a crisp monochrome tinted SVG icon element (non-interactive; safe to layer over buttons).

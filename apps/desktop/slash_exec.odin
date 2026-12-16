@@ -154,6 +154,7 @@ dispatch_slash_command :: proc(app: ^Desktop_App, cid: string, text: string) -> 
 			set_status_banner(app, "Usage: /agent <handle> [display name]")
 			return true
 		}
+		open_admin_panel(app, .Agents)
 		enqueue_job(app, {kind = .Create_Agent, str1 = handle, str2 = display_name})
 		return true
 

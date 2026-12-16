@@ -487,13 +487,16 @@ build_right_panel :: proc(app: ^Desktop_App, c: ^Builder_Cursor, x, y, w, h: f32
 
 	title := "Panel"
 	switch app.right_panel {
-	case .None:     return
-	case .Thread:   title = "Thread"
-	case .Pins:     title = "Pinned Messages"
-	case .Threads:  title = "All Threads"
-	case .Activity: title = "Activity"
-	case .Later:    title = "Saved for Later"
-	case .Search:   title = "Search"
+	case .None:        return
+	case .Thread:      title = "Thread"
+	case .Pins:        title = "Pinned Messages"
+	case .Threads:     title = "All Threads"
+	case .Activity:    title = "Activity"
+	case .Later:       title = "Saved for Later"
+	case .Search:      title = "Search"
+	case .Admin:       title = "Workspace & Agents"
+	case .New_Channel: title = "Create Channel"
+	case .New_DM:      title = "New Direct Message"
 	}
 	title_s := fmt.bprintf(app.right_title_buf[:], "%s", title)
 	add_label(app, c, ID_RIGHT_TITLE, "panel.title", title_s, {x + 16, y + 13, w - 60, 32}, {
@@ -502,6 +505,19 @@ build_right_panel :: proc(app: ^Desktop_App, c: ^Builder_Cursor, x, y, w, h: f32
 	add_button(app, c, ID_RIGHT_CLOSE, "panel.close", "×", {x + w - 40, y + 15, 28, 28}, {
 		fill = t.bg_sidebar, hover = t.bg_hover, border = t.bg_sidebar, text = t.text_secondary, corner_radius = 6, font_size = 16,
 	})
+
+	if app.right_panel == .Admin {
+		build_admin_panel(app, c, x, y, w, h)
+		return
+	}
+	if app.right_panel == .New_Channel {
+		build_new_channel_panel(app, c, x, y, w, h)
+		return
+	}
+	if app.right_panel == .New_DM {
+		build_new_dm_panel(app, c, x, y, w, h)
+		return
+	}
 
 	cur_y := y + HEADER_H + 12
 	app.right_item_count = 0
@@ -717,7 +733,7 @@ build_right_panel :: proc(app: ^Desktop_App, c: ^Builder_Cursor, x, y, w, h: f32
 			cur_y += 54
 			app.right_item_count += 1
 		}
-	case .None, .Thread, .Search:
+	case .None, .Thread, .Search, .Admin, .New_Channel, .New_DM:
 	}
 }
 
@@ -862,7 +878,6 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 			}
 		}
 		ws_mark := format_initials(app.ws_mark_buf[:], ws_name)
-		ws_label := fmt.bprintf(app.ws_title_buf[:], "%s", ws_name)
 		ws_conn := "Live"
 		ws_col := t.online_green
 		switch app.client_state.ws_status {
@@ -884,34 +899,41 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 		bm_count := len(app.client_state.bookmarks)
 		th_count := len(app.client_state.threads)
 		act_count := len(app.client_state.activity)
+		agent_count := 0
+		for a in app.client_state.actors {
+			if a.kind == "agent" && a.status == "active" {
+				agent_count += 1
+			}
+		}
 
-		// Clickable Workspace Header (opens Entity Switcher Dropdown when multi-entity).
+		// Clickable Workspace Header (full-width .Button with no overlaid .Label so real mouse clicks always hit).
 		sy := top_y + 10
 		ws_btn_bg := app.ws_picker_open ? t.bg_active : t.bg_sidebar
-		add_button(app, &c, ID_WS_DROPDOWN_BTN, "sidebar.workspace_btn", "", {side_x + 8, sy, side_w - 16, 42}, {
-			fill = ws_btn_bg, hover = t.bg_hover, border = ws_btn_bg, text = t.text_primary, corner_radius = 8, font_size = 14,
-		})
-		ws_txt_x := side_x + 14
+		ws_btn_x := side_x + 8
+		ws_btn_w := side_w - 16
+		ws_btn_inset: f32 = 10
 		if rail_w == 0 {
-			// Show gradient brand monogram inside header when Entity Rail is hidden (single entity).
-			add_rect(app, &c, ID_WS_MARK_BG, "sidebar.ws_mark", {side_x + 14, sy + 5, 32, 32}, t.accent, radius = 9)
-			add_label(app, &c, ID_WS_MARK_TXT, "sidebar.ws_mark_txt", ws_mark, {side_x + 14, sy + 4, 32, 32}, {
-				box = .None, color = {255, 255, 255, 255}, font_size = 13, align = .Center, valign = .Middle, inset = 0,
+			// Single-entity monogram button on the left (also toggles workspace dropdown).
+			add_button(app, &c, ID_WS_MARK_BG, "sidebar.ws_mark", ws_mark, {side_x + 12, sy + 2, 28, 28}, {
+				fill = t.accent, hover = t.accent_hover, border = t.accent, text = {255, 255, 255, 255}, corner_radius = 8, font_size = 12,
 			})
-			ws_txt_x = side_x + 54
+			ws_btn_x = side_x + 44
+			ws_btn_w = side_w - 52
+			ws_btn_inset = 8
 		}
-		ws_txt_w := max(side_x + side_w - ws_txt_x - (has_multi_ws ? 34 : 16), 80)
-		add_label(app, &c, ID_WS_TITLE, "sidebar.workspace", ws_label, {ws_txt_x, sy + 2, ws_txt_w, 22}, {
-			box = .None, color = t.text_primary, font_size = 15, align = .Left, valign = .Middle, inset = 0,
+		_ = has_multi_ws
+		ws_hdr_max := max(int((ws_btn_w - 30) / 8), 10)
+		ws_hdr_lbl := fmt.bprintf(app.ws_title_buf[:], "%s", truncate_preview(ws_name, ws_hdr_max))
+		add_button(app, &c, ID_WS_DROPDOWN_BTN, "sidebar.workspace_btn", ws_hdr_lbl, {ws_btn_x, sy, ws_btn_w, 32}, {
+			fill = ws_btn_bg, hover = t.bg_hover, border = ws_btn_bg, text = t.text_primary, corner_radius = 8, font_size = 14, align = .Left, inset = ws_btn_inset,
 		})
-		if has_multi_ws {
-			add_svg_icon(app, &c, ID_WS_CHEVRON_ICON, "sidebar.ws_chevron", IMG_ICON_CHEVRON, {side_x + side_w - 30, sy + 11, 14, 14}, t.text_secondary)
-		}
-		add_rect(app, &c, ID_WS_STATUS_DOT, "sidebar.ws_dot", {ws_txt_x + 1, sy + 27, 7, 7}, ws_col, radius = 4)
-		add_label(app, &c, ID_WS_STATUS, "sidebar.ws_status", ws_stat_s, {ws_txt_x + 12, sy + 21, ws_txt_w - 12, 20}, {
+		add_svg_icon(app, &c, ID_WS_CHEVRON_ICON, "sidebar.ws_chevron", IMG_ICON_CHEVRON, {side_x + side_w - 28, sy + 9, 14, 14}, t.text_secondary)
+		stat_x := rail_w == 0 ? side_x + 52 : side_x + 18
+		add_rect(app, &c, ID_WS_STATUS_DOT, "sidebar.ws_dot", {stat_x, sy + 37, 7, 7}, ws_col, radius = 4)
+		add_label(app, &c, ID_WS_STATUS, "sidebar.ws_status", ws_stat_s, {stat_x + 11, sy + 31, max(side_x + side_w - stat_x - 20, 60), 18}, {
 			box = .None, color = t.text_muted, font_size = 11, align = .Left, valign = .Middle, inset = 0,
 		})
-		sy += 48
+		sy += 54
 
 		// Quiet Discord/Herdr-style "Find or jump..." quick-switcher pill (triggers Ctrl+K / Cmd+K palette).
 		jump_kbd := "⌘K" when ODIN_OS == .Darwin else "Ctrl+K"
@@ -924,17 +946,20 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 		})
 		sy += 40
 
-		// Calm monochrome navigation rows: Threads, Activity, Later (with crisp SVG icons).
+		// Calm monochrome navigation rows: Threads, Activity, Later, AI Agents (with crisp SVG icons).
 		th_lbl := fmt.bprintf(app.nav_threads_buf[:], "Threads (%d)", th_count) if th_count > 0 else "Threads"
 		act_lbl := fmt.bprintf(app.nav_activity_buf[:], "Activity (%d)", act_count) if act_count > 0 else "Activity"
 		lat_lbl := fmt.bprintf(app.nav_later_buf[:], "Later (%d)", bm_count) if bm_count > 0 else "Later"
+		ag_lbl := fmt.bprintf(app.nav_agents_buf[:], "AI Agents (%d)", agent_count) if agent_count > 0 else "AI Agents"
 
 		th_bg := app.right_panel == .Threads ? t.bg_active : t.bg_sidebar
 		act_bg := app.right_panel == .Activity ? t.bg_active : t.bg_sidebar
 		lat_bg := app.right_panel == .Later ? t.bg_active : t.bg_sidebar
+		ag_bg := (app.right_panel == .Admin && app.admin_tab == .Agents) ? t.bg_active : t.bg_sidebar
 		th_fg := app.right_panel == .Threads ? t.text_primary : t.text_secondary
 		act_fg := app.right_panel == .Activity ? t.text_primary : t.text_secondary
 		lat_fg := app.right_panel == .Later ? t.text_primary : t.text_secondary
+		ag_fg := (app.right_panel == .Admin && app.admin_tab == .Agents) ? t.text_primary : t.text_secondary
 
 		add_button(app, &c, ID_NAV_THREADS, "nav.threads", th_lbl, {side_x + 10, sy, side_w - 20, 30}, {
 			fill = th_bg, hover = t.bg_hover, border = th_bg, text = th_fg, corner_radius = 7, font_size = 13, align = .Left, inset = 34,
@@ -950,7 +975,12 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 			fill = lat_bg, hover = t.bg_hover, border = lat_bg, text = lat_fg, corner_radius = 7, font_size = 13, align = .Left, inset = 34,
 		})
 		add_svg_icon(app, &c, ID_NAV_ICON_LATER, "nav.later_icon", IMG_ICON_LATER, {side_x + 20, sy + 8, 15, 15}, lat_fg)
-		sy += 40
+		sy += 32
+		add_button(app, &c, ID_NAV_AGENTS, "nav.agents", ag_lbl, {side_x + 10, sy, side_w - 20, 30}, {
+			fill = ag_bg, hover = t.bg_hover, border = ag_bg, text = ag_fg, corner_radius = 7, font_size = 13, align = .Left, inset = 34,
+		})
+		add_svg_icon(app, &c, ID_NAV_ICON_AGENTS, "nav.agents_icon", IMG_ICON_BOT, {side_x + 20, sy + 8, 15, 15}, ag_fg)
+		sy += 38
 
 		max_sy := win.height - 74
 
@@ -1057,11 +1087,20 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 			sy += 10
 		}
 
-		// Channels section.
-		if sy + 48 < max_sy {
-			add_label(app, &c, ID_SECTION_CHANNELS, "sidebar.section", "CHANNELS", {side_x + 16, sy, side_w - 32, 20}, {
+		// Channels section (with subtle Discord/Slack-style "+" quick-create button).
+		if sy + 32 < max_sy {
+			add_label(app, &c, ID_SECTION_CHANNELS, "sidebar.section", "CHANNELS", {side_x + 16, sy, side_w - 50, 20}, {
 				box = .None, color = t.text_muted, font_size = 11, align = .Left, valign = .Middle, inset = 0,
 			})
+			new_ch_active := app.right_panel == .New_Channel
+			new_ch_bg := new_ch_active ? t.bg_active : t.bg_sidebar
+			add_button(app, &c, ID_BTN_NEW_CH, "sidebar.new_channel", "+", {side_x + side_w - 32, sy - 1, 22, 22}, {
+				fill = new_ch_bg, hover = t.bg_hover, border = new_ch_bg, text = new_ch_active ? t.text_primary : t.text_muted, corner_radius = 5, font_size = 14,
+			})
+			if tip_n < MAX_TOOLTIPS {
+				app.tooltips[tip_n] = {id = ID_BTN_NEW_CH, text = "Create Channel"}
+				tip_n += 1
+			}
 			sy += 22
 			for ch in app.client_state.channels {
 				if ch.kind != "dm" && ch.kind != "group_dm" && !app.client_state.starred_channel_ids[ch.id] {
@@ -1071,18 +1110,20 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 			sy += 10
 		}
 
-		// Direct Messages section.
-		has_dms := false
-		for ch in app.client_state.channels {
-			if (ch.kind == "dm" || ch.kind == "group_dm") && !app.client_state.starred_channel_ids[ch.id] {
-				has_dms = true
-				break
-			}
-		}
-		if has_dms && sy + 48 < max_sy {
-			add_label(app, &c, ID_SECTION_DMS, "sidebar.section", "DIRECT MESSAGES", {side_x + 16, sy, side_w - 32, 20}, {
+		// Direct Messages section (always shown with "+" button so starting a DM is 1 click away).
+		if sy + 26 < max_sy {
+			add_label(app, &c, ID_SECTION_DMS, "sidebar.section", "DIRECT MESSAGES", {side_x + 16, sy, side_w - 50, 20}, {
 				box = .None, color = t.text_muted, font_size = 11, align = .Left, valign = .Middle, inset = 0,
 			})
+			new_dm_active := app.right_panel == .New_DM
+			new_dm_bg := new_dm_active ? t.bg_active : t.bg_sidebar
+			add_button(app, &c, ID_BTN_NEW_DM, "sidebar.new_dm", "+", {side_x + side_w - 32, sy - 1, 22, 22}, {
+				fill = new_dm_bg, hover = t.bg_hover, border = new_dm_bg, text = new_dm_active ? t.text_primary : t.text_muted, corner_radius = 5, font_size = 14,
+			})
+			if tip_n < MAX_TOOLTIPS {
+				app.tooltips[tip_n] = {id = ID_BTN_NEW_DM, text = "New Direct Message"}
+				tip_n += 1
+			}
 			sy += 22
 			for ch in app.client_state.channels {
 				if (ch.kind == "dm" || ch.kind == "group_dm") && !app.client_state.starred_channel_ids[ch.id] {
@@ -1763,14 +1804,17 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 		app.popovers[1] = {}
 	}
 
-	// 5c. Workspace / Entity Switcher Dropdown Popover (anchored to workspace header button).
+	// 5c. Workspace / Entity Switcher & Actions Dropdown Popover (anchored to workspace header button).
 	if app.ws_picker_open && !app.sidebar_hidden {
 		sync.mutex_lock(&app.client_state.mu)
 		app.ws_pop_count = min(len(app.client_state.workspaces), MAX_RAIL_WORKSPACES)
 		row_h: f32 = 34
 		pad: f32 = 6
-		pop_w: f32 = max(side_w - 16, 224)
+		pop_w: f32 = max(side_w - 16, 236)
 		mod_lbl := "⌘" when ODIN_OS == .Darwin else "Ctrl+"
+		content_n := 0
+		item_n := 0
+		py := pad
 		for wi in 0 ..< app.ws_pop_count {
 			w := app.client_state.workspaces[wi]
 			app.ws_pop_ws_ids[wi] = w.id
@@ -1778,24 +1822,45 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 			is_cur := w.id == app.client_state.active_workspace_id
 			chk := "✓  " if is_cur else "    "
 			lbl := fmt.bprintf(app.ws_pop_labels[wi][:], "%s%s  (%s%d)", chk, w.name, mod_lbl, wi + 1)
-			add_label(app, &c, pid, "workspace.option", lbl, {pad, pad + f32(wi) * row_h, pop_w - 2 * pad, row_h}, {
+			add_label(app, &c, pid, "workspace.option", lbl, {pad, py, pop_w - 2 * pad, row_h}, {
 				box = .None, color = is_cur ? t.accent_hover : t.text_primary, font_size = 13, align = .Left, valign = .Middle, inset = 10,
 			})
-			app.ws_pop_ids[wi] = pid
+			app.ws_pop_content[content_n] = pid; content_n += 1
+			app.ws_pop_items[item_n] = pid;      item_n += 1
+			py += row_h
 		}
 		sync.mutex_unlock(&app.client_state.mu)
+
 		if app.ws_pop_count > 0 {
-			app.popovers[2] = {
-				info      = {id = ID_WS_POP, role = "sidebar.workspace_picker"},
-				anchor    = .Element,
-				anchor_id = ID_WS_DROPDOWN_BTN,
-				side      = .Below,
-				size      = {pop_w, f32(app.ws_pop_count) * row_h + 2 * pad},
-				content   = app.ws_pop_ids[:app.ws_pop_count],
-				items     = app.ws_pop_ids[:app.ws_pop_count],
-			}
-		} else {
-			app.popovers[2] = {}
+			py += 4
+			add_rect(app, &c, ID_WS_POP_DIVIDER, "workspace.divider", {pad + 8, py, pop_w - 2 * pad - 16, 1}, t.border)
+			app.ws_pop_content[content_n] = ID_WS_POP_DIVIDER; content_n += 1
+			py += 5
+		}
+
+		// Workspace admin & invites action items.
+		add_label(app, &c, ID_WS_POP_ADMIN, "workspace.action_admin", "AI Agents & Settings…", {pad, py, pop_w - 2 * pad, row_h}, {
+			box = .None, color = t.text_primary, font_size = 13, align = .Left, valign = .Middle, inset = 10,
+		})
+		app.ws_pop_content[content_n] = ID_WS_POP_ADMIN; content_n += 1
+		app.ws_pop_items[item_n] = ID_WS_POP_ADMIN;      item_n += 1
+		py += row_h
+
+		add_label(app, &c, ID_WS_POP_INVITE, "workspace.action_invite", "Manage People & Invites ↗", {pad, py, pop_w - 2 * pad, row_h}, {
+			box = .None, color = t.text_primary, font_size = 13, align = .Left, valign = .Middle, inset = 10,
+		})
+		app.ws_pop_content[content_n] = ID_WS_POP_INVITE; content_n += 1
+		app.ws_pop_items[item_n] = ID_WS_POP_INVITE;      item_n += 1
+		py += row_h
+
+		app.popovers[2] = {
+			info      = {id = ID_WS_POP, role = "sidebar.workspace_picker"},
+			anchor    = .Element,
+			anchor_id = ID_WS_DROPDOWN_BTN,
+			side      = .Below,
+			size      = {pop_w, py + pad},
+			content   = app.ws_pop_content[:content_n],
+			items     = app.ws_pop_items[:item_n],
 		}
 	} else {
 		app.popovers[2] = {}

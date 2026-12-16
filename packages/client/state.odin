@@ -48,6 +48,8 @@ Client_State :: struct {
 	activity:                   [dynamic]protocol.Activity_Item,
 	bookmarks:                  [dynamic]protocol.Bookmark_Item,
 	dnd_until:                  i64,
+	visioffice_orgs:            bool,
+	accounts_console_url:       string,
 	ws_status:                  WS_Status,
 	last_error:                 string,
 	// Latest incoming notification event for desktop OS toast delivery.
@@ -119,6 +121,9 @@ state_destroy :: proc(st: ^Client_State) {
 	delete(st.threads)
 	delete(st.activity)
 	delete(st.bookmarks)
+	if st.accounts_console_url != "" {
+		delete(st.accounts_console_url)
+	}
 }
 
 @(private)
@@ -264,6 +269,13 @@ state_load_workspace :: proc(st: ^Client_State, api: ^API_Client, workspace_id :
 	notif_prefs, _ := api_get_notification_prefs(api)
 	bookmarks, _ := api_list_bookmarks(api)
 	custom_emoji, _ := api_list_custom_emoji(api, ws_id)
+	auth_sess, _ := api_auth_session(api, context.temp_allocator)
+	resolved_acc_url := resolve_accounts_console_url(
+		api.base_url,
+		auth_sess,
+		me_res.workspace.external_org_id,
+		context.temp_allocator,
+	)
 
 	sync.mutex_lock(&st.mu)
 	defer sync.mutex_unlock(&st.mu)
@@ -272,6 +284,14 @@ state_load_workspace :: proc(st: ^Client_State, api: ^API_Client, workspace_id :
 	st.has_me = true
 	st.active_workspace_id = ws_id
 	st.dnd_until = notif_prefs.dnd_until if notif_prefs.dnd_until > 0 else me_res.actor.dnd_until
+	st.visioffice_orgs = auth_sess.visioffice_orgs
+	if st.accounts_console_url != "" {
+		delete(st.accounts_console_url)
+		st.accounts_console_url = ""
+	}
+	if resolved_acc_url != "" {
+		st.accounts_console_url = strings.clone(resolved_acc_url)
+	}
 
 	clear(&st.workspaces)
 	if len(me_res.workspaces) > 0 {

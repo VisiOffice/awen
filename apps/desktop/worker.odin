@@ -314,6 +314,7 @@ process_net_job :: proc(app: ^Desktop_App, job: ^Net_Job) {
 	case .Switch_Workspace:
 		if job.str1 != "" {
 			clear_all_pending_attachments(app)
+			clear_minted_agent_token(app)
 			connect_and_load_workspace(app, app.api.base_url, app.api.token, job.str1, save_creds = false, is_switch = true)
 		}
 
@@ -666,10 +667,61 @@ process_net_job :: proc(app: ^Desktop_App, job: ^Net_Job) {
 		if err != "" {
 			set_status_banner(app, "DM failed: %s", err)
 		} else {
+			sync.mutex_lock(&app.client_state.mu)
+			exists := false
+			for existing in app.client_state.channels {
+				if existing.id == ch.id {
+					exists = true
+					break
+				}
+			}
+			if !exists {
+				append(&app.client_state.channels, ch)
+			}
+			sync.mutex_unlock(&app.client_state.mu)
+			if sync.atomic_load(&app.ws_started) {
+				client.ws_client_subscribe(&app.ws, {ch.id})
+			}
 			_ = client.state_select_channel(&app.client_state, &app.api, ch.id)
 			if job.str2 != "" {
 				_, _ = client.api_post_message(&app.api, ch.id, job.str2)
 			}
+			set_status_banner(app, "")
+		}
+		_ = sdlhost.request_rebuild(app.rebuild_handle)
+
+	case .Create_DM:
+		raw_parts := strings.split(job.str1, ",", context.temp_allocator)
+		ids := make([dynamic]string, 0, len(raw_parts), context.temp_allocator)
+		for p in raw_parts {
+			trimmed := strings.trim_space(p)
+			if trimmed != "" {
+				append(&ids, trimmed)
+			}
+		}
+		if len(ids) == 0 {
+			return
+		}
+		ch, err := client.api_create_or_get_dm(&app.api, app.api.workspace_id, ids[:])
+		if err != "" {
+			set_status_banner(app, "DM failed: %s", err)
+		} else {
+			sync.mutex_lock(&app.client_state.mu)
+			exists := false
+			for existing in app.client_state.channels {
+				if existing.id == ch.id {
+					exists = true
+					break
+				}
+			}
+			if !exists {
+				append(&app.client_state.channels, ch)
+			}
+			sync.mutex_unlock(&app.client_state.mu)
+			if sync.atomic_load(&app.ws_started) {
+				client.ws_client_subscribe(&app.ws, {ch.id})
+			}
+			_ = client.state_select_channel(&app.client_state, &app.api, ch.id)
 			set_status_banner(app, "")
 		}
 		_ = sdlhost.request_rebuild(app.rebuild_handle)
@@ -736,7 +788,7 @@ process_net_job :: proc(app: ^Desktop_App, job: ^Net_Job) {
 		_ = sdlhost.request_rebuild(app.rebuild_handle)
 
 	case .Create_Channel:
-		ch, err := client.api_create_channel(&app.api, app.api.workspace_id, job.str1, job.str2, "")
+		ch, err := client.api_create_channel(&app.api, app.api.workspace_id, job.str1, job.str2, job.str3)
 		if err != "" {
 			set_status_banner(app, "Create channel failed: %s", err)
 		} else {
@@ -842,6 +894,9 @@ process_net_job :: proc(app: ^Desktop_App, job: ^Net_Job) {
 
 	case .Create_Agent:
 		res, err := client.api_create_agent(&app.api, app.api.workspace_id, job.str1, job.str2)
+		sync.mutex_lock(&app.job_mu)
+		app.agent_spawning = false
+		sync.mutex_unlock(&app.job_mu)
 		if err != "" {
 			set_status_banner(app, "Agent spawn failed: %s", err)
 		} else {
@@ -857,11 +912,72 @@ process_net_job :: proc(app: ^Desktop_App, job: ^Net_Job) {
 				append(&app.client_state.actors, res.actor)
 			}
 			sync.mutex_unlock(&app.client_state.mu)
-			if res.token != "" {
-				set_status_banner(app, "Spawned agent @%s — token: %s", res.actor.handle, res.token)
-			} else {
-				set_status_banner(app, "Spawned agent @%s", res.actor.handle)
+
+			// Store the one-time bearer token strictly in memory for the UI card (never log).
+			sync.mutex_lock(&app.job_mu)
+			for i in 0 ..< len(app.minted_agent_token_buf) {
+				app.minted_agent_token_buf[i] = 0
 			}
+			tn := min(len(res.token), len(app.minted_agent_token_buf))
+			copy(app.minted_agent_token_buf[:tn], res.token[:tn])
+			app.minted_agent_token = string(app.minted_agent_token_buf[:tn])
+			hn := min(len(res.actor.handle), len(app.minted_agent_handle_buf))
+			copy(app.minted_agent_handle_buf[:hn], res.actor.handle[:hn])
+			app.minted_agent_handle = string(app.minted_agent_handle_buf[:hn])
+			app.minted_token_copied = false
+			sync.mutex_unlock(&app.job_mu)
+
+			set_status_banner(app, "Spawned AI agent @%s", res.actor.handle)
+		}
+		_ = sdlhost.request_rebuild(app.rebuild_handle)
+
+	case .Revoke_Actor:
+		revoked_ids, err := client.api_revoke_actor(&app.api, app.api.workspace_id, job.str1)
+		if err != "" {
+			set_status_banner(app, "Revoke failed: %s", err)
+		} else {
+			sync.mutex_lock(&app.client_state.mu)
+			for &a in app.client_state.actors {
+				matched := a.id == job.str1
+				if !matched {
+					for rid in revoked_ids {
+						if a.id == rid {
+							matched = true
+							break
+						}
+					}
+				}
+				if matched {
+					a.status = "revoked"
+					delete_key(&app.client_state.online_actor_ids, a.id)
+				}
+			}
+			sync.mutex_unlock(&app.client_state.mu)
+			if job.str2 != "" {
+				set_status_banner(app, "Revoked agent @%s", job.str2)
+			} else {
+				set_status_banner(app, "Agent revoked")
+			}
+		}
+		_ = sdlhost.request_rebuild(app.rebuild_handle)
+
+	case .Rename_Workspace:
+		ws, err := client.api_rename_workspace(&app.api, job.str1, job.str2)
+		sync.mutex_lock(&app.job_mu)
+		app.ws_renaming = false
+		sync.mutex_unlock(&app.job_mu)
+		if err != "" {
+			set_status_banner(app, "Rename failed: %s", err)
+		} else {
+			sync.mutex_lock(&app.client_state.mu)
+			for &existing in app.client_state.workspaces {
+				if existing.id == ws.id {
+					existing.name = ws.name
+					break
+				}
+			}
+			sync.mutex_unlock(&app.client_state.mu)
+			set_status_banner(app, "Workspace renamed to %s", ws.name)
 		}
 		_ = sdlhost.request_rebuild(app.rebuild_handle)
 
@@ -915,6 +1031,7 @@ process_net_job :: proc(app: ^Desktop_App, job: ^Net_Job) {
 
 	case .Sign_Out:
 		clear_all_pending_attachments(app)
+		clear_minted_agent_token(app)
 		stop_ws_if_running(app)
 		_ = sdlhost.credential_delete(CRED_SERVICE, CRED_ACCOUNT)
 		client.api_client_destroy(&app.api)

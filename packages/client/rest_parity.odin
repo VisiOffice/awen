@@ -2,6 +2,7 @@ package client
 
 import "core:encoding/json"
 import "core:fmt"
+import "core:strings"
 
 import "awen:httpclient"
 import "awen:protocol"
@@ -467,4 +468,115 @@ api_list_custom_emoji :: proc(
 		return nil, "failed to decode custom emoji"
 	}
 	return w.emoji, ""
+}
+
+Auth_Session_Response :: struct {
+	signed_in:            bool   `json:"signedIn"`,
+	auth_mode:            string `json:"authMode"`,
+	visioffice_orgs:      bool   `json:"visiofficeOrgs"`,
+	accounts_console_url: string `json:"accountsConsoleUrl"`,
+	accounts_url_snake:   string `json:"accounts_console_url"`,
+}
+
+api_auth_session :: proc(
+	c: ^API_Client,
+	allocator := context.allocator,
+) -> (
+	res: Auth_Session_Response,
+	err: string,
+) {
+	url := fmt.tprintf("%s/api/auth/session", c.base_url)
+	resp := httpclient.get(url, api_headers(c), 10, context.temp_allocator)
+	if resp.err != "" || resp.status != 200 {
+		return {}, api_error_message(resp, context.temp_allocator)
+	}
+	if uerr := json.unmarshal(transmute([]byte)resp.body, &res, allocator = allocator); uerr != nil {
+		return {}, "failed to decode auth session"
+	}
+	if res.accounts_console_url == "" && res.accounts_url_snake != "" {
+		res.accounts_console_url = res.accounts_url_snake
+	}
+	return res, ""
+}
+
+// Resolves the VisiOffice Accounts Console URL for managing people & invites.
+// Returns the URL reported by `/api/auth/session`, falls back to
+// `https://accounts.visioffice.app` when connected to a `*.visioffice.app` host
+// or VisiOffice-managed org, and returns "" for non-VisiOffice local servers.
+resolve_accounts_console_url :: proc(
+	server_url: string,
+	session: Auth_Session_Response,
+	external_org_id := "",
+	allocator := context.temp_allocator,
+) -> string {
+	explicit := strings.trim_right(strings.trim_space(session.accounts_console_url), "/")
+	if explicit != "" {
+		return strings.clone(explicit, allocator)
+	}
+	if session.visioffice_orgs || strings.trim_space(external_org_id) != "" {
+		return strings.clone("https://accounts.visioffice.app", allocator)
+	}
+	host := strings.trim_space(server_url)
+	if strings.has_prefix(host, "https://") {
+		host = host[len("https://"):]
+	} else if strings.has_prefix(host, "http://") {
+		host = host[len("http://"):]
+	}
+	if slash := strings.index_byte(host, '/'); slash >= 0 {
+		host = host[:slash]
+	}
+	if colon := strings.index_byte(host, ':'); colon >= 0 {
+		host = host[:colon]
+	}
+	low_host := strings.to_lower(host, context.temp_allocator)
+	if low_host == "visioffice.app" || strings.has_suffix(low_host, ".visioffice.app") {
+		return strings.clone("https://accounts.visioffice.app", allocator)
+	}
+	return ""
+}
+
+api_revoke_actor :: proc(
+	c: ^API_Client,
+	workspace_id, actor_id: string,
+	allocator := context.allocator,
+) -> (
+	revoked_ids: []string,
+	err: string,
+) {
+	url := fmt.tprintf("%s/v1/workspaces/%s/actors/%s", c.base_url, workspace_id, actor_id)
+	resp := httpclient.del(url, api_headers(c, workspace_override = workspace_id), 10, context.temp_allocator)
+	if resp.err != "" || resp.status != 200 {
+		return nil, api_error_message(resp, context.temp_allocator)
+	}
+	Wrap :: struct {
+		revoked_actor_ids: []string `json:"revoked_actor_ids"`,
+	}
+	w: Wrap
+	if uerr := json.unmarshal(transmute([]byte)resp.body, &w, allocator = allocator); uerr != nil {
+		return nil, "failed to decode revoke actor response"
+	}
+	return w.revoked_actor_ids, ""
+}
+
+api_rename_workspace :: proc(
+	c: ^API_Client,
+	workspace_id, name: string,
+	allocator := context.allocator,
+) -> (
+	ws: protocol.Workspace,
+	err: string,
+) {
+	Body :: struct {
+		name: string `json:"name"`,
+	}
+	payload, _ := json.marshal(Body{name = name}, allocator = context.temp_allocator)
+	url := fmt.tprintf("%s/v1/workspaces/%s", c.base_url, workspace_id)
+	resp := httpclient.patch(url, string(payload), api_headers(c, workspace_override = workspace_id, has_body = true), 10, context.temp_allocator)
+	if resp.err != "" || resp.status != 200 {
+		return {}, api_error_message(resp, context.temp_allocator)
+	}
+	if uerr := json.unmarshal(transmute([]byte)resp.body, &ws, allocator = allocator); uerr != nil {
+		return {}, "failed to decode workspace response"
+	}
+	return ws, ""
 }

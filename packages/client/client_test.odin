@@ -646,3 +646,135 @@ test_api_upload_and_post_message_with_attachments :: proc(t: ^testing.T) {
 	testing.expect_value(t, string(dl), "PNG!")
 	testing.expect(t, sync.atomic_load(&ms.got_dl_auth_ok))
 }
+
+Mock_Admin_HTTP_Server :: struct {
+	listen_sock:  net.TCP_Socket,
+	bound_port:   int,
+	thr:          ^thread.Thread,
+	got_revoke:   bool,
+	got_rename:   bool,
+	got_session:  bool,
+}
+
+@(private = "file")
+mock_admin_http_loop :: proc(ms: ^Mock_Admin_HTTP_Server) {
+	for {
+		sock, _, aerr := net.accept_tcp(ms.listen_sock)
+		if aerr != nil {
+			return
+		}
+		buf: [4096]u8
+		n, rerr := net.recv_tcp(sock, buf[:])
+		if rerr != nil || n <= 0 {
+			net.close(sock)
+			continue
+		}
+		req := string(buf[:n])
+		first_line := req
+		if idx := strings.index(req, "\r\n"); idx >= 0 {
+			first_line = req[:idx]
+		}
+		body := ""
+		if sep := strings.index(req, "\r\n\r\n"); sep >= 0 {
+			body = req[sep + 4:]
+		}
+
+		resp_status := "200 OK"
+		resp_body := "{}"
+		if strings.has_prefix(first_line, "GET /api/auth/session ") {
+			sync.atomic_store(&ms.got_session, true)
+			resp_body = `{"signedIn":true,"authMode":"oidc","visiofficeOrgs":true,"accountsConsoleUrl":"https://accounts.visioffice.app/"}`
+		} else if strings.has_prefix(first_line, "DELETE /v1/workspaces/ws1/actors/ag_9 ") {
+			sync.atomic_store(&ms.got_revoke, true)
+			resp_body = `{"revoked_actor_ids":["ag_9"]}`
+		} else if strings.has_prefix(first_line, "PATCH /v1/workspaces/ws1 ") {
+			Parsed :: struct {
+				name: string `json:"name"`,
+			}
+			p: Parsed
+			if json.unmarshal(transmute([]byte)body, &p, allocator = context.temp_allocator) == nil && p.name == "RegAtlas HQ" {
+				sync.atomic_store(&ms.got_rename, true)
+				resp_body = `{"id":"ws1","slug":"regatlas","name":"RegAtlas HQ","role":"owner","created_at":10}`
+			} else {
+				resp_status = "400 Bad Request"
+				resp_body = `{"error":"invalid name"}`
+			}
+		}
+
+		wire := fmt.tprintf(
+			"HTTP/1.1 %s\r\nContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s",
+			resp_status,
+			len(resp_body),
+			resp_body,
+		)
+		_ = protocol.send_all(sock, transmute([]byte)wire)
+		net.close(sock)
+	}
+}
+
+@(test)
+test_admin_rest_helpers_and_accounts_console_url :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	// resolve_accounts_console_url cases
+	testing.expect_value(
+		t,
+		resolve_accounts_console_url("https://chat.visioffice.app", {accounts_console_url = "https://accounts.example.org/"}),
+		"https://accounts.example.org",
+	)
+	testing.expect_value(
+		t,
+		resolve_accounts_console_url("https://chat.visioffice.app", {}),
+		"https://accounts.visioffice.app",
+	)
+	testing.expect_value(
+		t,
+		resolve_accounts_console_url("http://127.0.0.1:8080", {visioffice_orgs = true}),
+		"https://accounts.visioffice.app",
+	)
+	testing.expect_value(
+		t,
+		resolve_accounts_console_url("http://127.0.0.1:8080", {}, external_org_id = "org_123"),
+		"https://accounts.visioffice.app",
+	)
+	testing.expect_value(
+		t,
+		resolve_accounts_console_url("http://127.0.0.1:8080", {}),
+		"",
+	)
+
+	ms := new(Mock_Admin_HTTP_Server)
+	defer free(ms)
+	lsock, lerr := net.listen_tcp(net.Endpoint{address = net.IP4_Loopback, port = 0})
+	testing.expect(t, lerr == nil)
+	ms.listen_sock = lsock
+	bep, _ := net.bound_endpoint(lsock)
+	ms.bound_port = bep.port
+	ms.thr = thread.create_and_start_with_poly_data(ms, mock_admin_http_loop)
+	defer {
+		_ = net.shutdown(ms.listen_sock, .Both)
+		net.close(ms.listen_sock)
+		thread.join(ms.thr)
+		thread.destroy(ms.thr)
+	}
+
+	api := api_client_init(fmt.tprintf("http://127.0.0.1:%d", ms.bound_port), "tok_admin_test", "ws1")
+	defer api_client_destroy(&api)
+
+	sess, serr := api_auth_session(&api, allocator = context.temp_allocator)
+	testing.expect_value(t, serr, "")
+	testing.expect(t, sess.visioffice_orgs)
+	testing.expect_value(t, resolve_accounts_console_url(api.base_url, sess), "https://accounts.visioffice.app")
+	testing.expect(t, sync.atomic_load(&ms.got_session))
+
+	revoked, rerr := api_revoke_actor(&api, "ws1", "ag_9", allocator = context.temp_allocator)
+	testing.expect_value(t, rerr, "")
+	testing.expect_value(t, len(revoked), 1)
+	testing.expect_value(t, revoked[0], "ag_9")
+	testing.expect(t, sync.atomic_load(&ms.got_revoke))
+
+	ws, werr := api_rename_workspace(&api, "ws1", "RegAtlas HQ", allocator = context.temp_allocator)
+	testing.expect_value(t, werr, "")
+	testing.expect_value(t, ws.name, "RegAtlas HQ")
+	testing.expect(t, sync.atomic_load(&ms.got_rename))
+}
