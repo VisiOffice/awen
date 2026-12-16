@@ -513,6 +513,18 @@ test_automation_scheduler_tick_and_run_now :: proc(t: ^testing.T) {
 	testing.expect_value(t, due_payload.triggered_at, due_ts)
 	testing.expect_value(t, due_payload.manual, false)
 
+	// Durable trigger notification (`agent.trigger` with kind="automation_run") follows on the agent's WS.
+	f_trig, f_trig_ok := protocol.read_ws_frame(ws_sock, context.temp_allocator)
+	testing.expect(t, f_trig_ok)
+	env_trig: Ws_Evt_Env
+	testing.expect(t, json.unmarshal(f_trig.payload, &env_trig, allocator = context.temp_allocator) == nil)
+	testing.expect_value(t, env_trig.event.type, "agent.trigger")
+	auto_trig: protocol.Agent_Trigger
+	testing.expect(t, json.unmarshal(transmute([]byte)env_trig.event.payload_json, &auto_trig, allocator = context.temp_allocator) == nil)
+	testing.expect_value(t, auto_trig.kind, "automation_run")
+	testing.expect_value(t, auto_trig.automation_id, auto_en.id)
+	testing.expect_value(t, auto_trig.prompt, "Post status digest")
+
 	// Verify stored state updated and next_run_at advanced by 5 minutes
 	st, body, ok = test_http_call(port, "GET", fmt.tprintf("/v1/automations/%s", auto_en.id), boot.token, "")
 	testing.expect(t, ok && st == 200)
@@ -579,6 +591,12 @@ test_automation_scheduler_tick_and_run_now :: proc(t: ^testing.T) {
 	man_payload: protocol.Agent_Automation_Due
 	testing.expect(t, json.unmarshal(transmute([]byte)env_m.event.payload_json, &man_payload, allocator = context.temp_allocator) == nil)
 	testing.expect_value(t, man_payload.manual, true)
+
+	f_manual_trig, fmt_ok := protocol.read_ws_frame(ws_sock, context.temp_allocator)
+	testing.expect(t, fmt_ok)
+	env_mt: Ws_Evt_Env
+	testing.expect(t, json.unmarshal(f_manual_trig.payload, &env_mt, allocator = context.temp_allocator) == nil)
+	testing.expect_value(t, env_mt.event.type, "agent.trigger")
 
 	// 7. Disabling via PATCH clears next_run_at and prevents firing; re-enabling schedules again
 	st, body, ok = test_http_call(port, "PATCH", fmt.tprintf("/v1/automations/%s", auto_en.id), boot.token, `{"enabled":false}`)
