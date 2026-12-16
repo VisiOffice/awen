@@ -27,6 +27,12 @@ Commands:
   awen agents create <workspace_id> <handle> [display_name] [profile flags...]
   awen agents profile get <actor_id>
   awen agents profile set <actor_id> [profile flags...]
+  awen automations list <workspace_id> [agent_actor_id]
+  awen automations get <automation_id>
+  awen automations create <workspace_id> <agent_actor_id> <channel_id> <schedule> <prompt...> [--tz <tz>] [--disabled]
+  awen automations update <automation_id> [--schedule <cron>] [--tz <tz>] [--channel <ch_id>] [--prompt <text>] [--enable|--disable]
+  awen automations delete <automation_id>
+  awen automations run <automation_id>
   awen channels list <workspace_id>
   awen channels create <workspace_id> <name> [kind] [topic]
   awen send <channel_id> <body...>
@@ -276,6 +282,9 @@ main :: proc() {
 		)
 		st, body, err := client_request(client, "POST", "/v1/agents/me/status", string(pb))
 		emit_and_exit(st, body, err)
+	case "automations":
+		run_automations_cmd(client, args[1:])
+		return
 
 	case:
 		fmt.eprintf(`{"error":"unknown command: %s"}` + "\n", cmd)

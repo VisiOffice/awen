@@ -20,6 +20,7 @@ MIGRATION_0011_SQL :: #load("../schema/migrations/0011_channel_stars.sql", strin
 MIGRATION_0012_SQL :: #load("../schema/migrations/0012_audit_logs.sql", string)
 MIGRATION_0013_SQL :: #load("../schema/migrations/0013_agent_profiles.sql", string)
 MIGRATION_0014_SQL :: #load("../schema/migrations/0014_agent_drafts.sql", string)
+MIGRATION_0015_SQL :: #load("../schema/migrations/0015_agent_automations.sql", string)
 
 pg_run_migrations :: proc(conn: ^pq.PGconn) -> string {
 	if err := pq.exec_sql(conn, INITIAL_MIGRATION_SQL); err != "" {
@@ -61,7 +62,10 @@ pg_run_migrations :: proc(conn: ^pq.PGconn) -> string {
 	if err := pq.exec_sql(conn, MIGRATION_0013_SQL); err != "" {
 		return err
 	}
-	return pq.exec_sql(conn, MIGRATION_0014_SQL)
+	if err := pq.exec_sql(conn, MIGRATION_0014_SQL); err != "" {
+		return err
+	}
+	return pq.exec_sql(conn, MIGRATION_0015_SQL)
 }
 
 pg_exec_checked :: proc(conn: ^pq.PGconn, sql: string, params: []pq.Param) -> string {
@@ -815,6 +819,39 @@ store_hydrate_from_pg :: proc(s: ^Store) -> string {
 				created_at     = pq.cell_i64(res, i, 10),
 			}
 			s.agent_drafts[d.id] = d
+		}
+	}
+
+	// 10i. Agent scheduled automations
+	{
+		res, ok := pq.exec_params(
+			s.pg,
+			"SELECT id, workspace_id, agent_actor_id, schedule, timezone, channel_id, prompt, enabled, next_run_at, last_run_at, last_result, created_by, created_at, updated_at FROM agent_automations",
+			nil,
+		)
+		if res == nil || !ok {
+			defer if res != nil { pq.PQclear(res) }
+			return fmt.tprintf("hydrate agent_automations failed: %s", pq.result_error(res))
+		}
+		defer pq.PQclear(res)
+		for i := 0; i < pq.row_count(res); i += 1 {
+			auto := protocol.Agent_Automation{
+				id             = pq.cell_string(res, i, 0),
+				workspace_id   = pq.cell_string(res, i, 1),
+				agent_actor_id = pq.cell_string(res, i, 2),
+				schedule       = pq.cell_string(res, i, 3),
+				timezone       = pq.cell_string(res, i, 4),
+				channel_id     = pq.cell_string(res, i, 5),
+				prompt         = pq.cell_string(res, i, 6),
+				enabled        = pq.cell_bool(res, i, 7),
+				next_run_at    = pq.cell_i64(res, i, 8),
+				last_run_at    = pq.cell_i64(res, i, 9),
+				last_result    = pq.cell_string(res, i, 10),
+				created_by     = pq.cell_string(res, i, 11),
+				created_at     = pq.cell_i64(res, i, 12),
+				updated_at     = pq.cell_i64(res, i, 13),
+			}
+			s.agent_automations[auto.id] = auto
 		}
 	}
 

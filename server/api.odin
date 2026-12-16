@@ -185,6 +185,12 @@ infer_workspace_from_path :: proc(srv: ^Server, segs: []string) -> string {
 		if d, ok := srv.store.agent_drafts[segs[2]]; ok {
 			return d.workspace_id
 		}
+	case "automations":
+		sync.mutex_lock(&srv.store.mu)
+		defer sync.mutex_unlock(&srv.store.mu)
+		if a, ok := srv.store.agent_automations[segs[2]]; ok {
+			return a.workspace_id
+		}
 	}
 	return ""
 }
@@ -432,6 +438,8 @@ dispatch_api :: proc(srv: ^Server, req: Http_Request) -> Http_Response {
 		return handle_agents_route(srv, req, actor, segs)
 	case "drafts":
 		return handle_drafts_route(srv, req, actor, segs)
+	case "automations":
+		return handle_automations_route(srv, req, actor, segs)
 	}
 
 	return json_error(404, "not found")
@@ -679,6 +687,9 @@ handle_workspaces_route :: proc(srv: ^Server, req: Http_Request, actor: protocol
 		if req.method == "POST" && len(segs) == 4 {
 			return handle_create_agent_request(srv, req, actor, ws_id)
 		}
+
+	case "automations":
+		return handle_workspace_automations_route(srv, req, actor, ws_id, segs)
 
 	case "channels":
 		if req.method == "GET" && len(segs) == 4 {

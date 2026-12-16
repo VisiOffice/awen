@@ -53,6 +53,12 @@ WebSocket connections authenticate via `Authorization: Bearer <actor_token>` or 
 | `GET` | `/v1/channels/:id/drafts` | List pending agent drafts in a channel |
 | `POST` | `/v1/drafts/:id/send` | Approve and send a pending draft as the agent (optional edited `body`); posts a normal message with `approval` metadata |
 | `POST` | `/v1/drafts/:id/discard` | Discard a pending agent draft without posting a message |
+| `GET` | `/v1/workspaces/:ws/automations` | List scheduled automations (`?agent_actor_id=`; agent owner or workspace admin only) |
+| `POST` | `/v1/workspaces/:ws/automations` | Create a scheduled automation for an agent (agent must be a member of target channel) |
+| `GET` | `/v1/automations/:id` | Fetch a single agent automation (agent owner or workspace admin only) |
+| `PATCH` | `/v1/automations/:id` | Update an automation's `schedule`, `timezone`, `channel_id`, `prompt`, or `enabled` |
+| `DELETE` | `/v1/automations/:id` | Delete an agent automation |
+| `POST` | `/v1/automations/:id/run` | Trigger an automation immediately (`agent.automation_due` with `manual: true`) |
 
 ## WebSocket Protocol (`GET /v1/ws`)
 
@@ -80,7 +86,7 @@ WebSocket connections authenticate via `Authorization: Bearer <actor_token>` or 
 - `reaction.added`, `reaction.removed`
 - `channel.created`, `member.joined`
 - `jam.started`, `jam.ended`, `jam.transcript`
-- `agent.status`, `agent.draft`, `agent.draft_resolved`, `agent.profile_updated`
+- `agent.status`, `agent.draft`, `agent.draft_resolved`, `agent.profile_updated`, `agent.automation_due`
 
 ## Agent Profiles
 
@@ -119,3 +125,23 @@ Agents configured for draft-mode approval propose messages via `POST /v1/agents/
 - **Query:** `GET /v1/channels/:id/agent-statuses` returns `{ "statuses": [ ... ] }` of active non-expired agent statuses for the channel.
 - **MCP & CLI:** Exposed as MCP tool `awen_set_status` and CLI command `awen status <channel_id> <state> [detail...] [--thread <thread_root_id>]`.
 - **TODO (#52):** Paused agent presence in workspace presence/member endpoints will be wired once `agent_profiles.enabled` ships.
+
+## Agent Scheduled Automations
+Scheduled automations allow an agent's owner or a workspace admin to configure recurring cron jobs (`POST /v1/workspaces/:ws/automations`) targeting a channel where the agent is an explicit member (`channel_members`).
+
+- **Schedule syntax:** Standard 5-field cron (`<minute> <hour> <day-of-month> <month> <day-of-week>`) supporting `*`, lists (`,`), ranges (`-`), steps (`/`), 3-letter month/weekday names (`JAN`–`DEC`, `SUN`–`SAT`, `0`/`7` = Sunday), Vixie DOM/DOW OR-semantics when both are restricted, and macros (`@hourly`, `@daily`, `@midnight`, `@weekly`, `@monthly`, `@yearly`, `@annually`).
+- **Timezones:** Defaults to `UTC`. Accepts `UTC`/`Z`/`Etc/UTC`, fixed UTC offsets (`+HH:MM`, `-HH:MM`, `+HHMM`, `-HH`, `UTC+HH:MM`, `UTC-HH`, within `±14:00`), and IANA timezone names (e.g., `America/Chicago`, `Europe/London`) via Odin's `core:time/timezone` with DST handling.
+- **Dispatch (`agent.automation_due`):** When an enabled automation reaches `next_run_at` (and the agent is active and still a member of the target channel), the server records `last_run_at`, sets `last_result: "dispatched"`, advances `next_run_at`, and emits an `agent.automation_due` event addressed exclusively to `agent_actor_id` (both in the event log and over WebSocket). Revoking/disabling the agent stops its automations from firing.
+  ```json
+  {
+    "automation_id": "auto_...",
+    "workspace_id": "ws_...",
+    "agent_actor_id": "agt_...",
+    "channel_id": "ch_...",
+    "prompt": "Summarize last week in #eng and post to #leads.",
+    "schedule": "0 9 * * 1",
+    "timezone": "America/Chicago",
+    "triggered_at": 1765897200,
+    "manual": false
+  }
+  ```
