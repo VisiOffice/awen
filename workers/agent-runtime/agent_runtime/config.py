@@ -6,6 +6,8 @@ import os
 from dataclasses import dataclass
 
 DEFAULT_MODEL = "anthropic/claude-opus-5-5"
+DEFAULT_RELEVANCE_MODEL = "anthropic/claude-haiku-5-5"
+DEFAULT_ACTIVE_THREAD_COOLDOWN_SECS = 120.0
 DEFAULT_MAX_TOKENS = 16000
 DEFAULT_EFFORT = "medium"
 
@@ -55,6 +57,8 @@ class RuntimeConfig:
     runtime_secret: str = ""
     workspace_id: str = ""
     default_model: str = DEFAULT_MODEL
+    relevance_model: str = DEFAULT_RELEVANCE_MODEL
+    active_thread_cooldown_secs: float = DEFAULT_ACTIVE_THREAD_COOLDOWN_SECS
     concurrency: int = 4
     poll_wait_secs: int = 30
     discovery_interval_secs: float = 5.0
@@ -72,12 +76,19 @@ class RuntimeConfig:
     @classmethod
     def from_env(cls) -> RuntimeConfig:
         default_model = os.environ.get("AWEN_DEFAULT_MODEL", "").strip() or DEFAULT_MODEL
+        relevance_model = os.environ.get("AWEN_RUNTIME_RELEVANCE_MODEL", "").strip() or DEFAULT_RELEVANCE_MODEL
         effort = os.environ.get("AWEN_RUNTIME_EFFORT", "").strip() or DEFAULT_EFFORT
         return cls(
             awen_url=os.environ.get("AWEN_URL", "http://127.0.0.1:8080").strip().rstrip("/"),
             runtime_secret=os.environ.get("AWEN_RUNTIME_SECRET", "").strip(),
             workspace_id=os.environ.get("AWEN_WORKSPACE_ID", "").strip(),
             default_model=default_model,
+            relevance_model=relevance_model,
+            active_thread_cooldown_secs=_env_float(
+                "AWEN_RUNTIME_ACTIVE_THREAD_COOLDOWN_SECS",
+                DEFAULT_ACTIVE_THREAD_COOLDOWN_SECS,
+                minimum=0.0,
+            ),
             concurrency=_env_int("AWEN_RUNTIME_CONCURRENCY", 4, minimum=1, maximum=128),
             poll_wait_secs=_env_int("AWEN_RUNTIME_POLL_WAIT", 30, minimum=0, maximum=60),
             discovery_interval_secs=_env_float("AWEN_RUNTIME_DISCOVERY_INTERVAL", 5.0, minimum=0.2),
