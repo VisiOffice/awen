@@ -158,10 +158,10 @@ composer_can_send :: proc(app: ^Desktop_App, pending_n: int, is_editing: bool) -
 	return len(strings.trim_space(app.composer_text)) > 0 || pending_n > 0 || is_editing
 }
 
-// Keeps ID_COMPOSER_FIELD completely seamless inside the unified card:
+// Keeps ID_COMPOSER_FIELD and ID_THREAD_FIELD completely seamless inside their unified cards:
 //   - Transparent background & suppressed unfocused border via field_editing_colors
 //   - Explicit muted placeholder color so transparent background doesn't darken it in Light mode
-//   - Inner focus border blended into t.bg_surface while ID_COMPOSER_FIELD is focused
+//   - Inner focus border blended into t.bg_surface while either unified composer is focused
 //     (outer card carries the crisp accent border instead), restored for all other fields.
 sync_composer_field_colors :: proc(app: ^Desktop_App) {
 	t := app.theme
@@ -171,10 +171,19 @@ sync_composer_field_colors :: proc(app: ^Desktop_App) {
 		background = {0, 0, 0, 0},
 		border     = {0, 0, 0, 0},
 	}
+	app.composer_field_colors[1] = {
+		id         = ID_THREAD_FIELD,
+		text       = {t.text_primary.r, t.text_primary.g, t.text_primary.b, t.text_primary.a},
+		background = {0, 0, 0, 0},
+		border     = {0, 0, 0, 0},
+	}
 	if app.placeholders[2].id == ID_COMPOSER_FIELD {
 		app.placeholders[2].color = {t.text_muted.r, t.text_muted.g, t.text_muted.b, 255}
 	}
-	if app.signed_in && app.composer_focused {
+	if app.placeholders[3].id == ID_THREAD_FIELD {
+		app.placeholders[3].color = {t.text_muted.r, t.text_muted.g, t.text_muted.b, 255}
+	}
+	if app.signed_in && (app.composer_focused || app.polish.thread_focused) {
 		app.palette.field_focus_border = t.bg_surface
 	} else {
 		app.palette.field_focus_border = app.tokens.accent

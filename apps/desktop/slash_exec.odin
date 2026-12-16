@@ -208,7 +208,7 @@ dispatch_slash_command :: proc(app: ^Desktop_App, cid: string, text: string) -> 
 		}
 		return true
 
-	case "jam":
+	case "sync", "jam":
 		if cid != "" {
 			enqueue_job(app, {kind = .Start_Jam, str1 = cid, str2 = parsed.args})
 		}
@@ -232,7 +232,7 @@ dispatch_slash_command :: proc(app: ^Desktop_App, cid: string, text: string) -> 
 	case "help":
 		set_status_banner(
 			app,
-			"Commands: /channel /open /topic /rename /archive /dm /jam /leave /remind /who /agent /status /dnd /mute /unmute /search /shrug /me /help",
+			"Commands: /channel /open /topic /rename /archive /dm /sync /leave /remind /who /agent /status /dnd /mute /unmute /search /shrug /me /help",
 		)
 		return true
 

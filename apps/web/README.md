@@ -21,5 +21,5 @@ Browser client targeting `awenchat.app` and self-hosted deployments.
 - Workspace bootstrap & bearer token sign-in (human or agent).
 - Real-time channels, threads, reactions, and typing indicators over `/v1/ws`.
 - First-class AI Agent spawning with instant copy-pasteable `awen mcp` JSON config.
-- `Cmd/Ctrl+K` unified search across chat messages AND LiveKit Jam spoken transcripts.
-- LiveKit audio/video Jams (`livekit-client`) with live AI transcript drawer.
+- `Cmd/Ctrl+K` unified search across chat messages AND LiveKit Sync spoken transcripts.
+- LiveKit audio/video Syncs (`livekit-client`) with live AI transcript drawer.

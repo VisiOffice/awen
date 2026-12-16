@@ -145,6 +145,8 @@ close_msg_popovers :: proc(app: ^Desktop_App) {
 
 reset_msg_hover_state :: proc(app: ^Desktop_App) {
 	app.hovered_msg_id = ""
+	app.polish.focused_msg_id = ""
+	app.polish.focused_el_id = 0
 	app.msg_pill.pill_visible = false
 	app.msg_pill.pill_msg_id = ""
 	app.msg_pill.pill_ch_id = ""
@@ -292,6 +294,14 @@ resolve_hovered_timeline_row :: proc(
 	// 5. Per-row Thread reply pill (ID_THREAD_PILL_BASE + i).
 	if id >= ID_THREAD_PILL_BASE && id < ID_THREAD_PILL_BASE + dagda.Object_Id(MAX_VISIBLE_MSGS) {
 		idx := int(id - ID_THREAD_PILL_BASE)
+		if idx >= 0 && idx < n && mp.vis_msg_ids[idx] != "" {
+			return idx, false, true
+		}
+	}
+
+	// 5b. Per-row saved-message bookmark icon (ID_POLISH_MSG_SAVED_ICON_BASE + i).
+	if id >= ID_POLISH_MSG_SAVED_ICON_BASE && id < ID_POLISH_MSG_SAVED_ICON_BASE + dagda.Object_Id(MAX_VISIBLE_MSGS) {
+		idx := int(id - ID_POLISH_MSG_SAVED_ICON_BASE)
 		if idx >= 0 && idx < n && mp.vis_msg_ids[idx] != "" {
 			return idx, false, true
 		}

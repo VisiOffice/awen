@@ -120,7 +120,7 @@ struct JamSheetView: View {
                         }
                         Text(
                             jamController.isConnected
-                                ? "Connected · \(jamController.participants.count) in Jam"
+                                ? "Connected · \(jamController.participants.count) in Sync"
                                 : (jamController.isConnecting ? "Connecting to LiveKit..." : "Audio/Video disconnected")
                         )
                         .font(.caption)
@@ -226,7 +226,7 @@ struct JamSheetView: View {
                             }
                             .buttonStyle(.bordered)
 
-                            Button("End Jam", role: .destructive) {
+                            Button("End Sync", role: .destructive) {
                                 Task {
                                     await jamController.disconnect()
                                     await store.endJoinedJam()
@@ -244,10 +244,10 @@ struct JamSheetView: View {
                         Task { await jamController.disconnect() }
                     }
                 } else {
-                    ContentUnavailableView("No Active Jam", systemImage: "waveform.slash")
+                    ContentUnavailableView("No Active Sync", systemImage: "waveform.slash")
                 }
             }
-            .navigationTitle("Live Jam")
+            .navigationTitle("Live Sync")
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { Button("Close") { dismiss() } }
             }
@@ -300,7 +300,7 @@ struct SearchSheetView: View {
                     } label: {
                         VStack(alignment: .leading, spacing: 4) {
                             HStack(spacing: 6) {
-                                Text(hit.source == "jam_transcript" ? "Jam Transcript" : "Message")
+                                Text(hit.source == "jam_transcript" ? "Sync Transcript" : "Message")
                                     .font(.caption2.bold())
                                     .foregroundStyle(hit.source == "jam_transcript" ? .green : .indigo)
                                 if let ch = store.channelsById[hit.channelId] {
@@ -321,7 +321,7 @@ struct SearchSheetView: View {
                     }
                 }
             }
-            .searchable(text: $query, prompt: "Search messages & Jam transcripts")
+            .searchable(text: $query, prompt: "Search messages & Sync transcripts")
             .onChange(of: query) { _, val in
                 let q = val.trimmingCharacters(in: .whitespaces)
                 guard !q.isEmpty else { hits = []; return }
@@ -525,11 +525,11 @@ struct ShortcutsSheetView: View {
             ("Switch Workspace 1–9", "⌘ 1–9"),
             ("Toggle Sidebar", "⌘ ⇧ D"),
         ]),
-        ("Unreads & Voice Jams", [
+        ("Unreads & Live Syncs", [
             ("Mark Channel Read", "Esc"),
             ("Mark All Read", "⇧ Esc"),
-            ("Start / Leave Voice Jam", "⌘ ⇧ H"),
-            ("Toggle Mic Mute in Jam", "⌘ ⇧ Space"),
+            ("Start / Leave Live Sync", "⌘ ⇧ H"),
+            ("Toggle Mic Mute in Sync", "⌘ ⇧ Space"),
             ("Keyboard Shortcuts", "⌘ /"),
         ]),
     ]

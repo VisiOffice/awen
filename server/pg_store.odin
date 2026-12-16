@@ -18,9 +18,10 @@ MIGRATION_0009_SQL :: #load("../schema/migrations/0009_notification_prefs.sql", 
 MIGRATION_0010_SQL :: #load("../schema/migrations/0010_reminders_scheduled.sql", string)
 MIGRATION_0011_SQL :: #load("../schema/migrations/0011_channel_stars.sql", string)
 MIGRATION_0012_SQL :: #load("../schema/migrations/0012_audit_logs.sql", string)
-MIGRATION_0013_SQL :: #load("../schema/migrations/0013_agent_profiles.sql", string)
-MIGRATION_0014_SQL :: #load("../schema/migrations/0014_agent_drafts.sql", string)
-MIGRATION_0015_SQL :: #load("../schema/migrations/0015_agent_automations.sql", string)
+MIGRATION_0013_SQL :: #load("../schema/migrations/0013_device_token_sid.sql", string)
+MIGRATION_0014_SQL :: #load("../schema/migrations/0014_agent_profiles.sql", string)
+MIGRATION_0015_SQL :: #load("../schema/migrations/0015_agent_drafts.sql", string)
+MIGRATION_0016_SQL :: #load("../schema/migrations/0016_agent_automations.sql", string)
 
 pg_run_migrations :: proc(conn: ^pq.PGconn) -> string {
 	if err := pq.exec_sql(conn, INITIAL_MIGRATION_SQL); err != "" {
@@ -65,7 +66,10 @@ pg_run_migrations :: proc(conn: ^pq.PGconn) -> string {
 	if err := pq.exec_sql(conn, MIGRATION_0014_SQL); err != "" {
 		return err
 	}
-	return pq.exec_sql(conn, MIGRATION_0015_SQL)
+	if err := pq.exec_sql(conn, MIGRATION_0015_SQL); err != "" {
+		return err
+	}
+	return pq.exec_sql(conn, MIGRATION_0016_SQL)
 }
 
 pg_exec_checked :: proc(conn: ^pq.PGconn, sql: string, params: []pq.Param) -> string {
@@ -174,7 +178,7 @@ store_hydrate_from_pg :: proc(s: ^Store) -> string {
 	{
 		res, ok := pq.exec_params(
 			s.pg,
-			"SELECT id, user_id, token_hash, platform, label, expires_at, revoked_at, created_at FROM device_tokens",
+			"SELECT id, user_id, token_hash, platform, label, expires_at, revoked_at, created_at, sid FROM device_tokens",
 			nil,
 		)
 		if res == nil || !ok {
@@ -192,6 +196,7 @@ store_hydrate_from_pg :: proc(s: ^Store) -> string {
 				expires_at = pq.cell_i64(res, i, 5),
 				revoked_at = pq.cell_i64(res, i, 6),
 				created_at = pq.cell_i64(res, i, 7),
+				sid        = pq.cell_string(res, i, 8),
 			}
 			s.device_tokens_by_hash[dt.token_hash] = dt
 		}

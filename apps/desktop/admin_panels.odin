@@ -158,8 +158,9 @@ open_people_and_invites :: proc(app: ^Desktop_App, allow_cloud_fallback := false
 	sync.mutex_unlock(&app.client_state.mu)
 
 	if acc_url != "" {
-		open_external_url(acc_url)
-		set_status_banner(app, "Opened People & Invites (%s)", acc_url)
+		admin_url := fmt.tprintf("%s/admin", strings.trim_right(acc_url, "/"))
+		open_external_url(admin_url)
+		set_status_banner(app, "Opened People & Invites (%s)", admin_url)
 		return
 	}
 	if allow_cloud_fallback {
@@ -169,6 +170,20 @@ open_people_and_invites :: proc(app: ^Desktop_App, allow_cloud_fallback := false
 	}
 	open_admin_panel(app, .Settings)
 	set_status_banner(app, "Local standalone server — cloud invites use accounts.visioffice.app")
+}
+
+// Account settings live on accounts.visioffice.app; Awen has none of its own.
+open_account_settings :: proc(app: ^Desktop_App) {
+	sync.mutex_lock(&app.client_state.mu)
+	acc_url := strings.clone(app.client_state.accounts_console_url, context.temp_allocator)
+	sync.mutex_unlock(&app.client_state.mu)
+	if acc_url == "" {
+		set_status_banner(app, "This server manages accounts itself (local mode)")
+		return
+	}
+	settings_url := fmt.tprintf("%s/settings", strings.trim_right(acc_url, "/"))
+	open_external_url(settings_url)
+	set_status_banner(app, "Opened Account settings (%s)", settings_url)
 }
 
 new_dm_is_selected :: proc(app: ^Desktop_App, actor_id: string) -> bool {

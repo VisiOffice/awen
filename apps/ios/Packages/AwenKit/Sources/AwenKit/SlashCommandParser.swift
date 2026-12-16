@@ -49,7 +49,7 @@ public enum SlashCommandParser {
                 return .invalid(usage: "Usage: /topic <new topic> (or /topic clear)")
             }
             return .topic(topic: args.lowercased() == "clear" ? "" : args)
-        case "jam":
+        case "sync", "jam":
             return .jam(title: args)
         case "mute":
             return .mute
