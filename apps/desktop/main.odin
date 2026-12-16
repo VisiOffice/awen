@@ -355,6 +355,8 @@ on_handle :: proc(ud: rawptr, id: dagda.Object_Id, action: dagda.Action) -> bool
 		if app.ws_picker_open {
 			app.emoji_picker_open = false
 			app.emoji_picker_msg_id = ""
+			// #32 Channel Details
+			app.ch_det.notif_menu_open = false
 		}
 		return true
 
@@ -761,6 +763,11 @@ on_handle :: proc(ud: rawptr, id: dagda.Object_Id, action: dagda.Action) -> bool
 		return true
 	}
 
+	// #32 Channel Details
+	if handle_channel_details_click(app, id) {
+		return true
+	}
+
 	return false
 }
 
@@ -807,6 +814,10 @@ on_action :: proc(ud: rawptr, inv: sdlhost.Action_Invocation) -> bool {
 		return true
 	case "awen.custom_emoji":
 		open_admin_panel(app, .Emoji)
+		return true
+	// #32 Channel Details
+	case "awen.channel_details":
+		toggle_channel_details_panel(app)
 		return true
 	case "awen.toggle_sidebar":
 		app.sidebar_hidden = !app.sidebar_hidden
@@ -996,6 +1007,10 @@ on_text_before_commit :: proc(ud: rawptr, prop: sdlhost.Text_Edit_Proposal) -> s
 		_ = submit_upload_custom_emoji(app)
 		return {kind = .Refuse}
 	}
+	// #32 Channel Details
+	if dec, handled := handle_channel_details_text_before_commit(app, prop); handled {
+		return dec
+	}
 	return {kind = .Accept}
 }
 
@@ -1056,6 +1071,10 @@ on_text_commit :: proc(ud: rawptr, id: dagda.Object_Id, new_text: string) -> boo
 		app.admin_ext.emoji_slug_text = copy_into(app.admin_ext.emoji_slug_buf[:], new_text)
 		return true
 	}
+	// #32 Channel Details
+	if handle_channel_details_text_commit(app, id, new_text) {
+		return true
+	}
 	return false
 }
 
@@ -1081,6 +1100,10 @@ on_text_selection :: proc(ud: rawptr, sel: sdlhost.Text_Selection) -> bool {
 
 on_popover :: proc(ud: rawptr, ev: sdlhost.Popover_Event) -> bool {
 	app := (^Desktop_App)(ud)
+	// #32 Channel Details
+	if handle_channel_notif_popover(app, ev) {
+		return true
+	}
 	if ev.popover_id == ID_WS_POP {
 		switch ev.kind {
 		case .Highlight:
@@ -1323,6 +1346,8 @@ init_menus_and_actions :: proc(app: ^Desktop_App) {
 		{name = "awen.archived_channels", label = "Archived Channels"},
 		{name = "awen.audit_log",         label = "Workspace Audit Log"},
 		{name = "awen.custom_emoji",      label = "Custom Workspace Emoji"},
+		// #32 Channel Details
+		{name = "awen.channel_details",   label = "Channel Details & Members"},
 	}
 	app.palette_info = {
 		{name = "awen.search",            category = "Navigation"},
@@ -1357,6 +1382,8 @@ init_menus_and_actions :: proc(app: ^Desktop_App) {
 		{name = "awen.archived_channels", category = "Workspace"},
 		{name = "awen.audit_log",         category = "Workspace"},
 		{name = "awen.custom_emoji",      category = "Workspace"},
+		// #32 Channel Details
+		{name = "awen.channel_details",   category = "Channel"},
 	}
 	app.key_contexts = {
 		{id = ID_COMPOSER_FIELD, name = "composer"},
@@ -1497,6 +1524,9 @@ main :: proc() {
 		ID_NEW_DM_FILTER_FLD,
 		// #36 Admin Tabs & Custom Emoji
 		ID_CEMOJI_SLUG_FLD,
+		// #32 Channel Details
+		ID_CH_DET_NAME_FLD,
+		ID_CH_DET_TOPIC_FLD,
 	}
 	app.multiline_targets = {ID_COMPOSER_FIELD, ID_THREAD_FIELD}
 	app.field_styles = {
@@ -1511,7 +1541,11 @@ main :: proc() {
 		{id = ID_NEW_CH_NAME_FLD,   font_size = 13},
 		{id = ID_NEW_CH_TOPIC_FLD,  font_size = 13},
 		{id = ID_NEW_DM_FILTER_FLD, font_size = 13},
+		// #36 Admin Tabs & Custom Emoji
 		{id = ID_CEMOJI_SLUG_FLD,   font_size = 13},
+		// #32 Channel Details
+		{id = ID_CH_DET_NAME_FLD,   font_size = 13},
+		{id = ID_CH_DET_TOPIC_FLD,  font_size = 13},
 	}
 	app.placeholders = {
 		{id = ID_SIGNIN_SERVER_FLD, text = "https://chat.visioffice.app"},
@@ -1525,7 +1559,11 @@ main :: proc() {
 		{id = ID_NEW_CH_NAME_FLD,   text = "engineering"},
 		{id = ID_NEW_CH_TOPIC_FLD,  text = "What happens in this room?"},
 		{id = ID_NEW_DM_FILTER_FLD, text = "Search people or AI agents…"},
+		// #36 Admin Tabs & Custom Emoji
 		{id = ID_CEMOJI_SLUG_FLD,   text = "ship_it"},
+		// #32 Channel Details
+		{id = ID_CH_DET_NAME_FLD,   text = "channel-name"},
+		{id = ID_CH_DET_TOPIC_FLD,  text = "Add a channel topic…"},
 	}
 	app.url_schemes = {URL_SCHEME}
 

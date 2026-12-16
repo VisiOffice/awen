@@ -888,3 +888,135 @@ test_admin_archived_audit_and_custom_emoji_rest :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(st.channels), 1)
 	testing.expect_value(t, st.channels[0].id, "ch2")
 }
+
+// #32 Channel Details
+Mock_Ch_Det_HTTP_Server :: struct {
+	listen_sock:  net.TCP_Socket,
+	bound_port:   int,
+	thr:          ^thread.Thread,
+	got_list:     bool,
+	got_add:      bool,
+	got_remove:   bool,
+	got_notif:    bool,
+	got_unarchive: bool,
+}
+
+@(private = "file")
+mock_ch_det_http_loop :: proc(ms: ^Mock_Ch_Det_HTTP_Server) {
+	for {
+		sock, _, aerr := net.accept_tcp(ms.listen_sock)
+		if aerr != nil {
+			return
+		}
+		defer free_all(context.temp_allocator)
+
+		buf: [4096]byte
+		n, rerr := net.recv_tcp(sock, buf[:])
+		if rerr != nil || n <= 0 {
+			net.close(sock)
+			continue
+		}
+		req_str := string(buf[:n])
+		first_line := req_str
+		if idx := strings.index(req_str, "\r\n"); idx >= 0 {
+			first_line = req_str[:idx]
+		}
+		body := ""
+		if sep := strings.index(req_str, "\r\n\r\n"); sep >= 0 {
+			body = req_str[sep + 4:]
+		}
+
+		resp_status := "200 OK"
+		resp_body := "{}"
+		if strings.has_prefix(first_line, "GET /v1/channels/ch_priv/members ") {
+			sync.atomic_store(&ms.got_list, true)
+			resp_body = `{"members":[{"actor":{"id":"u1","workspace_id":"ws1","kind":"human","handle":"alice","display_name":"Alice","status":"active","created_at":1},"role":"owner","joined_at":10},{"actor":{"id":"ag1","workspace_id":"ws1","kind":"agent","handle":"codex","display_name":"Codex","status":"active","created_at":2},"role":"member","joined_at":20}]}`
+		} else if strings.has_prefix(first_line, "POST /v1/channels/ch_priv/members ") {
+			Parsed :: struct {
+				actor_id: string `json:"actor_id"`,
+				role:     string `json:"role"`,
+			}
+			p: Parsed
+			if json.unmarshal(transmute([]byte)body, &p, allocator = context.temp_allocator) == nil && p.actor_id == "u2" && p.role == "member" {
+				sync.atomic_store(&ms.got_add, true)
+				resp_body = `{"type":"member.joined"}`
+			} else {
+				resp_status = "400 Bad Request"
+				resp_body = `{"error":"bad actor_id"}`
+			}
+		} else if strings.has_prefix(first_line, "DELETE /v1/channels/ch_priv/members/ag1 ") {
+			sync.atomic_store(&ms.got_remove, true)
+			resp_body = `{"type":"channel.member_removed"}`
+		} else if strings.has_prefix(first_line, "PUT /v1/channels/ch_priv/notifications ") {
+			if strings.contains(body, `"mentions"`) {
+				sync.atomic_store(&ms.got_notif, true)
+				resp_body = `{"channel_id":"ch_priv","level":"mentions","updated_at":99}`
+			} else {
+				resp_status = "400 Bad Request"
+				resp_body = `{"error":"bad level"}`
+			}
+		} else if strings.has_prefix(first_line, "PATCH /v1/channels/ch_priv ") {
+			if strings.contains(body, `"archived":false`) {
+				sync.atomic_store(&ms.got_unarchive, true)
+				resp_body = `{"id":"ch_priv","workspace_id":"ws1","kind":"private","name":"ops","topic":"Runbooks","archived_at":0}`
+			}
+		}
+
+		wire := fmt.tprintf(
+			"HTTP/1.1 %s\r\nContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s",
+			resp_status,
+			len(resp_body),
+			resp_body,
+		)
+		_ = protocol.send_all(sock, transmute([]byte)wire)
+		net.close(sock)
+	}
+}
+
+@(test)
+test_channel_details_members_and_notifications_rest :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	ms := new(Mock_Ch_Det_HTTP_Server)
+	defer free(ms)
+	lsock, lerr := net.listen_tcp(net.Endpoint{address = net.IP4_Loopback, port = 0})
+	testing.expect(t, lerr == nil)
+	ms.listen_sock = lsock
+	bep, _ := net.bound_endpoint(lsock)
+	ms.bound_port = bep.port
+	ms.thr = thread.create_and_start_with_poly_data(ms, mock_ch_det_http_loop)
+	defer {
+		_ = net.shutdown(ms.listen_sock, .Both)
+		net.close(ms.listen_sock)
+		thread.join(ms.thr)
+		thread.destroy(ms.thr)
+	}
+
+	api := api_client_init(fmt.tprintf("http://127.0.0.1:%d", ms.bound_port), "tok_ch_det", "ws1")
+	defer api_client_destroy(&api)
+
+	members, merr := api_list_channel_members(&api, "ch_priv", allocator = context.temp_allocator)
+	testing.expect_value(t, merr, "")
+	testing.expect_value(t, len(members), 2)
+	testing.expect_value(t, members[0].actor.handle, "alice")
+	testing.expect_value(t, members[0].role, "owner")
+	testing.expect_value(t, members[1].actor.kind, "agent")
+	testing.expect(t, sync.atomic_load(&ms.got_list))
+
+	aerr := api_add_channel_member(&api, "ch_priv", "u2")
+	testing.expect_value(t, aerr, "")
+	testing.expect(t, sync.atomic_load(&ms.got_add))
+
+	rerr := api_remove_channel_member(&api, "ch_priv", "ag1")
+	testing.expect_value(t, rerr, "")
+	testing.expect(t, sync.atomic_load(&ms.got_remove))
+
+	nerr := api_set_channel_notification_level(&api, "ch_priv", "mentions")
+	testing.expect_value(t, nerr, "")
+	testing.expect(t, sync.atomic_load(&ms.got_notif))
+
+	ch, uerr := api_update_channel(&api, "ch_priv", archived = false, allocator = context.temp_allocator)
+	testing.expect_value(t, uerr, "")
+	testing.expect_value(t, ch.archived_at, i64(0))
+	testing.expect(t, sync.atomic_load(&ms.got_unarchive))
+}

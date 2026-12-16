@@ -326,6 +326,8 @@ Right_Panel_Mode :: enum {
 	Admin,
 	New_Channel,
 	New_DM,
+	// #32 Channel Details
+	Channel_Details,
 }
 
 // #36 Admin Tabs & Custom Emoji
@@ -377,6 +379,12 @@ Net_Job_Kind :: enum {
 	Update_Channel_Topic,
 	Rename_Channel,
 	Archive_Channel,
+	// #32 Channel Details
+	Update_Channel_Details,
+	Unarchive_Channel,
+	Load_Channel_Members,
+	Add_Channel_Member,
+	Remove_Channel_Member,
 	Create_Reminder,
 	Create_Agent,
 	Revoke_Actor,
@@ -388,7 +396,6 @@ Net_Job_Kind :: enum {
 	Sign_Out,
 	// #36 Admin Tabs & Custom Emoji
 	Load_Archived_Channels,
-	Unarchive_Channel,
 	Load_Audit_Logs,
 	Upload_Custom_Emoji,
 	Delete_Custom_Emoji,
@@ -699,6 +706,8 @@ Desktop_App :: struct {
 
 	// #36 Admin Tabs & Custom Emoji
 	admin_ext:                 Admin_Ext_State,
+	// #32 Channel Details
+	ch_det:                    Channel_Details_State,
 
 	// Sidebar channel lookup (slot index -> channel ID).
 	sidebar_ch_ids:         [MAX_SIDEBAR_CHANNELS]string,
@@ -779,17 +788,17 @@ Desktop_App :: struct {
 	graphics:          [MAX_GRAPHICS]sdlhost.Graphic,
 	label_styles:      [MAX_LABEL_STYLES]dagda.Label_Style_Entry,
 	button_styles:     [MAX_BUTTON_STYLES]dagda.Button_Style_Entry,
-	// #36 Admin Tabs & Custom Emoji: +1 editable field (ID_CEMOJI_SLUG_FLD)
-	editable_targets:  [12]dagda.Object_Id,
+	// #36 Admin Tabs & Custom Emoji (+1 field) + #32 Channel Details (+2 fields)
+	editable_targets:  [14]dagda.Object_Id,
 	multiline_targets: [2]dagda.Object_Id,
 	wrap_targets:      [MAX_WRAP]dagda.Object_Id,
 	selectable_targets:[MAX_SELECTABLE]dagda.Object_Id,
-	field_styles:      [12]dagda.Field_Style,
+	field_styles:      [14]dagda.Field_Style,
 	masked_fields:     [1]dagda.Masked_Field,
-	placeholders:      [12]sdlhost.Text_Placeholder,
+	placeholders:      [14]sdlhost.Text_Placeholder,
 	text_links:        [MAX_TEXT_LINKS]dagda.Text_Link,
 	styled_texts:      [MAX_STYLED_TEXTS]dagda.Styled_Text_Entry,
-	popovers:          [3]dagda.Popover,
+	popovers:          [4]dagda.Popover,
 	scroll_containers: [1]dagda.Scroll_Container,
 	scroll_child_ids:  [MAX_VISIBLE_MSGS * 36 + 8]dagda.Object_Id,
 
@@ -807,9 +816,9 @@ Desktop_App :: struct {
 	tray_unread_rgba:  [TRAY_ICON_SZ * TRAY_ICON_SZ * 4]u8,
 	url_schemes:       [1]string,
 	menus_hidden:      bool,
-	// #36 Admin Tabs & Custom Emoji: +3 Command Palette actions
-	actions:           [31]dagda.Named_Action,
-	palette_info:      [31]sdlhost.Palette_Action_Info,
+	// #36 Admin Tabs & Custom Emoji (+3 actions) + #32 Channel Details (+1 action)
+	actions:           [32]dagda.Named_Action,
+	palette_info:      [32]sdlhost.Palette_Action_Info,
 	key_contexts:      [1]sdlhost.Key_Context,
 	palette_modes:     [3]sdlhost.Palette_Mode,
 	palette_rows:      [MAX_PALETTE_ROWS]sdlhost.Palette_Row,
