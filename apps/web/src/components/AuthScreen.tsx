@@ -52,7 +52,8 @@ export function AuthScreen({ initialServerUrl, authProbe, onAuthenticated }: Aut
 
   if (isOidc) {
     const loginHref = `${authProbe?.login || "/auth/login"}?return=${returnParam}`;
-    const signupHref = `${authProbe?.signup || "/auth/signup"}?return=${returnParam}`;
+    // Sign-up belongs to accounts.visioffice.app (Visi is invite-only); the server says where.
+    const signupHref = authProbe?.signup || "/auth/signup";
     return (
       <div className="auth-page">
         <div className="auth-card">

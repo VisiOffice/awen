@@ -79,7 +79,7 @@ import { ShortcutsModal } from "./components/ShortcutsModal";
 import { ThreadPanel } from "./components/ThreadPanel";
 import { ThreadsView } from "./components/ThreadsView";
 import { UnfurlCards } from "./components/UnfurlCards";
-import { AwenApi } from "./lib/api";
+import { AwenApi, SIGNED_OUT_EVENT } from "./lib/api";
 import {
   channelDraftKey,
   clearDraftEntry,
@@ -264,6 +264,7 @@ export function App() {
   const [probing, setProbing] = useState(true);
   const [session, setSession] = useState<SessionConfig | null>(null);
   const [wsStatus, setWsStatus] = useState<WsStatus>("disconnected");
+  const [signedOut, setSignedOut] = useState(false);
   const [me, setMe] = useState<Actor | null>(null);
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
   const [activeWorkspaceId, setActiveWorkspaceId] = useState<string>("");
@@ -1620,6 +1621,42 @@ export function App() {
     },
     [api],
   );
+
+  // A cookie session can end under us: sign-out in another app (Accounts sends
+  // back-channel logout), an admin removing the person, or expiry. Any 401 says so;
+  // a dropped socket is checked against /api/auth/session (a browser cannot read
+  // the status of a refused WebSocket upgrade).
+  const lastSessionCheckRef = useRef(0);
+  const accountsBase = (authProbe?.accountsConsoleUrl || "").replace(/\/+$/, "");
+  const accountsSettingsUrl = authProbe?.accountsSettingsUrl || (accountsBase ? `${accountsBase}/settings` : "");
+  const accountsAdminUrl = authProbe?.accountsAdminUrl || (accountsBase ? `${accountsBase}/admin` : "");
+  useEffect(() => {
+    if (session?.mode !== "cookie") return;
+    const onSignedOut = () => {
+      setSignedOut(true);
+      setSession(null);
+    };
+    window.addEventListener(SIGNED_OUT_EVENT, onSignedOut);
+    return () => window.removeEventListener(SIGNED_OUT_EVENT, onSignedOut);
+  }, [session?.mode]);
+
+  useEffect(() => {
+    if (session?.mode !== "cookie" || wsStatus !== "disconnected") return;
+    const now = Date.now();
+    if (now - lastSessionCheckRef.current < 5000) return;
+    lastSessionCheckRef.current = now;
+    new AwenApi("", "")
+      .getAuthSession()
+      .then((res) => {
+        if (!res.signedIn) {
+          setSignedOut(true);
+          setSession(null);
+        }
+      })
+      .catch(() => {
+        // Offline or server restarting: keep retrying the socket.
+      });
+  }, [session?.mode, wsStatus]);
 
   // Connect live WebSocket when session + workspace are ready
   useEffect(() => {
@@ -3106,6 +3143,10 @@ export function App() {
     }
   };
 
+  if (signedOut) {
+    return <SignedOutScreen />;
+  }
+
   if (probing) {
     return (
       <div className="auth-page">
@@ -3382,15 +3423,27 @@ export function App() {
                 <span className={`status-dot ${wsStatus}`} />
                 <span>{wsStatus === "connected" ? "Connected · Live" : `Realtime: ${wsStatus}`}</span>
               </div>
-              {authProbe?.visiofficeOrgs && authProbe.accountsConsoleUrl && (
+              {accountsSettingsUrl && (
                 <a
-                  href={authProbe.accountsConsoleUrl}
+                  href={accountsSettingsUrl}
                   target="_blank"
                   rel="noreferrer"
                   className="ws-menu-link"
                   onClick={() => setShowWsMenu(false)}
                 >
-                  <span>Manage organisations</span>
+                  <span>Account</span>
+                  <ExternalLink size={12} />
+                </a>
+              )}
+              {authProbe?.visiofficeOrgs && accountsAdminUrl && (
+                <a
+                  href={accountsAdminUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="ws-menu-link"
+                  onClick={() => setShowWsMenu(false)}
+                >
+                  <span>Organisation &amp; people</span>
                   <ExternalLink size={12} />
                 </a>
               )}
@@ -3563,9 +3616,9 @@ export function App() {
 
           <div className="section-header" style={{ marginTop: 10 }}>
             <span>People ({humans.length})</span>
-            {authProbe?.visiofficeOrgs && authProbe.accountsConsoleUrl && (
+            {authProbe?.visiofficeOrgs && accountsAdminUrl && (
               <a
-                href={authProbe.accountsConsoleUrl}
+                href={accountsAdminUrl}
                 target="_blank"
                 rel="noreferrer"
                 className="icon-btn"
@@ -5152,6 +5205,27 @@ export function App() {
           })}
         </div>
       )}
+    </div>
+  );
+}
+
+/** Shown when the session ends under us (sign-out elsewhere, back-channel logout, expiry). */
+function SignedOutScreen() {
+  const returnParam = encodeURIComponent(window.location.pathname || "/");
+  return (
+    <div className="auth-page">
+      <div className="auth-card">
+        <div className="brand-row">
+          <div className="brand-mark">A</div>
+          <h1 className="auth-title">You&apos;ve been signed out</h1>
+        </div>
+        <p className="auth-subtitle">
+          Your session ended, maybe because you signed out in another app or tab. Sign in again to pick up where you left off.
+        </p>
+        <a className="btn btn-primary btn-full" href={`/auth/login?return=${returnParam}`} style={{ textDecoration: "none" }}>
+          Sign in again
+        </a>
+      </div>
     </div>
   );
 }
