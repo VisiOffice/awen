@@ -34,7 +34,7 @@ export const AGENT_TOOL_OPTIONS: readonly AgentToolOption[] = [
   {
     id: "search",
     label: "Search",
-    description: "Search messages and Jam transcripts in accessible channels",
+    description: "Search messages and Sync transcripts in accessible channels",
     defaultSafe: true,
   },
   {
@@ -69,8 +69,8 @@ export const AGENT_TOOL_OPTIONS: readonly AgentToolOption[] = [
   },
   {
     id: "start_jam",
-    label: "Start Jams",
-    description: "Start or join live audio/video Jams in channels",
+    label: "Start Syncs",
+    description: "Start or join live audio/video Syncs in channels",
     defaultSafe: false,
   },
   {
