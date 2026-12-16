@@ -185,6 +185,12 @@ final class AppStore {
         channels.filter { $0.isDM && !starredChannelIDs.contains($0.id) }
     }
 
+    var dmChannels: [Channel] {
+        let starred = channels.filter { $0.isDM && starredChannelIDs.contains($0.id) }
+        let rest = channels.filter { $0.isDM && !starredChannelIDs.contains($0.id) }
+        return starred + rest
+    }
+
     var orderedChannels: [Channel] {
         starredChannels + nonStarredPublicPrivateChannels + nonStarredDMChannels
     }
@@ -513,7 +519,7 @@ final class AppStore {
             self.unreadByChannel = unread
 
             if let first = loadedChannels.first(where: { $0.name == "general" }) ?? loadedChannels.first {
-                await selectChannel(first.id)
+                await selectChannel(first.id, navigate: !usesTabBar)
             }
 
             await connectSocket(workspaceId: wsId, channelIds: loadedChannels.map(\.id))
@@ -956,21 +962,33 @@ final class AppStore {
         }
     }
 
-    /// Live Jams arrive over the socket once connected, but Jams that were already
+    /// Live Syncs arrive over the socket once connected, but Syncs that were already
     /// running at launch are only known for channels that have been opened. Check
-    /// every (non-DM) channel so Home's "Jams live" count is accurate.
+    /// channels (including DMs) with bounded concurrency so Home's "Syncs live" count is accurate.
     func refreshActiveJams() async {
         guard let client else { return }
-        let ids = channels.filter { !$0.isDM && $0.archivedAt == nil }.prefix(60).map(\.id)
-        await withTaskGroup(of: (String, Jam?).self) { group in
-            for id in ids {
+        let wsId = activeWorkspace?.id
+        let ids = channels.filter { $0.archivedAt == nil }.prefix(60).map(\.id)
+        let maxConcurrent = 6
+        await withTaskGroup(of: (String, ActiveJamResponse?).self) { group in
+            var iterator = ids.makeIterator()
+            for _ in 0 ..< maxConcurrent {
+                guard let id = iterator.next() else { break }
                 group.addTask {
                     let res = try? await client.getActiveJam(channelId: id)
-                    return (id, (res?.active ?? false) ? res?.jam : nil)
+                    return (id, res)
                 }
             }
-            for await (id, jam) in group {
-                activeJamByChannel[id] = jam
+            for await (id, res) in group {
+                if activeWorkspace?.id == wsId, let res {
+                    activeJamByChannel[id] = res.active ? res.jam : nil
+                }
+                if let nextId = iterator.next() {
+                    group.addTask {
+                        let nextRes = try? await client.getActiveJam(channelId: nextId)
+                        return (nextId, nextRes)
+                    }
+                }
             }
         }
     }

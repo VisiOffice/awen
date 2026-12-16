@@ -143,7 +143,7 @@ struct SearchSheetView: View {
                     ContentUnavailableView(
                         "Search Awen",
                         systemImage: "magnifyingglass",
-                        description: Text("Find messages and things said in Jams. Use the filters above to narrow it down.")
+                        description: Text("Find messages and things said in Syncs. Use the filters above to narrow it down.")
                     )
                     .frame(maxHeight: .infinity)
                 } else if !isSearching && hits.isEmpty {
@@ -186,11 +186,18 @@ struct SearchSheetView: View {
             }
             // Always show the field: with the filter chips above the list, the default
             // (hide-until-scrolled) drawer never appears, especially as a tab.
+            #if os(iOS)
             .searchable(
                 text: $query,
                 placement: .navigationBarDrawer(displayMode: .always),
                 prompt: "Search messages & Sync transcripts"
             )
+            #else
+            .searchable(
+                text: $query,
+                prompt: "Search messages & Sync transcripts"
+            )
+            #endif
             .task(id: trimmedQuery) {
                 // Debounced; a newer query cancels this task, so a slow earlier
                 // response can't overwrite newer results.
@@ -210,7 +217,11 @@ struct SearchSheetView: View {
                     ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
                 } else {
                     // Shown as the iPhone Search tab: same avatar menu as the other tabs.
+                    #if os(iOS)
                     ToolbarItem(placement: .topBarTrailing) { ProfileMenuButton() }
+                    #else
+                    ToolbarItem(placement: .automatic) { ProfileMenuButton() }
+                    #endif
                 }
             }
         }

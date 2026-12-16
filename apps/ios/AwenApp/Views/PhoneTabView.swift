@@ -65,6 +65,7 @@ private struct PhoneRouteDestinations: ViewModifier {
                     .task { await store.loadThreads() }
             case .activity:
                 ActivityView()
+                    .task { await store.loadActivity() }
             case .later:
                 LaterView()
                     .task { await store.loadBookmarks() }

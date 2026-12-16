@@ -191,23 +191,21 @@ struct SidebarList: View {
                     }
                     .listRowBackground(store.detailDestination == .threads ? Color.indigo.opacity(0.18) : nil)
 
-                    Group {
-                        Button {
-                            store.detailDestination = .activity
-                            store.showDetail()
-                            Task { await store.loadActivity() }
-                        } label: {
-                            HStack {
-                                Label("Activity", systemImage: "bell.badge")
-                                    .foregroundStyle(.primary)
-                                Spacer()
-                                if !store.activityItems.isEmpty {
-                                    badgeView(store.activityItems.count, tint: .pink)
-                                }
+                    Button {
+                        store.detailDestination = .activity
+                        store.showDetail()
+                        Task { await store.loadActivity() }
+                    } label: {
+                        HStack {
+                            Label("Activity", systemImage: "bell.badge")
+                                .foregroundStyle(.primary)
+                            Spacer()
+                            if !store.activityItems.isEmpty {
+                                badgeView(store.activityItems.count, tint: .pink)
                             }
                         }
-                        .listRowBackground(store.detailDestination == .activity ? Color.indigo.opacity(0.18) : nil)
                     }
+                    .listRowBackground(store.detailDestination == .activity ? Color.indigo.opacity(0.18) : nil)
 
                     Button {
                         store.detailDestination = .later
@@ -266,7 +264,7 @@ struct SidebarList: View {
 
             // Direct Messages
             Section {
-                ForEach(store.nonStarredDMChannels) { ch in
+                ForEach(scope == .dms ? store.dmChannels : store.nonStarredDMChannels) { ch in
                     ChannelRow(channel: ch, showsSelection: scope == .all)
                 }
             } header: {

@@ -58,7 +58,7 @@ struct JamSheetView: View {
         VStack(spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
-                    header(joined.jam)
+                    header(joined)
                     people
                     transcript
                 }
@@ -70,8 +70,9 @@ struct JamSheetView: View {
 
     // MARK: Header
 
-    private func header(_ jam: Jam) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+    private func header(_ joined: JamJoinResponse) -> some View {
+        let jam = joined.jam
+        return VStack(alignment: .leading, spacing: 6) {
             Text(jam.title.isEmpty ? "Sync" : jam.title)
                 .font(.title2.bold())
             HStack(spacing: 6) {
@@ -93,7 +94,7 @@ struct JamSheetView: View {
                         .foregroundStyle(.red)
                     Spacer()
                     Button("Retry") {
-                        Task { await call.connect(url: store.joinedJam?.livekitUrl ?? "", token: store.joinedJam?.token ?? "") }
+                        Task { await call.connect(url: joined.livekitUrl, token: joined.token) }
                     }
                     .font(.footnote.bold())
                 }
