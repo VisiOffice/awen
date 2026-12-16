@@ -414,6 +414,7 @@ schedule_delivery_loop :: proc(srv: ^Server) {
 			break
 		}
 		_, _ = server_deliver_due_scheduled(srv)
+		_ = server_expire_stale_agent_statuses(srv)
 		free_all(context.temp_allocator)
 	}
 }
