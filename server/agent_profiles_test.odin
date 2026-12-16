@@ -483,6 +483,7 @@ test_agent_profile_helpers_and_default_allowed_tools :: proc(t: ^testing.T) {
 test_agent_profile_postgres_persistence :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
 
+	pg_test_lock()
 	db_url, has_db := os.lookup_env("AWEN_TEST_DATABASE_URL", context.temp_allocator)
 	if !has_db || db_url == "" {
 		db_url, has_db = os.lookup_env("AWEN_DATABASE_URL", context.temp_allocator)
