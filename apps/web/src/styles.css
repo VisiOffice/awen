@@ -900,14 +900,19 @@ button {
   padding: 18px 20px;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 1px;
 }
 
 /* Bottom-anchor like Slack/Discord: in a short channel the messages sit just
    above the composer. An auto margin (not justify-content: flex-end) keeps
    overflowing history scrollable. */
-.messages-scroll > :first-child {
+.messages-scroll > :first-child,
+.messages-scroll > .message-row:first-child {
   margin-top: auto;
+}
+
+.message-row:not(.is-grouped) {
+  margin-top: 10px;
 }
 
 .empty-state {
@@ -932,10 +937,52 @@ button {
 .message-card {
   display: flex;
   gap: 11px;
-  padding: 8px 10px;
+  padding: 6px 10px 4px;
   border-radius: var(--radius-md);
   position: relative;
   transition: background 0.1s;
+}
+
+.message-card.is-grouped {
+  padding: 3px 10px;
+}
+
+.msg-gutter {
+  width: 34px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: flex-start;
+  justify-content: flex-end;
+  padding-top: 1px;
+}
+
+.msg-gutter.msg-gutter-sm {
+  width: 24px;
+}
+
+.msg-gutter-time {
+  font-size: 10.5px;
+  line-height: 20px;
+  color: var(--text-muted);
+  opacity: 0;
+  white-space: nowrap;
+  user-select: none;
+  font-variant-numeric: tabular-nums;
+  transition: opacity 0.08s;
+}
+
+.msg-gutter.msg-gutter-sm .msg-gutter-time {
+  font-size: 9.5px;
+}
+
+.message-card:hover .msg-gutter-time,
+.message-card:focus-within .msg-gutter-time,
+.message-card:has(.msg-hover-bar.pinned) .msg-gutter-time {
+  opacity: 1;
+}
+
+.msg-edited-inline {
+  margin-left: 5px;
 }
 
 .message-card:hover {
@@ -1209,7 +1256,11 @@ button {
   padding: 14px;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 2px;
+}
+
+.drawer-body > .message-card:not(.is-grouped):not(.thread-root-card) {
+  margin-top: 8px;
 }
 
 .jam-stage {
@@ -4775,12 +4826,20 @@ button {
 
   .messages-scroll {
     padding: 10px 8px;
-    gap: 8px;
+    gap: 1px;
+  }
+
+  .message-row:not(.is-grouped) {
+    margin-top: 8px;
   }
 
   .message-card {
     gap: 8px;
-    padding: 7px 8px;
+    padding: 6px 8px 4px;
+  }
+
+  .message-card.is-grouped {
+    padding: 3px 8px;
   }
 
   .message-meta {

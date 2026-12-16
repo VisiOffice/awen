@@ -257,6 +257,21 @@ function formatTime(unixSec: number): string {
   return new Date(unixSec * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
 
+function formatGutterTime(unixSec: number): string {
+  if (!unixSec) return "";
+  const d = new Date(unixSec * 1000);
+  const h = d.getHours() % 12 || 12;
+  const m = String(d.getMinutes()).padStart(2, "0");
+  return `${h}:${m}`;
+}
+
+function isSameLocalDay(aSec: number, bSec: number): boolean {
+  if (!aSec || !bSec) return false;
+  const a = new Date(aSec * 1000);
+  const b = new Date(bSec * 1000);
+  return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+}
+
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
@@ -4452,7 +4467,7 @@ export function App() {
               </p>
             </div>
           ) : (
-            activeMessages.map((msg) => {
+            activeMessages.map((msg, idx) => {
               const author = actorsById[msg.author_id];
               const isAgent = author?.kind === "agent";
               const msgReactions = reactionsByMsg[msg.id] ?? [];
@@ -4464,13 +4479,26 @@ export function App() {
                 grouped.set(r.emoji, cur);
               }
 
-              const isUnreadDivider = activeChannelId && unreadDividerByChannel[activeChannelId] === msg.id;
+              const isUnreadDivider = Boolean(activeChannelId && unreadDividerByChannel[activeChannelId] === msg.id);
               const isEmojiOpen = emojiTarget?.kind === "message" && emojiTarget.messageId === msg.id;
               const isPinned = pinnedMessageIds.has(msg.id);
               const isBookmarked = bookmarkedIds.has(msg.id);
+              const isBroadcast = Boolean(msg.thread_root_id && msg.also_send_to_channel);
+              const prevMsg = idx > 0 ? activeMessages[idx - 1] : null;
+              const isGrouped = Boolean(
+                prevMsg &&
+                  prevMsg.author_id === msg.author_id &&
+                  isSameLocalDay(prevMsg.created_at, msg.created_at) &&
+                  msg.created_at - prevMsg.created_at >= 0 &&
+                  msg.created_at - prevMsg.created_at <= 300 &&
+                  !isUnreadDivider &&
+                  !isPinned &&
+                  !isBroadcast &&
+                  !msg.approval,
+              );
 
               return (
-                <div key={msg.id}>
+                <div key={msg.id} className={`message-row ${isGrouped ? "is-grouped" : ""}`}>
                   {isUnreadDivider && (
                     <div className="unread-divider">
                       <span>New messages</span>
@@ -4478,17 +4506,25 @@ export function App() {
                   )}
                   <div
                     data-msg-id={msg.id}
-                    className={`message-card ${isAgent ? "from-agent" : ""} ${isPinned ? "is-pinned" : ""} ${highlightedMsgId === msg.id ? "msg-highlight" : ""}`}
+                    className={`message-card ${isGrouped ? "is-grouped" : ""} ${isAgent ? "from-agent" : ""} ${isPinned ? "is-pinned" : ""} ${highlightedMsgId === msg.id ? "msg-highlight" : ""}`}
                   >
-                    <div
-                      className={`avatar lg ${isAgent ? "agent avatar-clickable" : ""}`}
-                      title={isAgent ? `Inspect ${author?.display_name ?? msg.author_id}` : undefined}
-                      onClick={() => {
-                        if (isAgent) setInspectingAgentId(msg.author_id);
-                      }}
-                    >
-                      {isAgent ? <Bot size={16} /> : (author?.display_name ?? "?").slice(0, 1).toUpperCase()}
-                    </div>
+                    {isGrouped ? (
+                      <div className="msg-gutter" aria-hidden="true">
+                        <span className="msg-gutter-time" title={formatTime(msg.created_at)}>
+                          {formatGutterTime(msg.created_at)}
+                        </span>
+                      </div>
+                    ) : (
+                      <div
+                        className={`avatar lg ${isAgent ? "agent avatar-clickable" : ""}`}
+                        title={isAgent ? `Inspect ${author?.display_name ?? msg.author_id}` : undefined}
+                        onClick={() => {
+                          if (isAgent) setInspectingAgentId(msg.author_id);
+                        }}
+                      >
+                        {isAgent ? <Bot size={16} /> : (author?.display_name ?? "?").slice(0, 1).toUpperCase()}
+                      </div>
+                    )}
                     <div className="message-content">
                       {isPinned && (
                         <button
@@ -4501,7 +4537,7 @@ export function App() {
                           <span>Pinned</span>
                         </button>
                       )}
-                      {msg.thread_root_id && msg.also_send_to_channel && (
+                      {isBroadcast && (
                         <button
                           type="button"
                           className="broadcast-banner"
@@ -4527,41 +4563,43 @@ export function App() {
                           </span>
                         </button>
                       )}
-                      <div className="message-meta">
-                        {isAgent ? (
-                          <button
-                            type="button"
-                            className="message-author author-link"
-                            onClick={() => setInspectingAgentId(msg.author_id)}
-                          >
-                            {author?.display_name ?? msg.author_id}
-                          </button>
-                        ) : (
-                          <span className="message-author">{author?.display_name ?? msg.author_id}</span>
-                        )}
-                        {isAgent && (
-                          <button
-                            type="button"
-                            className="badge badge-agent badge-btn"
-                            title="View agent profile"
-                            onClick={() => setInspectingAgentId(msg.author_id)}
-                          >
-                            <Bot size={10} /> AI
-                          </button>
-                        )}
-                        <span className="message-time">{formatTime(msg.created_at)}</span>
-                        {msg.edited_at ? <span className="message-time">(edited)</span> : null}
-                        {msg.approval && (
-                          <span className="approval-pill" title="Approved from an agent draft">
-                            <CheckCircle2 size={10} />
-                            <span>
-                              Approved by{" "}
-                              {actorsById[msg.approval.approved_by]?.display_name ?? msg.approval.approved_by}
-                              {msg.approval.edited ? " (edited)" : ""}
+                      {!isGrouped && (
+                        <div className="message-meta">
+                          {isAgent ? (
+                            <button
+                              type="button"
+                              className="message-author author-link"
+                              onClick={() => setInspectingAgentId(msg.author_id)}
+                            >
+                              {author?.display_name ?? msg.author_id}
+                            </button>
+                          ) : (
+                            <span className="message-author">{author?.display_name ?? msg.author_id}</span>
+                          )}
+                          {isAgent && (
+                            <button
+                              type="button"
+                              className="badge badge-agent badge-btn"
+                              title="View agent profile"
+                              onClick={() => setInspectingAgentId(msg.author_id)}
+                            >
+                              <Bot size={10} /> AI
+                            </button>
+                          )}
+                          <span className="message-time">{formatTime(msg.created_at)}</span>
+                          {msg.edited_at ? <span className="message-time">(edited)</span> : null}
+                          {msg.approval && (
+                            <span className="approval-pill" title="Approved from an agent draft">
+                              <CheckCircle2 size={10} />
+                              <span>
+                                Approved by{" "}
+                                {actorsById[msg.approval.approved_by]?.display_name ?? msg.approval.approved_by}
+                                {msg.approval.edited ? " (edited)" : ""}
+                              </span>
                             </span>
-                          </span>
-                        )}
-                      </div>
+                          )}
+                        </div>
+                      )}
 
                       {editingMsgId === msg.id ? (
                         <div style={{ display: "flex", gap: 6, marginTop: 4 }}>
@@ -4584,24 +4622,29 @@ export function App() {
                         </div>
                       ) : (
                         msg.body && (
-                          <MarkdownBody
-                            text={msg.body}
-                            currentHandle={me?.handle}
-                            knownHandles={knownHandles}
-                            knownChannels={knownChannels}
-                            customEmojiMap={customEmojiMap}
-                            onMentionClick={(handle) => {
-                              const target = actors.find((a) => a.handle.toLowerCase() === handle);
-                              if (target && target.id !== me?.id) void openDirectMessage(target);
-                            }}
-                            onChannelClick={(chName) => {
-                              const target = channels.find((c) => c.name.toLowerCase() === chName);
-                              if (target) {
-                                setActiveChannelId(target.id);
-                                setOpenThreadId(null);
-                              }
-                            }}
-                          />
+                          <>
+                            <MarkdownBody
+                              text={msg.body}
+                              currentHandle={me?.handle}
+                              knownHandles={knownHandles}
+                              knownChannels={knownChannels}
+                              customEmojiMap={customEmojiMap}
+                              onMentionClick={(handle) => {
+                                const target = actors.find((a) => a.handle.toLowerCase() === handle);
+                                if (target && target.id !== me?.id) void openDirectMessage(target);
+                              }}
+                              onChannelClick={(chName) => {
+                                const target = channels.find((c) => c.name.toLowerCase() === chName);
+                                if (target) {
+                                  setActiveChannelId(target.id);
+                                  setOpenThreadId(null);
+                                }
+                              }}
+                            />
+                            {isGrouped && msg.edited_at ? (
+                              <span className="message-time msg-edited-inline">(edited)</span>
+                            ) : null}
+                          </>
                         )
                       )}
 
