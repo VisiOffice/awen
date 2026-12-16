@@ -9,10 +9,17 @@ from typing import Any
 
 from .awen_client import AwenAPIError, AwenClient
 from .providers.base import ToolResultBlock, ToolSpec, ToolUseBlock
+from .write_client import WriteClient, WriteTokenProvider
+from .write_tools import (
+    WRITE_DEFAULT_ALLOWED_TOOLS,
+    WRITE_MUTATING_TOOLS,
+    WRITE_TOOL_SPECS,
+    execute_write_tool_call,
+)
 
 logger = logging.getLogger("awen.agent_runtime.tools")
 
-# Mirrors server/store_agent_profiles.odin DEFAULT_AGENT_ALLOWED_TOOLS.
+# Safe default tool set when profile.allowed_tools is None (includes read-only VisiWrite tools).
 DEFAULT_ALLOWED_TOOLS: tuple[str, ...] = (
     "read_messages",
     "search",
@@ -21,12 +28,11 @@ DEFAULT_ALLOWED_TOOLS: tuple[str, ...] = (
     "set_status",
     "create_draft",
     "create_suggestion",
-    "search_pages",
-    "read_page",
+    *WRITE_DEFAULT_ALLOWED_TOOLS,
 )
 
 PROACTIVE_SUGGEST_BLOCKED_TOOLS: frozenset[str] = frozenset(
-    {"reply_in_thread", "post_message", "create_draft", "start_jam"}
+    {"reply_in_thread", "post_message", "create_draft", "start_jam"} | WRITE_MUTATING_TOOLS
 )
 
 ALL_TOOL_SPECS: dict[str, ToolSpec] = {
@@ -237,6 +243,7 @@ ALL_TOOL_SPECS: dict[str, ToolSpec] = {
             "required": ["channel_id"],
         },
     ),
+    **WRITE_TOOL_SPECS,
 }
 
 
@@ -263,13 +270,23 @@ def effective_allowed_tools(profile: dict[str, Any], *, proactive_mode: str = ""
     return frozenset(allowed)
 
 
-def build_exposed_tools(profile: dict[str, Any], *, proactive_mode: str = "") -> list[ToolSpec]:
+def build_exposed_tools(
+    profile: dict[str, Any],
+    *,
+    proactive_mode: str = "",
+    write_enabled: bool = False,
+) -> list[ToolSpec]:
     """Return deterministically sorted ToolSpecs filtered by `profile.allowed_tools`.
 
+    VisiWrite tools are only included when `write_enabled=True` (i.e. `AWEN_WRITE_URL` is configured).
     Deterministic ordering keeps the system+tools prefix byte-stable for prompt caching.
     """
     allowed = effective_allowed_tools(profile, proactive_mode=proactive_mode)
-    specs = [spec for name, spec in ALL_TOOL_SPECS.items() if name in allowed]
+    specs = [
+        spec
+        for name, spec in ALL_TOOL_SPECS.items()
+        if name in allowed and (write_enabled or name not in WRITE_TOOL_SPECS)
+    ]
     specs.sort(key=lambda s: s.name)
     return specs
 
@@ -304,6 +321,9 @@ async def execute_tool_call(
     allowed_tools: frozenset[str],
     tool_use: ToolUseBlock,
     proactive: bool = False,
+    write_client: WriteClient | None = None,
+    write_token_provider: WriteTokenProvider | None = None,
+    trigger_sources: list[dict[str, str]] | None = None,
 ) -> ToolExecutionResult:
     """Validate `tool_use` against `allowed_tools` and execute its Awen HTTP call."""
     name = tool_use.name
@@ -344,6 +364,17 @@ async def execute_tool_call(
             ),
             rejected=True,
         )
+
+    if name in WRITE_TOOL_SPECS:
+        block = await execute_write_tool_call(
+            write_client=write_client,
+            token_provider=write_token_provider,
+            agent_id=agent_id,
+            trigger_id=trigger_id,
+            trigger_sources=list(trigger_sources or []),
+            tool_use=tool_use,
+        )
+        return ToolExecutionResult(block=block)
 
     try:
         if name == "read_messages":

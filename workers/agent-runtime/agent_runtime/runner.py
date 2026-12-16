@@ -23,8 +23,47 @@ from .providers import (
     parse_model_id,
 )
 from .tools import build_exposed_tools, effective_allowed_tools, execute_tool_call
+from .write_client import WriteClient, WriteTokenProvider
+from .write_tools import build_trigger_sources
 
 logger = logging.getLogger("awen.agent_runtime.runner")
+
+# Appended to the byte-stable (cached) system prompt section per #78.
+EDITORIAL_RULES_PROMPT = (
+    "## Editorial Rules (VisiWrite Pages)\n"
+    "When working with VisiWrite pages, follow these rules:\n"
+    "- make small edits, and read before writing\n"
+    "- keep sources\n"
+    "- separate decisions from proposals; never turn one person's opinion into policy\n"
+    "- never move private content into a wider audience\n"
+    "- say what's unresolved\n"
+    "- read back after saving"
+)
+
+
+async def _workspace_slug(client: Any, agent_id: str, actor: dict[str, Any] | None) -> str:
+    """Best-effort workspace slug for the agent, cached on `client._workspace_slugs` ("" if unavailable)."""
+    cache: dict[str, str] | None = getattr(client, "_workspace_slugs", None)
+    if cache is None:
+        try:
+            cache = {}
+            setattr(client, "_workspace_slugs", cache)
+        except Exception:
+            cache = None
+
+    ws_id = str((actor or {}).get("workspace_id") or "")
+    if cache is not None and ws_id and ws_id in cache:
+        return cache[ws_id]
+    try:
+        me = await client.get_me(agent_id)
+    except Exception:  # noqa: BLE001 - links are optional; never fail a turn over them
+        return ""
+    ws = me.get("workspace") if isinstance(me, dict) else None
+    slug = str((ws or {}).get("slug") or "")
+    key = ws_id or str((ws or {}).get("id") or "")
+    if cache is not None and slug and key:
+        cache[key] = slug
+    return slug
 
 
 @dataclass
@@ -69,7 +108,12 @@ class ChannelRateLimiter:
         return True
 
 
-def build_system_prompt(actor: dict[str, Any], profile: dict[str, Any]) -> str:
+def build_system_prompt(
+    actor: dict[str, Any],
+    profile: dict[str, Any],
+    *,
+    write_enabled: bool = False,
+) -> str:
     """Build a BYTE-STABLE system prompt per agent for Anthropic prompt caching.
 
     IMPORTANT: Never include per-trigger, volatile data (timestamps, channel names,
@@ -101,6 +145,8 @@ def build_system_prompt(actor: dict[str, Any], profile: dict[str, Any]) -> str:
         )
     if instructions:
         parts.append(f"## Role & Instructions\n{instructions}")
+    if write_enabled:
+        parts.append(EDITORIAL_RULES_PROMPT)
     return "\n\n".join(parts)
 
 
@@ -390,6 +436,8 @@ async def handle_trigger(
     actor: dict[str, Any],
     delivery: dict[str, Any],
     rate_limiter: ChannelRateLimiter | None = None,
+    write_client: WriteClient | None = None,
+    write_token_provider: WriteTokenProvider | None = None,
 ) -> TurnResult:
     """Process one claimed trigger end-to-end and acknowledge it."""
     trigger = delivery.get("trigger") or {}
@@ -460,6 +508,12 @@ async def handle_trigger(
     is_proactive_trigger = trigger_kind == "channel_activity"
     proactive_mode = ""
     set_thinking_status = False
+    owns_write_client = False
+    if write_client is None and config.write_url:
+        write_client = WriteClient(config.write_url)
+        owns_write_client = True
+    if write_token_provider is None and write_client is not None:
+        write_token_provider = WriteTokenProvider(client)
 
     try:
         # Gather volatile context (bounded history + actor map) from Awen REST API.
@@ -584,9 +638,20 @@ async def handle_trigger(
             set_thinking_status = True
 
         # Byte-stable system prompt & deterministic filtered tool list per agent.
-        system_prompt = build_system_prompt(actor, profile)
+        write_enabled = write_client is not None
+        system_prompt = build_system_prompt(actor, profile, write_enabled=write_enabled)
         allowed = effective_allowed_tools(profile, proactive_mode=proactive_mode)
-        exposed_tools = build_exposed_tools(profile, proactive_mode=proactive_mode)
+        exposed_tools = build_exposed_tools(profile, proactive_mode=proactive_mode, write_enabled=write_enabled)
+        trigger_sources = (
+            build_trigger_sources(
+                delivery,
+                config.effective_public_url,
+                workspace_slug=await _workspace_slug(client, agent_id, actor),
+                actors_by_id=actors_by_id,
+            )
+            if write_enabled
+            else []
+        )
 
         # All volatile per-trigger context lives strictly in the user message.
         user_content = build_trigger_user_message(
@@ -659,6 +724,9 @@ async def handle_trigger(
                         allowed_tools=allowed,
                         tool_use=tu,
                         proactive=is_proactive_trigger,
+                        write_client=write_client,
+                        write_token_provider=write_token_provider,
+                        trigger_sources=trigger_sources,
                     )
                     if exec_res.rejected:
                         result.rejected_tools.append(tu.name)
@@ -784,12 +852,18 @@ async def handle_trigger(
         await _safe_ack(client, agent_id, trigger_id, "failed")
         return result
     finally:
-        if set_thinking_status:
-            await _best_effort_status(
-                client,
-                agent_id,
-                channel_id,
-                "idle",
-                thread_root_id=thread_root_id,
-            )
-        _log_turn_summary(result)
+        if write_token_provider is not None and trigger_id:
+            write_token_provider.invalidate_trigger(agent_id, trigger_id)
+        try:
+            if owns_write_client and write_client is not None:
+                await write_client.aclose()
+        finally:
+            if set_thinking_status:
+                await _best_effort_status(
+                    client,
+                    agent_id,
+                    channel_id,
+                    "idle",
+                    thread_root_id=thread_root_id,
+                )
+            _log_turn_summary(result)

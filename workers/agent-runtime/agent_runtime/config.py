@@ -63,6 +63,8 @@ def _env_opt_bool(name: str) -> bool | None:
 @dataclass(frozen=True)
 class RuntimeConfig:
     awen_url: str = "http://127.0.0.1:8080"
+    public_url: str = ""
+    write_url: str = ""
     runtime_secret: str = ""
     workspace_id: str = ""
     default_model: str = DEFAULT_MODEL
@@ -83,6 +85,10 @@ class RuntimeConfig:
     openai_base_url: str = ""
     log_level: str = "INFO"
 
+    @property
+    def effective_public_url(self) -> str:
+        return self.public_url or self.awen_url
+
     @classmethod
     def from_env(cls) -> RuntimeConfig:
         default_model = os.environ.get("AWEN_DEFAULT_MODEL", "").strip() or DEFAULT_MODEL
@@ -90,6 +96,8 @@ class RuntimeConfig:
         effort = os.environ.get("AWEN_RUNTIME_EFFORT", "").strip() or DEFAULT_EFFORT
         return cls(
             awen_url=os.environ.get("AWEN_URL", "http://127.0.0.1:8080").strip().rstrip("/"),
+            public_url=os.environ.get("AWEN_PUBLIC_URL", "").strip().rstrip("/"),
+            write_url=os.environ.get("AWEN_WRITE_URL", "").strip().rstrip("/"),
             runtime_secret=os.environ.get("AWEN_RUNTIME_SECRET", "").strip(),
             workspace_id=os.environ.get("AWEN_WORKSPACE_ID", "").strip(),
             default_model=default_model,
