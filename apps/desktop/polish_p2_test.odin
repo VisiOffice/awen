@@ -500,3 +500,27 @@ test_p2_active_sidebar_channel_pill_alignment_and_tint :: proc(t: ^testing.T) {
 	testing.expect_value(t, g_h0.image_tint, app.theme.text_primary)
 	testing.expect_value(t, g_h1.image_tint, app.theme.text_secondary)
 }
+
+@(test)
+test_timeline_short_history_is_bottom_anchored :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	app := p2_make_test_app()
+	defer p2_destroy_test_app(app)
+
+	// Three messages fill a fraction of the viewport. Like Slack/Discord, they
+	// must sit just above the composer, not under the header.
+	c := build_canvas(app)
+	first_meta, _, ok_first := p2_find_el(c, ID_MSG_CARD_BASE + 5)
+	last_body, _, ok_last := p2_find_el(c, ID_MSG_CARD_BASE + 2 * 12 + 6)
+	composer, _, ok_comp := p2_find_el(c, ID_COMPOSER_FIELD)
+	testing.expect(t, ok_first && ok_last && ok_comp)
+
+	// Row bounds are in timeline content coordinates (0 = top of the viewport).
+	scroll := app.scroll_containers[0]
+	testing.expect_value(t, scroll.id, ID_SCROLL_TIMELINE)
+	last_bottom := last_body.bounds.y + last_body.bounds.height
+	gap := scroll.viewport.height - last_bottom
+	testing.expectf(t, gap >= 0 && gap < 40, "last message must sit at the bottom of the timeline (gap %v)", gap)
+	testing.expectf(t, first_meta.bounds.y > 200, "short history leaves the empty space above it (first row at %v)", first_meta.bounds.y)
+	testing.expect(t, scroll.viewport.y + scroll.viewport.height <= composer.bounds.y, "the timeline never overlaps the composer")
+}

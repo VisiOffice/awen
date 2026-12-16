@@ -10,6 +10,10 @@ import "core:strings"
 // Lets Claude Code, Codex, Goose, and other MCP hosts natively read/write Awen channels and Sync transcripts.
 
 run_mcp_server :: proc(client: Client) {
+	srv: Mcp_Server
+	mcp_server_init(&srv, client)
+	defer mcp_server_destroy(&srv)
+
 	reader: bufio.Reader
 	bufio.reader_init(&reader, os.to_stream(os.stdin))
 	defer bufio.reader_destroy(&reader)
@@ -21,17 +25,15 @@ run_mcp_server :: proc(client: Client) {
 			break
 		}
 		trimmed := strings.trim_space(line)
-		if trimmed == "" {
-			continue
-		}
-		reply := handle_mcp_line(client, trimmed)
-		if reply != "" {
-			fmt.println(reply)
+		if trimmed != "" {
+			mcp_handle_line_async(&srv, trimmed)
 		}
 		if err != nil {
 			break
 		}
 	}
+
+	mcp_shutdown_and_drain(&srv)
 }
 
 @(private)
@@ -58,6 +60,30 @@ format_json_id :: proc(v: json.Value) -> string {
 mcp_error :: proc(id_json: string, code: string, msg: string) -> string {
 	return strings.concatenate(
 		{`{"jsonrpc":"2.0","id":`, id_json, `,"error":{"code":`, code, `,"message":"`, msg, `"}}`},
+		context.temp_allocator,
+	)
+}
+
+@(private)
+mcp_tools_list_response :: proc(id_json: string) -> string {
+	return strings.concatenate(
+		{
+			`{"jsonrpc":"2.0","id":`,
+			id_json,
+			`,"result":{"tools":[`,
+			`{"name":"awen_wait_for_trigger","description":"Long-poll this agent's durable trigger inbox for the next @mention, DM, thread reply, or scheduled automation (wait_seconds default 30, max 60). Returns the trigger and context, or a no_trigger result when the wait window expires. Event loop: wait -> awen_set_status (thinking/searching/working) -> awen_read_messages/awen_search if needed -> awen_reply (or awen_create_draft in draft mode) -> awen_set_status (idle) -> awen_ack_trigger (done|failed) -> call awen_wait_for_trigger again.","inputSchema":{"type":"object","properties":{"wait_seconds":{"type":"integer","description":"Seconds to long-poll for the next trigger (0-60, default 30)","minimum":0,"maximum":60,"default":30}}}},`,
+			`{"name":"awen_ack_trigger","description":"Acknowledge a claimed trigger as 'done' or 'failed' after handling it. Always call this at the end of a trigger turn (after clearing status to idle) before looping back to awen_wait_for_trigger; unacked triggers redeliver after the claim timeout.","inputSchema":{"type":"object","properties":{"id":{"type":"string","description":"Trigger ID from awen_wait_for_trigger (trigger.id)"},"result":{"type":"string","enum":["done","failed"],"description":"Outcome of handling the trigger"}},"required":["id","result"]}},`,
+			`{"name":"awen_reply","description":"Reply in a trigger's thread in one call using channel_id and thread_root_id from awen_wait_for_trigger. Use this when sending directly (or use awen_create_draft if operating in draft approval mode), then clear status with awen_set_status state='idle' and call awen_ack_trigger.","inputSchema":{"type":"object","properties":{"channel_id":{"type":"string","description":"Channel ID from trigger.channel_id"},"thread_root_id":{"type":"string","description":"Thread root message ID from trigger.thread_root_id"},"body":{"type":"string","description":"Reply message body"}},"required":["channel_id","thread_root_id","body"]}},`,
+			`{"name":"awen_list_channels","description":"List accessible channels in an Awen workspace","inputSchema":{"type":"object","properties":{"workspace_id":{"type":"string"}},"required":["workspace_id"]}},`,
+			`{"name":"awen_read_messages","description":"Read recent messages or thread replies in a channel (useful after awen_wait_for_trigger to inspect surrounding thread context)","inputSchema":{"type":"object","properties":{"channel_id":{"type":"string"},"thread_root_id":{"type":"string"},"limit":{"type":"integer"}},"required":["channel_id"]}},`,
+			`{"name":"awen_send_message","description":"Post a message or thread reply to an Awen channel","inputSchema":{"type":"object","properties":{"channel_id":{"type":"string"},"body":{"type":"string"},"thread_root_id":{"type":"string"}},"required":["channel_id","body"]}},`,
+			`{"name":"awen_search","description":"Search messages and live Sync call transcripts in a workspace (useful during a trigger turn to gather relevant context)","inputSchema":{"type":"object","properties":{"workspace_id":{"type":"string"},"query":{"type":"string"},"channel_id":{"type":"string"}},"required":["workspace_id","query"]}},`,
+			`{"name":"awen_start_jam","description":"Start or join an active LiveKit Sync call in a channel","inputSchema":{"type":"object","properties":{"channel_id":{"type":"string"},"title":{"type":"string"}},"required":["channel_id"]}},`,
+			`{"name":"awen_get_jam_transcripts","description":"Read live spoken transcript segments from an Awen Sync","inputSchema":{"type":"object","properties":{"jam_id":{"type":"string"}},"required":["jam_id"]}},`,
+			`{"name":"awen_create_draft","description":"Create a pending agent draft in a channel or trigger thread for human approval before sending (use instead of awen_reply when operating in draft send_mode, passing channel_id and thread_root_id from the trigger, then clear status and call awen_ack_trigger)","inputSchema":{"type":"object","properties":{"channel_id":{"type":"string"},"body":{"type":"string"},"thread_root_id":{"type":"string"}},"required":["channel_id","body"]}},`,
+			`{"name":"awen_set_status","description":"Set this agent's live ephemeral status in a channel or trigger thread (expires after 60s; idle clears it). Call with thinking/searching/replying/working while handling a trigger, and call with state='idle' before awen_ack_trigger.","inputSchema":{"type":"object","properties":{"channel_id":{"type":"string"},"state":{"type":"string","enum":["thinking","searching","replying","working","idle"]},"detail":{"type":"string"},"thread_root_id":{"type":"string"}},"required":["channel_id","state"]}}`,
+			`]}}`,
+		},
 		context.temp_allocator,
 	)
 }
@@ -100,24 +126,11 @@ handle_mcp_line :: proc(client: Client, line: string) -> string {
 			context.temp_allocator,
 		)
 
+	case "ping":
+		return strings.concatenate({`{"jsonrpc":"2.0","id":`, id_json, `,"result":{}}`}, context.temp_allocator)
+
 	case "tools/list":
-		return strings.concatenate(
-			{
-				`{"jsonrpc":"2.0","id":`,
-				id_json,
-				`,"result":{"tools":[`,
-				`{"name":"awen_list_channels","description":"List accessible channels in an Awen workspace","inputSchema":{"type":"object","properties":{"workspace_id":{"type":"string"}},"required":["workspace_id"]}},`,
-				`{"name":"awen_read_messages","description":"Read recent messages or thread replies in a channel","inputSchema":{"type":"object","properties":{"channel_id":{"type":"string"},"thread_root_id":{"type":"string"},"limit":{"type":"integer"}},"required":["channel_id"]}},`,
-				`{"name":"awen_send_message","description":"Post a message or thread reply to an Awen channel","inputSchema":{"type":"object","properties":{"channel_id":{"type":"string"},"body":{"type":"string"},"thread_root_id":{"type":"string"}},"required":["channel_id","body"]}},`,
-				`{"name":"awen_search","description":"Search messages and live Sync call transcripts in a workspace","inputSchema":{"type":"object","properties":{"workspace_id":{"type":"string"},"query":{"type":"string"},"channel_id":{"type":"string"}},"required":["workspace_id","query"]}},`,
-				`{"name":"awen_start_jam","description":"Start or join an active LiveKit Sync call in a channel","inputSchema":{"type":"object","properties":{"channel_id":{"type":"string"},"title":{"type":"string"}},"required":["channel_id"]}},`,
-				`{"name":"awen_get_jam_transcripts","description":"Read live spoken transcript segments from an Awen Sync","inputSchema":{"type":"object","properties":{"jam_id":{"type":"string"}},"required":["jam_id"]}},`,
-				`{"name":"awen_create_draft","description":"Create a pending agent draft in a channel for human approval before sending","inputSchema":{"type":"object","properties":{"channel_id":{"type":"string"},"body":{"type":"string"},"thread_root_id":{"type":"string"}},"required":["channel_id","body"]}},`,
-				`{"name":"awen_set_status","description":"Set this agent's live ephemeral status in a channel or thread (expires after 60s; idle clears it)","inputSchema":{"type":"object","properties":{"channel_id":{"type":"string"},"state":{"type":"string","enum":["thinking","searching","replying","working","idle"]},"detail":{"type":"string"},"thread_root_id":{"type":"string"}},"required":["channel_id","state"]}}`,
-				`]}}`,
-			},
-			context.temp_allocator,
-		)
+		return mcp_tools_list_response(id_json)
 
 	case "tools/call":
 		params_val, has_params := obj["params"]
@@ -172,26 +185,60 @@ arg_str :: proc(obj: json.Object, key: string) -> string {
 
 @(private)
 execute_mcp_tool :: proc(client: Client, tool_name: string, args: json.Object) -> (text: string, is_err: bool) {
+	t, e, _ := execute_mcp_tool_cancellable(client, tool_name, args, nil)
+	return t, e
+}
+
+@(private)
+execute_mcp_tool_cancellable :: proc(
+	client: Client,
+	tool_name: string,
+	args: json.Object,
+	handle: ^Request_Handle,
+) -> (
+	text: string,
+	is_err: bool,
+	cancelled: bool,
+) {
+	if handled, t_text, t_err, t_cancelled := execute_mcp_trigger_tool(client, tool_name, args, handle); handled {
+		return t_text, t_err, t_cancelled
+	}
+
 	status: int
 	body: string
 	err: string
 
 	switch tool_name {
 	case "awen_list_channels":
-		ws := arg_str(args, "workspace_id")
-		status, body, err = client_request(client, "GET", fmt.tprintf("/v1/workspaces/%s/channels", ws))
+		ws := strings.trim_space(arg_str(args, "workspace_id"))
+		if ws == "" {
+			return mcp_json_err("workspace_id is required"), true, false
+		}
+		status, body, err, cancelled = client_request_cancellable(
+			client,
+			"GET",
+			fmt.tprintf("/v1/workspaces/%s/channels", url_encode_path_segment(ws)),
+			"",
+			handle,
+		)
 
 	case "awen_read_messages":
-		ch := arg_str(args, "channel_id")
-		root := arg_str(args, "thread_root_id")
-		path := fmt.tprintf("/v1/channels/%s/messages", ch)
+		ch := strings.trim_space(arg_str(args, "channel_id"))
+		if ch == "" {
+			return mcp_json_err("channel_id is required"), true, false
+		}
+		root := strings.trim_space(arg_str(args, "thread_root_id"))
+		path := fmt.tprintf("/v1/channels/%s/messages", url_encode_path_segment(ch))
 		if root != "" {
 			path = fmt.tprintf("%s?thread_root_id=%s", path, url_encode_query(root))
 		}
-		status, body, err = client_request(client, "GET", path)
+		status, body, err, cancelled = client_request_cancellable(client, "GET", path, "", handle)
 
 	case "awen_send_message":
-		ch := arg_str(args, "channel_id")
+		ch := strings.trim_space(arg_str(args, "channel_id"))
+		if ch == "" {
+			return mcp_json_err("channel_id is required"), true, false
+		}
 		Payload :: struct {
 			body:           string `json:"body"`,
 			thread_root_id: string `json:"thread_root_id,omitempty"`,
@@ -200,29 +247,56 @@ execute_mcp_tool :: proc(client: Client, tool_name: string, args: json.Object) -
 			Payload{body = arg_str(args, "body"), thread_root_id = arg_str(args, "thread_root_id")},
 			allocator = context.temp_allocator,
 		)
-		status, body, err = client_request(client, "POST", fmt.tprintf("/v1/channels/%s/messages", ch), string(pb))
+		status, body, err, cancelled = client_request_cancellable(
+			client,
+			"POST",
+			fmt.tprintf("/v1/channels/%s/messages", url_encode_path_segment(ch)),
+			string(pb),
+			handle,
+		)
 
 	case "awen_search":
-		ws := arg_str(args, "workspace_id")
+		ws := strings.trim_space(arg_str(args, "workspace_id"))
+		if ws == "" {
+			return mcp_json_err("workspace_id is required"), true, false
+		}
 		q := url_encode_query(arg_str(args, "query"))
-		ch := arg_str(args, "channel_id")
-		path := fmt.tprintf("/v1/workspaces/%s/search?q=%s", ws, q)
+		ch := strings.trim_space(arg_str(args, "channel_id"))
+		path := fmt.tprintf("/v1/workspaces/%s/search?q=%s", url_encode_path_segment(ws), q)
 		if ch != "" {
 			path = fmt.tprintf("%s&channel_id=%s", path, url_encode_query(ch))
 		}
-		status, body, err = client_request(client, "GET", path)
+		status, body, err, cancelled = client_request_cancellable(client, "GET", path, "", handle)
 
 	case "awen_start_jam":
-		ch := arg_str(args, "channel_id")
+		ch := strings.trim_space(arg_str(args, "channel_id"))
+		if ch == "" {
+			return mcp_json_err("channel_id is required"), true, false
+		}
 		Payload :: struct {
 			title: string `json:"title,omitempty"`,
 		}
 		pb, _ := json.marshal(Payload{title = arg_str(args, "title")}, allocator = context.temp_allocator)
-		status, body, err = client_request(client, "POST", fmt.tprintf("/v1/channels/%s/jams", ch), string(pb))
+		status, body, err, cancelled = client_request_cancellable(
+			client,
+			"POST",
+			fmt.tprintf("/v1/channels/%s/jams", url_encode_path_segment(ch)),
+			string(pb),
+			handle,
+		)
 
 	case "awen_get_jam_transcripts":
-		jid := arg_str(args, "jam_id")
-		status, body, err = client_request(client, "GET", fmt.tprintf("/v1/jams/%s/transcripts", jid))
+		jid := strings.trim_space(arg_str(args, "jam_id"))
+		if jid == "" {
+			return mcp_json_err("jam_id is required"), true, false
+		}
+		status, body, err, cancelled = client_request_cancellable(
+			client,
+			"GET",
+			fmt.tprintf("/v1/jams/%s/transcripts", url_encode_path_segment(jid)),
+			"",
+			handle,
+		)
 
 	case "awen_create_draft":
 		Payload :: struct {
@@ -238,7 +312,7 @@ execute_mcp_tool :: proc(client: Client, tool_name: string, args: json.Object) -
 			},
 			allocator = context.temp_allocator,
 		)
-		status, body, err = client_request(client, "POST", "/v1/agents/me/drafts", string(pb))
+		status, body, err, cancelled = client_request_cancellable(client, "POST", "/v1/agents/me/drafts", string(pb), handle)
 
 	case "awen_set_status":
 		Payload :: struct {
@@ -256,14 +330,17 @@ execute_mcp_tool :: proc(client: Client, tool_name: string, args: json.Object) -
 			},
 			allocator = context.temp_allocator,
 		)
-		status, body, err = client_request(client, "POST", "/v1/agents/me/status", string(pb))
+		status, body, err, cancelled = client_request_cancellable(client, "POST", "/v1/agents/me/status", string(pb), handle)
 
 	case:
-		return strings.concatenate({`{"error":"unknown tool: `, tool_name, `"}`}, context.temp_allocator), true
+		return mcp_json_err(fmt.tprintf("unknown tool: %s", tool_name)), true, false
 	}
 
-	if err != "" {
-		return strings.concatenate({`{"error":"`, err, `"}`}, context.temp_allocator), true
+	if cancelled {
+		return "", false, true
 	}
-	return body, status >= 400
+	if err != "" {
+		return mcp_json_err(err), true, false
+	}
+	return body, status >= 400, false
 }

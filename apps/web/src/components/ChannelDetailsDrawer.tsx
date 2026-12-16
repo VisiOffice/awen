@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import {
+  Activity,
   Bot,
   ExternalLink,
   FileText,
@@ -7,16 +8,28 @@ import {
   Lock,
   MessageCircle,
   Paperclip,
+  PauseCircle,
   Pin,
   PinOff,
   Search,
+  Settings,
   UserMinus,
   UserPlus,
   Users,
   X,
 } from "lucide-react";
 import type { AwenApi } from "../lib/api";
-import type { Actor, Attachment, Channel, ChannelMemberInfo, ChannelPin, CustomEmoji } from "../lib/types";
+import { formatAgentStatusVerb, formatAutonomy, getAgentRoleSummary } from "../lib/agents";
+import type {
+  Actor,
+  AgentProfile,
+  AgentStatus,
+  Attachment,
+  Channel,
+  ChannelMemberInfo,
+  ChannelPin,
+  CustomEmoji,
+} from "../lib/types";
 import { MarkdownBody } from "./MarkdownBody";
 
 export type ChannelDetailsTab = "pins" | "members" | "files";
@@ -28,13 +41,19 @@ interface ChannelDetailsDrawerProps {
   onTabChange: (tab: ChannelDetailsTab) => void;
   pins: ChannelPin[];
   actorsById: Record<string, Actor>;
+  agentProfilesById?: Record<string, AgentProfile>;
+  pausedAgentIds?: Set<string>;
+  agentStatuses?: AgentStatus[];
   customEmojiMap?: Record<string, CustomEmoji>;
   meId?: string;
+  isWorkspaceAdmin?: boolean;
   membersRefreshTick: number;
   filesRefreshTick: number;
   onUnpin: (messageId: string) => Promise<void>;
   onOpenAddMember: () => void;
   onOpenDirectMessage: (actor: Actor) => void;
+  onInspectAgent?: (actorId: string) => void;
+  onOpenAgentSettings?: (actor: Actor) => void;
   onJumpToMessage?: (messageId: string) => void;
   onMentionClick?: (handle: string) => void;
   onChannelClick?: (channelName: string) => void;
@@ -61,13 +80,19 @@ export function ChannelDetailsDrawer({
   onTabChange,
   pins,
   actorsById,
+  agentProfilesById = {},
+  pausedAgentIds,
+  agentStatuses = [],
   customEmojiMap,
   meId,
+  isWorkspaceAdmin = false,
   membersRefreshTick,
   filesRefreshTick,
   onUnpin,
   onOpenAddMember,
   onOpenDirectMessage,
+  onInspectAgent,
+  onOpenAgentSettings,
   onJumpToMessage,
   onMentionClick,
   onChannelClick,
@@ -141,6 +166,23 @@ export function ChannelDetailsDrawer({
         m.role.toLowerCase().includes(q),
     );
   }, [members, memberFilter]);
+
+  const humanMembers = useMemo(
+    () => filteredMembers.filter((m) => m.actor.kind !== "agent"),
+    [filteredMembers],
+  );
+  const agentMembers = useMemo(
+    () => filteredMembers.filter((m) => m.actor.kind === "agent"),
+    [filteredMembers],
+  );
+
+  const liveStatusByAgent = useMemo(() => {
+    const map: Record<string, AgentStatus> = {};
+    for (const st of agentStatuses) {
+      if (st.state !== "idle") map[st.actor_id] = st;
+    }
+    return map;
+  }, [agentStatuses]);
 
   const imageFiles = useMemo(
     () => files.filter((f) => f.mime_type.startsWith("image/") && Boolean(f.download_url)),
@@ -403,55 +445,144 @@ export function ChannelDetailsDrawer({
               </div>
             ) : (
               <div className="details-member-list">
-                {filteredMembers.map((m) => {
-                  const isAgent = m.actor.kind === "agent";
-                  const isSelf = m.actor.id === meId;
-                  return (
-                    <div key={m.actor.id} className="details-member-row">
-                      <button
-                        type="button"
-                        className="details-member-main"
-                        title={isSelf ? "You" : `Direct message ${m.actor.display_name}`}
-                        onClick={() => {
-                          if (!isSelf) onOpenDirectMessage(m.actor);
-                        }}
-                      >
-                        <div className={`avatar ${isAgent ? "agent" : ""}`}>
-                          {isAgent ? <Bot size={13} /> : m.actor.display_name.slice(0, 1).toUpperCase()}
-                        </div>
-                        <div style={{ minWidth: 0, flex: 1 }}>
-                          <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                            <span className="details-member-name">
-                              {m.actor.display_name}
-                              {isSelf ? " (you)" : ""}
+                {agentMembers.length > 0 && (
+                  <>
+                    <div className="details-group-label">Agents ({agentMembers.length})</div>
+                    {agentMembers.map((m) => {
+                      const profile = agentProfilesById[m.actor.id];
+                      const isPaused =
+                        m.actor.status === "active" &&
+                        (profile ? !profile.enabled : Boolean(pausedAgentIds?.has(m.actor.id)));
+                      const liveSt = !isPaused ? liveStatusByAgent[m.actor.id] : undefined;
+                      const owner = m.actor.owner_actor_id ? actorsById[m.actor.owner_actor_id] : undefined;
+                      const roleLine = getAgentRoleSummary(profile, 58);
+                      const canManage =
+                        m.actor.status === "active" &&
+                        Boolean(meId && (isWorkspaceAdmin || m.actor.owner_actor_id === meId));
+                      return (
+                        <div key={m.actor.id} className="details-member-row">
+                          <button
+                            type="button"
+                            className="details-member-main"
+                            title={`Inspect ${m.actor.display_name}`}
+                            onClick={() => {
+                              if (onInspectAgent) onInspectAgent(m.actor.id);
+                              else onOpenDirectMessage(m.actor);
+                            }}
+                          >
+                            <span className="avatar-wrap">
+                              <div className="avatar agent">
+                                <Bot size={13} />
+                              </div>
+                              <span
+                                className={`presence-dot sm ${isPaused ? "paused" : liveSt ? "working" : "agent"}`}
+                              />
                             </span>
-                            {isAgent && (
-                              <span className="badge badge-agent">
-                                <Bot size={9} /> Agent
-                              </span>
-                            )}
-                            {(m.role === "owner" || m.role === "admin") && (
-                              <span className="details-role-pill">{m.role}</span>
-                            )}
-                          </div>
-                          <div style={{ fontSize: 11.5, color: "var(--text-muted)" }}>@{m.actor.handle}</div>
+                            <div style={{ minWidth: 0, flex: 1 }}>
+                              <div style={{ display: "flex", alignItems: "center", gap: 5, flexWrap: "wrap" }}>
+                                <span className="details-member-name">{m.actor.display_name}</span>
+                                <span className="badge badge-agent">
+                                  <Bot size={9} /> AI
+                                </span>
+                                {isPaused ? (
+                                  <span className="badge badge-paused">
+                                    <PauseCircle size={9} /> Paused
+                                  </span>
+                                ) : liveSt ? (
+                                  <span className="badge badge-working">
+                                    <Activity size={9} /> {formatAgentStatusVerb(liveSt.state)}…
+                                  </span>
+                                ) : null}
+                              </div>
+                              <div style={{ fontSize: 11.5, color: "var(--text-muted)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                                @{m.actor.handle}
+                                {profile ? ` · ${formatAutonomy(profile.autonomy)}` : ""}
+                                {owner ? ` · by @${owner.handle}` : ""}
+                              </div>
+                              {roleLine && (
+                                <div className="details-member-role-line">{roleLine}</div>
+                              )}
+                            </div>
+                          </button>
+                          {canManage && onOpenAgentSettings && (
+                            <button
+                              type="button"
+                              className="icon-btn"
+                              title={`Agent settings for ${m.actor.display_name}`}
+                              onClick={() => onOpenAgentSettings(m.actor)}
+                            >
+                              <Settings size={13} />
+                            </button>
+                          )}
+                          {isPrivate && (
+                            <button
+                              type="button"
+                              className="icon-btn details-remove-btn"
+                              title={`Remove ${m.actor.display_name}`}
+                              disabled={removingId === m.actor.id}
+                              onClick={() => void handleRemoveMember(m.actor.id)}
+                            >
+                              <UserMinus size={14} />
+                            </button>
+                          )}
                         </div>
-                      </button>
+                      );
+                    })}
+                  </>
+                )}
 
-                      {isPrivate && (
-                        <button
-                          type="button"
-                          className="icon-btn details-remove-btn"
-                          title={isSelf ? "Leave private channel" : `Remove ${m.actor.display_name}`}
-                          disabled={removingId === m.actor.id}
-                          onClick={() => void handleRemoveMember(m.actor.id)}
-                        >
-                          <UserMinus size={14} />
-                        </button>
-                      )}
-                    </div>
-                  );
-                })}
+                {humanMembers.length > 0 && (
+                  <>
+                    {agentMembers.length > 0 && (
+                      <div className="details-group-label" style={{ marginTop: 8 }}>
+                        People ({humanMembers.length})
+                      </div>
+                    )}
+                    {humanMembers.map((m) => {
+                      const isSelf = m.actor.id === meId;
+                      return (
+                        <div key={m.actor.id} className="details-member-row">
+                          <button
+                            type="button"
+                            className="details-member-main"
+                            title={isSelf ? "You" : `Direct message ${m.actor.display_name}`}
+                            onClick={() => {
+                              if (!isSelf) onOpenDirectMessage(m.actor);
+                            }}
+                          >
+                            <div className="avatar">
+                              {m.actor.display_name.slice(0, 1).toUpperCase()}
+                            </div>
+                            <div style={{ minWidth: 0, flex: 1 }}>
+                              <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                                <span className="details-member-name">
+                                  {m.actor.display_name}
+                                  {isSelf ? " (you)" : ""}
+                                </span>
+                                {(m.role === "owner" || m.role === "admin") && (
+                                  <span className="details-role-pill">{m.role}</span>
+                                )}
+                              </div>
+                              <div style={{ fontSize: 11.5, color: "var(--text-muted)" }}>@{m.actor.handle}</div>
+                            </div>
+                          </button>
+
+                          {isPrivate && (
+                            <button
+                              type="button"
+                              className="icon-btn details-remove-btn"
+                              title={isSelf ? "Leave private channel" : `Remove ${m.actor.display_name}`}
+                              disabled={removingId === m.actor.id}
+                              onClick={() => void handleRemoveMember(m.actor.id)}
+                            >
+                              <UserMinus size={14} />
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </>
+                )}
               </div>
             )}
           </>

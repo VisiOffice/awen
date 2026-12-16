@@ -528,6 +528,10 @@ final class AppStore {
     ///   (e.g. a tab re-selecting the channel it shows), so nothing is pushed.
     func selectChannel(_ channelId: String, navigate: Bool = true) async {
         detailDestination = .channel
+        if activeChannelId != channelId {
+            channelMembers = []
+            channelFiles = []
+        }
         activeChannelId = channelId
         if navigate { showDetail() }
         highlightedMessageID = nil
@@ -600,6 +604,10 @@ final class AppStore {
 
     func jumpToMessage(channelId: String, seq: Int64?, messageId: String) async {
         detailDestination = .channel
+        if activeChannelId != channelId {
+            channelMembers = []
+            channelFiles = []
+        }
         activeChannelId = channelId
         showDetail()
         unreadByChannel.removeValue(forKey: channelId)
@@ -982,13 +990,16 @@ final class AppStore {
         }
     }
 
-    func addChannelMember(channelId: String, actorId: String, role: String = "member") async {
-        guard let client else { return }
+    @discardableResult
+    func addChannelMember(channelId: String, actorId: String, role: String = "member") async -> Bool {
+        guard let client else { return false }
         do {
             try await client.addChannelMember(channelId: channelId, actorId: actorId, role: role)
             await loadChannelDetails(channelId: channelId)
+            return true
         } catch {
             errorMessage = error.localizedDescription
+            return false
         }
     }
 
