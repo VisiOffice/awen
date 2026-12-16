@@ -469,6 +469,10 @@ final class AppStore {
     func selectChannel(_ channelId: String) async {
         detailDestination = .channel
         showDetail()
+        if activeChannelId != channelId {
+            channelMembers = []
+            channelFiles = []
+        }
         activeChannelId = channelId
         highlightedMessageID = nil
         unreadByChannel.removeValue(forKey: channelId)
@@ -541,6 +545,10 @@ final class AppStore {
     func jumpToMessage(channelId: String, seq: Int64?, messageId: String) async {
         detailDestination = .channel
         showDetail()
+        if activeChannelId != channelId {
+            channelMembers = []
+            channelFiles = []
+        }
         activeChannelId = channelId
         unreadByChannel.removeValue(forKey: channelId)
         guard let client else { return }
@@ -899,13 +907,16 @@ final class AppStore {
         }
     }
 
-    func addChannelMember(channelId: String, actorId: String, role: String = "member") async {
-        guard let client else { return }
+    @discardableResult
+    func addChannelMember(channelId: String, actorId: String, role: String = "member") async -> Bool {
+        guard let client else { return false }
         do {
             try await client.addChannelMember(channelId: channelId, actorId: actorId, role: role)
             await loadChannelDetails(channelId: channelId)
+            return true
         } catch {
             errorMessage = error.localizedDescription
+            return false
         }
     }
 
