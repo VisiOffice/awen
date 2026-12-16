@@ -81,6 +81,7 @@ mcp_tools_list_response :: proc(id_json: string) -> string {
 			`{"name":"awen_start_jam","description":"Start or join an active LiveKit Sync call in a channel","inputSchema":{"type":"object","properties":{"channel_id":{"type":"string"},"title":{"type":"string"}},"required":["channel_id"]}},`,
 			`{"name":"awen_get_jam_transcripts","description":"Read live spoken transcript segments from an Awen Sync","inputSchema":{"type":"object","properties":{"jam_id":{"type":"string"}},"required":["jam_id"]}},`,
 			`{"name":"awen_create_draft","description":"Create a pending agent draft in a channel or trigger thread for human approval before sending (use instead of awen_reply when operating in draft send_mode, passing channel_id and thread_root_id from the trigger, then clear status and call awen_ack_trigger)","inputSchema":{"type":"object","properties":{"channel_id":{"type":"string"},"body":{"type":"string"},"thread_root_id":{"type":"string"}},"required":["channel_id","body"]}},`,
+			`{"name":"awen_create_suggestion","description":"Create a pending proactive suggestion card in a channel or thread offering an action a human teammate can accept or dismiss (requires effective channel autonomy of suggest or act).","inputSchema":{"type":"object","properties":{"channel_id":{"type":"string","description":"Target channel ID"},"summary":{"type":"string","description":"Short human-readable summary of what you offer to do"},"proposed_action":{"type":"string","description":"Concrete action you will take if accepted"},"thread_root_id":{"type":"string","description":"Optional thread root message ID"}},"required":["channel_id","summary","proposed_action"]}},`,
 			`{"name":"awen_set_status","description":"Set this agent's live ephemeral status in a channel or trigger thread (expires after 60s; idle clears it). Call with thinking/searching/replying/working while handling a trigger, and call with state='idle' before awen_ack_trigger.","inputSchema":{"type":"object","properties":{"channel_id":{"type":"string"},"state":{"type":"string","enum":["thinking","searching","replying","working","idle"]},"detail":{"type":"string"},"thread_root_id":{"type":"string"}},"required":["channel_id","state"]}}`,
 			`]}}`,
 		},
@@ -313,6 +314,24 @@ execute_mcp_tool_cancellable :: proc(
 			allocator = context.temp_allocator,
 		)
 		status, body, err, cancelled = client_request_cancellable(client, "POST", "/v1/agents/me/drafts", string(pb), handle)
+
+	case "awen_create_suggestion":
+		Payload :: struct {
+			channel_id:      string `json:"channel_id"`,
+			thread_root_id:  string `json:"thread_root_id,omitempty"`,
+			summary:         string `json:"summary"`,
+			proposed_action: string `json:"proposed_action"`,
+		}
+		pb, _ := json.marshal(
+			Payload{
+				channel_id      = arg_str(args, "channel_id"),
+				thread_root_id  = arg_str(args, "thread_root_id"),
+				summary         = arg_str(args, "summary"),
+				proposed_action = arg_str(args, "proposed_action"),
+			},
+			allocator = context.temp_allocator,
+		)
+		status, body, err, cancelled = client_request_cancellable(client, "POST", "/v1/agents/me/suggestions", string(pb), handle)
 
 	case "awen_set_status":
 		Payload :: struct {

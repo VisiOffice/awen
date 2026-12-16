@@ -17,6 +17,7 @@ struct ChannelDetailsSheetView: View {
 
     @State private var selectedTab: Tab = .pins
     @State private var showAddMember = false
+    @State private var inspectedAgent: Actor?
 
     private var nonMemberActors: [Actor] {
         let memberIds = Set(store.channelMembers.map { $0.actor.id })
@@ -64,6 +65,9 @@ struct ChannelDetailsSheetView: View {
             .task {
                 await store.loadChannelDetails(channelId: channel.id)
             }
+            .sheet(item: $inspectedAgent) { agent in
+                AgentProfileSheetView(agent: agent)
+            }
             .sheet(isPresented: $showAddMember) {
                 NavigationStack {
                     List(nonMemberActors) { actor in
@@ -79,6 +83,9 @@ struct ChannelDetailsSheetView: View {
                                     .frame(width: 8, height: 8)
                                 Text(actor.displayName)
                                     .foregroundStyle(.primary)
+                                if actor.isAgent {
+                                    AgentAIBadge()
+                                }
                                 Spacer()
                                 Text("@\(actor.handle)")
                                     .font(.caption)
@@ -86,6 +93,7 @@ struct ChannelDetailsSheetView: View {
                             }
                         }
                     }
+                    .tint(.primary)
                     .navigationTitle("Add Member")
                     .toolbar {
                         ToolbarItem(placement: .cancellationAction) {
@@ -154,6 +162,9 @@ struct ChannelDetailsSheetView: View {
 
     @ViewBuilder
     private var membersList: some View {
+        let agentMembers = store.channelMembers.filter { $0.actor.isAgent }
+        let humanMembers = store.channelMembers.filter { !$0.actor.isAgent }
+
         List {
             if !channel.isDM && !nonMemberActors.isEmpty {
                 Section {
@@ -165,8 +176,69 @@ struct ChannelDetailsSheetView: View {
                 }
             }
 
-            Section("Members (\(store.channelMembers.count))") {
-                ForEach(store.channelMembers) { member in
+            if !agentMembers.isEmpty {
+                Section("AI Agents (\(agentMembers.count))") {
+                    ForEach(agentMembers) { member in
+                        HStack(spacing: 10) {
+                            Button {
+                                inspectedAgent = member.actor
+                            } label: {
+                                HStack(spacing: 10) {
+                                    Image(systemName: "cpu")
+                                        .font(.body)
+                                        .foregroundStyle(.cyan)
+                                        .frame(width: 18)
+
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        HStack(spacing: 6) {
+                                            Text(member.actor.displayName)
+                                                .font(.subheadline.bold())
+                                                .foregroundStyle(.primary)
+                                            AgentAIBadge()
+                                            if store.isAgentPaused(member.actor.id) {
+                                                AgentPausedBadge()
+                                            } else if store.isAgentWorking(member.actor.id) {
+                                                Text("Working")
+                                                    .font(.caption2.weight(.semibold))
+                                                    .foregroundStyle(.green)
+                                            }
+                                        }
+                                        if let summary = store.agentProfilesById[member.actor.id]?.roleSummary, !summary.isEmpty {
+                                            Text(summary)
+                                                .font(.caption)
+                                                .foregroundStyle(.secondary)
+                                                .lineLimit(1)
+                                        } else {
+                                            Text("@\(member.actor.handle)")
+                                                .font(.caption)
+                                                .foregroundStyle(.secondary)
+                                        }
+                                    }
+                                    Spacer()
+                                    Image(systemName: "chevron.right")
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(.tertiary)
+                                }
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+
+                            if !channel.isDM && member.actor.id != store.me?.id {
+                                Button(role: .destructive) {
+                                    Task { await store.removeChannelMember(channelId: channel.id, actorId: member.actor.id) }
+                                } label: {
+                                    Image(systemName: "person.badge.minus")
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
+                }
+            }
+
+            Section("Members (\(humanMembers.count))") {
+                ForEach(humanMembers) { member in
                     HStack(spacing: 10) {
                         Circle()
                             .fill(store.isActorOnline(member.actor.id) ? Color.green : Color.gray.opacity(0.45))
@@ -180,8 +252,8 @@ struct ChannelDetailsSheetView: View {
                                         .font(.caption2.bold())
                                         .padding(.horizontal, 5)
                                         .padding(.vertical, 1)
-                                        .background(Color.indigo.opacity(0.2), in: Capsule())
-                                        .foregroundStyle(.indigo)
+                                        .background(Color.secondary.opacity(0.2), in: Capsule())
+                                        .foregroundStyle(.secondary)
                                 }
                             }
                             let status = member.actor.formattedStatus
@@ -210,6 +282,7 @@ struct ChannelDetailsSheetView: View {
                 }
             }
         }
+        .tint(.primary)
     }
 
     @ViewBuilder
@@ -567,9 +640,7 @@ struct GroupDMPickerSheetView: View {
                                     Text(actor.displayName)
                                         .foregroundStyle(.primary)
                                     if actor.isAgent {
-                                        Text("AGENT")
-                                            .font(.caption2.bold())
-                                            .foregroundStyle(.cyan)
+                                        AgentAIBadge()
                                     }
                                 }
                                 Text("@\(actor.handle)")

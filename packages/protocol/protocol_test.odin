@@ -231,3 +231,68 @@ test_livekit_subscriber_token_and_jam_transcribing_json :: proc(t: ^testing.T) {
 	testing.expect(t, json.unmarshal(jbytes, &decoded, allocator = context.temp_allocator) == nil)
 	testing.expect_value(t, decoded.transcribing, true)
 }
+
+@(test)
+test_agent_suggestion_and_channel_autonomy_roundtrip :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	sug := Agent_Suggestion{
+		id              = "sug_1",
+		workspace_id    = "ws_1",
+		channel_id      = "ch_1",
+		thread_root_id  = "msg_1",
+		agent_actor_id  = "agt_1",
+		summary         = "Draft release notes from this thread",
+		proposed_action = "Summarize commits and post release notes draft in thread msg_1",
+		state           = "pending",
+		created_at      = 1765897200,
+		expires_at      = 1765983600,
+	}
+	sbytes, serr := json.marshal(sug, allocator = context.temp_allocator)
+	testing.expect(t, serr == nil)
+
+	decoded_sug: Agent_Suggestion
+	testing.expect(t, json.unmarshal(sbytes, &decoded_sug, allocator = context.temp_allocator) == nil)
+	testing.expect_value(t, decoded_sug.id, "sug_1")
+	testing.expect_value(t, decoded_sug.summary, sug.summary)
+	testing.expect_value(t, decoded_sug.proposed_action, sug.proposed_action)
+	testing.expect_value(t, decoded_sug.state, "pending")
+	testing.expect_value(t, decoded_sug.expires_at, i64(1765983600))
+
+	ov := Agent_Channel_Autonomy{
+		workspace_id   = "ws_1",
+		agent_actor_id = "agt_1",
+		channel_id     = "ch_1",
+		autonomy       = "suggest",
+		updated_by     = "act_1",
+		updated_at     = 1765897200,
+	}
+	obytes, oerr := json.marshal(ov, allocator = context.temp_allocator)
+	testing.expect(t, oerr == nil)
+
+	decoded_ov: Agent_Channel_Autonomy
+	testing.expect(t, json.unmarshal(obytes, &decoded_ov, allocator = context.temp_allocator) == nil)
+	testing.expect_value(t, decoded_ov.autonomy, "suggest")
+	testing.expect_value(t, decoded_ov.channel_id, "ch_1")
+
+	tr := Agent_Trigger{
+		id             = "trg_1",
+		workspace_id   = "ws_1",
+		agent_actor_id = "agt_1",
+		kind           = "channel_activity",
+		channel_id     = "ch_1",
+		message_ids    = []string{"msg_1", "msg_2"},
+		source_seq     = 42,
+		state          = "pending",
+		created_at     = 1765897200,
+	}
+	tbytes, terr := json.marshal(tr, allocator = context.temp_allocator)
+	testing.expect(t, terr == nil)
+
+	decoded_tr: Agent_Trigger
+	testing.expect(t, json.unmarshal(tbytes, &decoded_tr, allocator = context.temp_allocator) == nil)
+	testing.expect_value(t, decoded_tr.kind, "channel_activity")
+	testing.expect_value(t, len(decoded_tr.message_ids), 2)
+	testing.expect_value(t, decoded_tr.message_ids[0], "msg_1")
+	testing.expect_value(t, decoded_tr.message_ids[1], "msg_2")
+}

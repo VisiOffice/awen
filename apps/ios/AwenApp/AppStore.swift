@@ -40,13 +40,32 @@ final class AppStore {
     var reactionsByMessage: [String: [Reaction]] = [:]
     var unreadByChannel: [String: Int] = [:]
     var activeJamByChannel: [String: Jam] = [:]
-    var joinedJam: JamJoinResponse?
+    /// The Jam this device is in. Setting it connects or hangs up the call, so the
+    /// audio keeps running while you browse the app with the Jam sheet closed.
+    var joinedJam: JamJoinResponse? {
+        didSet {
+            guard oldValue?.jam.id != joinedJam?.jam.id else { return }
+            syncJamCall()
+        }
+    }
+    /// The live audio/video connection, owned app-wide rather than by the sheet.
+    let jamCall = LiveKitJamController()
+    @ObservationIgnored private var jamCallTask: Task<Void, Never>?
     var jamTranscripts: [JamTranscript] = []
     var wsStatus: AwenSocketStatus = .disconnected
     var typingByChannel: [String: Set<String>] = [:]
 
     // v0.2.0 / v0.3.0 parity state
     var onlineActorIDs: Set<String> = []
+    var pausedAgentIDs: Set<String> = []
+    var agentProfilesById: [String: AgentProfile] = [:]
+    var draftsByChannel: [String: [AgentDraft]] = [:]
+    var agentStatusesByKey: [String: AgentStatus] = [:]
+    var threadRepliesByRoot: [String: [Message]] = [:]
+    var inspectedAgent: Actor?
+    @ObservationIgnored private var agentStatusExpiryTasks: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored private var agentProfilePrefetchTask: Task<Void, Never>?
+    @ObservationIgnored private var seenThreadReplyIds: Set<String> = []
     var starredChannelIDs: Set<String> = []
     var notifPrefsByChannel: [String: ChannelNotifLevel] = [:]
     var dndUntil: Int64 = 0
@@ -83,6 +102,61 @@ final class AppStore {
     var showStatusAndDND = false
     var showRemindersAndScheduled = false
     var sidebarVisibility: NavigationSplitViewVisibility = .automatic
+    /// Which column a compact (iPhone) NavigationSplitView shows. Sidebar rows are
+    /// plain Buttons rather than List(selection:), so the split view never pushes the
+    /// detail column on its own; rows call `showDetail()` to do it.
+    var compactColumn: NavigationSplitViewColumn = .sidebar
+
+    // iPhone tab bar navigation (see PhoneTabView). Each tab keeps its own stack.
+    var usesTabBar = false
+    var phoneTab: PhoneTab = .home
+    var homePath: [PhoneRoute] = []
+    var dmsPath: [PhoneRoute] = []
+    var activityPath: [PhoneRoute] = []
+
+    /// Show the current `detailDestination` / `activeChannelId`: the detail column of
+    /// the split view, or, on iPhone, a push onto the selected tab's stack.
+    func showDetail() {
+        compactColumn = .detail
+        guard usesTabBar else { return }
+
+        let route: PhoneRoute
+        switch detailDestination {
+        case .channel:
+            guard let id = activeChannelId else { return }
+            route = .channel(id)
+        case .threads: route = .threads
+        case .activity: route = .activity
+        case .later: route = .later
+        }
+
+        if phoneTab == .search {
+            // Search results open where that conversation lives.
+            let isDM = channels.first(where: { $0.id == activeChannelId })?.isDM ?? false
+            phoneTab = (detailDestination == .channel && isDM) ? .dms : .home
+        }
+        switch phoneTab {
+        case .home: push(route, onto: &homePath)
+        case .dms: push(route, onto: &dmsPath)
+        case .activity: push(route, onto: &activityPath)
+        case .search: break
+        }
+    }
+
+    private func push(_ route: PhoneRoute, onto path: inout [PhoneRoute]) {
+        if path.last != route { path.append(route) }
+    }
+
+    func resetPhoneNavigation() {
+        homePath = []
+        dmsPath = []
+        activityPath = []
+        phoneTab = .home
+    }
+
+    var unreadDMCount: Int {
+        channels.filter(\.isDM).reduce(0) { $0 + (unreadByChannel[$1.id] ?? 0) }
+    }
 
     private var client: AwenClient?
     private var socket: AwenSocket?
@@ -120,6 +194,12 @@ final class AppStore {
         channels.filter { $0.isDM && !starredChannelIDs.contains($0.id) }
     }
 
+    var dmChannels: [Channel] {
+        let starred = channels.filter { $0.isDM && starredChannelIDs.contains($0.id) }
+        let rest = channels.filter { $0.isDM && !starredChannelIDs.contains($0.id) }
+        return starred + rest
+    }
+
     var orderedChannels: [Channel] {
         starredChannels + nonStarredPublicPrivateChannels + nonStarredDMChannels
     }
@@ -146,6 +226,68 @@ final class AppStore {
 
     func isActorOnline(_ actorId: String) -> Bool {
         onlineActorIDs.contains(actorId)
+    }
+
+    func isAgentPaused(_ actorId: String) -> Bool {
+        pausedAgentIDs.contains(actorId) || (agentProfilesById[actorId]?.enabled == false)
+    }
+
+    private func isAgentSuppressed(_ actorId: String) -> Bool {
+        isAgentPaused(actorId) || actorsById[actorId]?.isRevoked == true
+    }
+
+    func canManageAgent(_ agent: Actor) -> Bool {
+        guard agent.isAgent else { return false }
+        if let meId = me?.id, agent.ownerActorId == meId {
+            return true
+        }
+        let role = activeWorkspace?.role?.lowercased()
+        return role == "owner" || role == "admin"
+    }
+
+    var canResolveDrafts: Bool {
+        me.map { !$0.isAgent } ?? false
+    }
+
+    func pendingDrafts(in channelId: String, threadRootId: String? = nil, excludingThreadRootId: String? = nil) -> [AgentDraft] {
+        let all = (draftsByChannel[channelId] ?? []).filter(\.isPending)
+        if let threadRootId {
+            return all.filter { $0.normalizedThreadRootId == threadRootId }
+        }
+        if let excludingThreadRootId {
+            return all.filter { $0.normalizedThreadRootId != excludingThreadRootId }
+        }
+        return all
+    }
+
+    func activeAgentStatuses(in channelId: String, threadRootId: String? = nil) -> [AgentStatus] {
+        let now = Int64(Date().timeIntervalSince1970)
+        return agentStatusesByKey.values
+            .filter { st in
+                st.channelId == channelId
+                    && !st.isIdle
+                    && !st.isExpired(nowUnix: now)
+                    && !isAgentSuppressed(st.actorId)
+                    && st.normalizedThreadRootId == threadRootId
+            }
+            .sorted {
+                if $0.updatedAt != $1.updatedAt { return $0.updatedAt < $1.updatedAt }
+                return $0.actorId < $1.actorId
+            }
+    }
+
+    func isAgentWorking(_ actorId: String) -> Bool {
+        guard !isAgentSuppressed(actorId) else { return false }
+        let now = Int64(Date().timeIntervalSince1970)
+        return agentStatusesByKey.values.contains { st in
+            st.actorId == actorId && !st.isIdle && !st.isExpired(nowUnix: now)
+        }
+    }
+
+    func inspectAgent(actorId: String) {
+        if let actor = actorsById[actorId], actor.isAgent {
+            inspectedAgent = actor
+        }
     }
 
     func dmPeerActor(for channel: Channel) -> Actor? {
@@ -363,10 +505,20 @@ final class AppStore {
         joinedJam = nil
         activeChannelId = nil
         detailDestination = .channel
+        resetPhoneNavigation()
         pinsByChannel = [:]
         channelPins = []
         channelMembers = []
         channelFiles = []
+        agentProfilePrefetchTask?.cancel()
+        agentProfilePrefetchTask = nil
+        pausedAgentIDs = []
+        agentProfilesById = [:]
+        draftsByChannel = [:]
+        clearAllAgentStatuses()
+        threadRepliesByRoot = [:]
+        seenThreadReplyIds = []
+        inspectedAgent = nil
         await loadWorkspace(workspaceId: workspace.id)
     }
 
@@ -416,6 +568,12 @@ final class AppStore {
             var online = Set(presence?.onlineActorIds ?? [])
             online.insert(meRes.actor.id)
             self.onlineActorIDs = online
+            syncPausedAgents(Set(presence?.pausedAgentIds ?? []))
+
+            agentProfilePrefetchTask?.cancel()
+            agentProfilePrefetchTask = Task { [weak self] in
+                await self?.prefetchAgentProfiles(for: loadedActors, workspaceId: wsId)
+            }
 
             self.starredChannelIDs = Set(stars ?? [])
 
@@ -447,7 +605,7 @@ final class AppStore {
             self.unreadByChannel = unread
 
             if let first = loadedChannels.first(where: { $0.name == "general" }) ?? loadedChannels.first {
-                await selectChannel(first.id)
+                await selectChannel(first.id, navigate: !usesTabBar)
             }
 
             await connectSocket(workspaceId: wsId, channelIds: loadedChannels.map(\.id))
@@ -458,9 +616,16 @@ final class AppStore {
 
     // MARK: - Channel Selection, Scrollback & Jump-to-Message
 
-    func selectChannel(_ channelId: String) async {
+    /// - Parameter navigate: false when the channel's screen is already on screen
+    ///   (e.g. a tab re-selecting the channel it shows), so nothing is pushed.
+    func selectChannel(_ channelId: String, navigate: Bool = true) async {
         detailDestination = .channel
+        if activeChannelId != channelId {
+            channelMembers = []
+            channelFiles = []
+        }
         activeChannelId = channelId
+        if navigate { showDetail() }
         highlightedMessageID = nil
         unreadByChannel.removeValue(forKey: channelId)
         channelPins = pinsByChannel[channelId] ?? []
@@ -471,7 +636,9 @@ final class AppStore {
             async let msgsReq = client.listMessages(channelId: channelId, limit: 100)
             async let jamReq = client.getActiveJam(channelId: channelId)
             async let pinsReq = try? client.listChannelPins(channelId: channelId)
-            let (msgResp, jamRes, pins) = try await (msgsReq, jamReq, pinsReq)
+            async let draftsReq = try? client.listChannelDrafts(channelId: channelId)
+            async let statusesReq = try? client.listChannelAgentStatuses(channelId: channelId)
+            let (msgResp, jamRes, pins, drafts, statuses) = try await (msgsReq, jamReq, pinsReq, draftsReq, statusesReq)
             messagesByChannel[channelId] = msgResp.messages
             hasMoreByChannel[channelId] = msgResp.hasMore
             if activeChannelId == channelId {
@@ -486,6 +653,15 @@ final class AppStore {
                 if activeChannelId == channelId {
                     channelPins = pins
                 }
+            }
+            if let drafts {
+                draftsByChannel[channelId] = drafts.filter(\.isPending).sorted {
+                    if $0.createdAt != $1.createdAt { return $0.createdAt < $1.createdAt }
+                    return $0.id < $1.id
+                }
+            }
+            if let statuses {
+                replaceChannelAgentStatuses(channelId: channelId, statuses: statuses)
             }
             if let lastSeq = msgResp.messages.last?.seq, lastSeq > 0 {
                 try? await client.markRead(channelId: channelId, lastReadSeq: lastSeq)
@@ -531,7 +707,12 @@ final class AppStore {
 
     func jumpToMessage(channelId: String, seq: Int64?, messageId: String) async {
         detailDestination = .channel
+        if activeChannelId != channelId {
+            channelMembers = []
+            channelFiles = []
+        }
         activeChannelId = channelId
+        showDetail()
         unreadByChannel.removeValue(forKey: channelId)
         guard let client else { return }
 
@@ -878,13 +1059,62 @@ final class AppStore {
         }
     }
 
-    func addChannelMember(channelId: String, actorId: String, role: String = "member") async {
+    /// Live Syncs arrive over the socket once connected, but Syncs that were already
+    /// running at launch are only known for channels that have been opened. Check
+    /// channels (including DMs) with bounded concurrency so Home's "Syncs live" count is accurate.
+    func refreshActiveJams() async {
         guard let client else { return }
+        let wsId = activeWorkspace?.id
+        let ids = channels.filter { $0.archivedAt == nil }.prefix(60).map(\.id)
+        let maxConcurrent = 6
+        await withTaskGroup(of: (String, ActiveJamResponse?).self) { group in
+            var iterator = ids.makeIterator()
+            for _ in 0 ..< maxConcurrent {
+                guard let id = iterator.next() else { break }
+                group.addTask {
+                    let res = try? await client.getActiveJam(channelId: id)
+                    return (id, res)
+                }
+            }
+            for await (id, res) in group {
+                if activeWorkspace?.id == wsId, let res {
+                    activeJamByChannel[id] = res.active ? res.jam : nil
+                }
+                if let nextId = iterator.next() {
+                    group.addTask {
+                        let nextRes = try? await client.getActiveJam(channelId: nextId)
+                        return (nextId, nextRes)
+                    }
+                }
+            }
+        }
+    }
+
+    var liveJams: [(channel: Channel, jam: Jam)] {
+        channels.compactMap { ch in activeJamByChannel[ch.id].map { (ch, $0) } }
+    }
+
+    func setChannelTopic(channelId: String, topic: String) async {
+        guard let client else { return }
+        do {
+            let updated = try await client.updateChannel(channelId: channelId, topic: topic)
+            channels = channels.map { $0.id == updated.id ? updated : $0 }
+            showNotice(topic.isEmpty ? "Cleared topic." : "Updated topic.")
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    @discardableResult
+    func addChannelMember(channelId: String, actorId: String, role: String = "member") async -> Bool {
+        guard let client else { return false }
         do {
             try await client.addChannelMember(channelId: channelId, actorId: actorId, role: role)
             await loadChannelDetails(channelId: channelId)
+            return true
         } catch {
             errorMessage = error.localizedDescription
+            return false
         }
     }
 
@@ -1095,7 +1325,9 @@ final class AppStore {
 
     func listReplies(channelId: String? = nil, rootId: String) async -> [Message] {
         guard let client, let cid = channelId ?? activeChannelId else { return [] }
-        return (try? await client.listMessages(channelId: cid, threadRootId: rootId).messages) ?? []
+        let list = (try? await client.listMessages(channelId: cid, threadRootId: rootId).messages) ?? []
+        threadRepliesByRoot[rootId] = list
+        return list
     }
 
     func sendReply(channelId: String? = nil, rootId: String, body: String, alsoSendToChannel: Bool = false) async -> Message? {
@@ -1107,6 +1339,7 @@ final class AppStore {
                 threadRootId: rootId,
                 alsoSendToChannel: alsoSendToChannel
             )
+            appendThreadReply(reply, rootId: rootId)
             if alsoSendToChannel {
                 appendMessage(reply)
             }
@@ -1114,6 +1347,227 @@ final class AppStore {
         } catch {
             errorMessage = error.localizedDescription
             return nil
+        }
+    }
+
+    // MARK: - Agents (Profiles, Drafts, Live Status, Automations)
+
+    func prefetchAgentProfiles(for actorList: [Actor], workspaceId: String? = nil) async {
+        guard let client else { return }
+        let expectedWsId = workspaceId ?? activeWorkspace?.id
+        let activeAgents = actorList.filter { $0.isAgent && !$0.isRevoked }.prefix(25)
+        await withTaskGroup(of: AgentProfile?.self) { group in
+            for agent in activeAgents {
+                group.addTask {
+                    guard !Task.isCancelled else { return nil }
+                    return try? await client.getAgentProfile(actorId: agent.id)
+                }
+            }
+            for await profile in group {
+                guard !Task.isCancelled else { break }
+                if let profile,
+                   profile.workspaceId == activeWorkspace?.id,
+                   expectedWsId == nil || profile.workspaceId == expectedWsId {
+                    applyAgentProfileUpdate(profile)
+                }
+            }
+        }
+    }
+
+    @discardableResult
+    func loadAgentProfile(actorId: String) async throws -> AgentProfile {
+        guard let client else { throw AwenAPIError.invalidURL }
+        let profile = try await client.getAgentProfile(actorId: actorId)
+        applyAgentProfileUpdate(profile)
+        return profile
+    }
+
+    @discardableResult
+    func updateAgentProfile(actorId: String, patch: AgentProfilePatch) async throws -> AgentProfile {
+        guard let client else { throw AwenAPIError.invalidURL }
+        let updated = try await client.updateAgentProfile(actorId: actorId, patch: patch)
+        applyAgentProfileUpdate(updated)
+        return updated
+    }
+
+    @discardableResult
+    func sendDraft(draftId: String, editedBody: String? = nil) async throws -> DraftSendResponse {
+        guard let client else { throw AwenAPIError.invalidURL }
+        let res = try await client.sendDraft(draftId: draftId, body: editedBody)
+        removeDraft(id: res.draft.id, channelId: res.draft.channelId)
+        let msg = res.message
+        if let rootId = msg.threadRootId, !rootId.isEmpty {
+            appendThreadReply(msg, rootId: rootId)
+            updateThreadSummaryOnRoot(channelId: msg.channelId, rootId: rootId, reply: msg)
+            if msg.alsoSendToChannel == true {
+                appendMessage(msg)
+            }
+        } else {
+            appendMessage(msg)
+        }
+        return res
+    }
+
+    func discardDraft(draftId: String) async throws {
+        guard let client else { throw AwenAPIError.invalidURL }
+        let discarded = try await client.discardDraft(draftId: draftId)
+        removeDraft(id: discarded.id, channelId: discarded.channelId)
+    }
+
+    func listAutomations(agentActorId: String) async throws -> [AgentAutomation] {
+        guard let client, let wsId = activeWorkspace?.id else { throw AwenAPIError.invalidURL }
+        return try await client.listAutomations(workspaceId: wsId, agentActorId: agentActorId)
+    }
+
+    func createAutomation(_ payload: AgentAutomationCreate) async throws -> AgentAutomation {
+        guard let client, let wsId = activeWorkspace?.id else { throw AwenAPIError.invalidURL }
+        return try await client.createAutomation(workspaceId: wsId, payload: payload)
+    }
+
+    func updateAutomation(id: String, patch: AgentAutomationPatch) async throws -> AgentAutomation {
+        guard let client else { throw AwenAPIError.invalidURL }
+        return try await client.updateAutomation(automationId: id, patch: patch)
+    }
+
+    func deleteAutomation(id: String) async throws {
+        guard let client else { throw AwenAPIError.invalidURL }
+        try await client.deleteAutomation(automationId: id)
+    }
+
+    func runAutomationNow(id: String) async throws -> AutomationRunResponse {
+        guard let client else { throw AwenAPIError.invalidURL }
+        return try await client.runAutomationNow(automationId: id)
+    }
+
+    private func syncPausedAgents(_ nextPaused: Set<String>) {
+        pausedAgentIDs = nextPaused
+        for (actorId, profile) in agentProfilesById {
+            let shouldBeEnabled = !nextPaused.contains(actorId)
+            if profile.enabled != shouldBeEnabled {
+                agentProfilesById[actorId] = AgentProfile(
+                    actorId: profile.actorId,
+                    workspaceId: profile.workspaceId,
+                    instructions: profile.instructions,
+                    model: profile.model,
+                    autonomy: profile.autonomy,
+                    sendMode: profile.sendMode,
+                    runtime: profile.runtime,
+                    enabled: shouldBeEnabled,
+                    dailyTurnBudget: profile.dailyTurnBudget,
+                    allowedTools: profile.allowedTools,
+                    createdAt: profile.createdAt,
+                    updatedAt: profile.updatedAt
+                )
+            }
+        }
+        purgeSuppressedAgentStatuses()
+    }
+
+    private func purgeSuppressedAgentStatuses() {
+        let keys = agentStatusesByKey.values
+            .filter { isAgentSuppressed($0.actorId) }
+            .map(\.statusKey)
+        for key in keys {
+            agentStatusExpiryTasks[key]?.cancel()
+            agentStatusExpiryTasks.removeValue(forKey: key)
+            agentStatusesByKey.removeValue(forKey: key)
+        }
+    }
+
+    private func applyAgentProfileUpdate(_ profile: AgentProfile) {
+        agentProfilesById[profile.actorId] = profile
+        if profile.enabled {
+            pausedAgentIDs.remove(profile.actorId)
+        } else {
+            pausedAgentIDs.insert(profile.actorId)
+            clearAgentStatuses(forActorId: profile.actorId)
+        }
+    }
+
+    private func upsertPendingDraft(_ draft: AgentDraft) {
+        guard draft.isPending else {
+            removeDraft(id: draft.id, channelId: draft.channelId)
+            return
+        }
+        var list = (draftsByChannel[draft.channelId] ?? []).filter { $0.id != draft.id }
+        list.append(draft)
+        list.sort {
+            if $0.createdAt != $1.createdAt { return $0.createdAt < $1.createdAt }
+            return $0.id < $1.id
+        }
+        draftsByChannel[draft.channelId] = list
+    }
+
+    private func removeDraft(id: String, channelId: String) {
+        guard var list = draftsByChannel[channelId] else { return }
+        list.removeAll { $0.id == id }
+        draftsByChannel[channelId] = list
+    }
+
+    private func applyAgentStatus(_ status: AgentStatus) {
+        let key = status.statusKey
+        agentStatusExpiryTasks[key]?.cancel()
+        agentStatusExpiryTasks.removeValue(forKey: key)
+
+        let now = Int64(Date().timeIntervalSince1970)
+        if status.isIdle || status.isExpired(nowUnix: now) || isAgentSuppressed(status.actorId) {
+            agentStatusesByKey.removeValue(forKey: key)
+            return
+        }
+
+        agentStatusesByKey[key] = status
+        let ttlSeconds: Int64
+        if let exp = status.expiresAt, exp > now {
+            ttlSeconds = min(max(1, exp - now), 3600)
+        } else {
+            ttlSeconds = 60
+        }
+        let updatedAt = status.updatedAt
+        agentStatusExpiryTasks[key] = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(Int(ttlSeconds)))
+            guard !Task.isCancelled else { return }
+            if self?.agentStatusesByKey[key]?.updatedAt == updatedAt {
+                self?.agentStatusesByKey.removeValue(forKey: key)
+                self?.agentStatusExpiryTasks.removeValue(forKey: key)
+            }
+        }
+    }
+
+    private func replaceChannelAgentStatuses(channelId: String, statuses: [AgentStatus]) {
+        let staleKeys = agentStatusesByKey.values.filter { $0.channelId == channelId }.map(\.statusKey)
+        for key in staleKeys {
+            agentStatusExpiryTasks[key]?.cancel()
+            agentStatusExpiryTasks.removeValue(forKey: key)
+            agentStatusesByKey.removeValue(forKey: key)
+        }
+        for st in statuses {
+            applyAgentStatus(st)
+        }
+    }
+
+    private func clearAgentStatuses(forActorId actorId: String) {
+        let keys = agentStatusesByKey.values.filter { $0.actorId == actorId }.map(\.statusKey)
+        for key in keys {
+            agentStatusExpiryTasks[key]?.cancel()
+            agentStatusExpiryTasks.removeValue(forKey: key)
+            agentStatusesByKey.removeValue(forKey: key)
+        }
+    }
+
+    private func clearAllAgentStatuses() {
+        for task in agentStatusExpiryTasks.values {
+            task.cancel()
+        }
+        agentStatusExpiryTasks.removeAll()
+        agentStatusesByKey.removeAll()
+    }
+
+    private func appendThreadReply(_ reply: Message, rootId: String) {
+        guard var existing = threadRepliesByRoot[rootId] else { return }
+        if !existing.contains(where: { $0.id == reply.id }) {
+            existing.append(reply)
+            existing.sort { $0.seq < $1.seq }
+            threadRepliesByRoot[rootId] = existing
         }
     }
 
@@ -1132,6 +1586,30 @@ final class AppStore {
         } catch {
             errorMessage = error.localizedDescription
         }
+    }
+
+    private func syncJamCall() {
+        jamCallTask?.cancel()
+        let target = joinedJam
+        let call = jamCall
+        jamCallTask = Task {
+            if let target {
+                await call.connect(url: target.livekitUrl, token: target.token)
+            } else {
+                await call.disconnect()
+            }
+        }
+    }
+
+    /// Hang up without ending the Jam for everyone else.
+    func leaveJam() {
+        joinedJam = nil
+        showJamSheet = false
+    }
+
+    var joinedJamChannel: Channel? {
+        guard let id = joinedJam?.jam.channelId else { return nil }
+        return channels.first { $0.id == id }
     }
 
     func endJoinedJam() async {
@@ -1155,12 +1633,22 @@ final class AppStore {
         channels = []
         activeChannelId = nil
         detailDestination = .channel
+        resetPhoneNavigation()
         messagesByChannel = [:]
         reactionsByMessage = [:]
         unreadByChannel = [:]
         activeJamByChannel = [:]
         joinedJam = nil
         onlineActorIDs = []
+        agentProfilePrefetchTask?.cancel()
+        agentProfilePrefetchTask = nil
+        pausedAgentIDs = []
+        agentProfilesById = [:]
+        draftsByChannel = [:]
+        clearAllAgentStatuses()
+        threadRepliesByRoot = [:]
+        seenThreadReplyIds = []
+        inspectedAgent = nil
         starredChannelIDs = []
         notifPrefsByChannel = [:]
         dndUntil = 0
@@ -1229,10 +1717,12 @@ final class AppStore {
             }
             if let wsId = frame.workspaceId ?? activeWorkspace?.id, let client {
                 Task {
-                    if let res = try? await client.getPresence(workspaceId: wsId) {
+                    if let res = try? await client.getPresence(workspaceId: wsId),
+                       activeWorkspace?.id == wsId {
                         var next = Set(res.onlineActorIds)
                         if let aid = frame.actorId ?? me?.id { next.insert(aid) }
                         onlineActorIDs = next
+                        syncPausedAgents(Set(res.pausedAgentIds))
                     }
                 }
             }
@@ -1248,6 +1738,12 @@ final class AppStore {
                 } else {
                     onlineActorIDs.remove(aid)
                 }
+                return
+            }
+
+            if frame.type == AwenEventType.agentStatus,
+               let status = frame.resolvedAgentStatus {
+                applyAgentStatus(status)
                 return
             }
 
@@ -1295,8 +1791,21 @@ final class AppStore {
                     }
                 }
                 if let rootId = msg.threadRootId, !rootId.isEmpty {
+                    appendThreadReply(msg, rootId: rootId)
                     updateThreadSummaryOnRoot(channelId: msg.channelId, rootId: rootId, reply: msg)
                 }
+            }
+        case AwenEventType.agentDraft:
+            if let draft = try? dec.decode(AgentDraft.self, from: data) {
+                upsertPendingDraft(draft)
+            }
+        case AwenEventType.agentDraftResolved:
+            if let draft = try? dec.decode(AgentDraft.self, from: data) {
+                removeDraft(id: draft.id, channelId: draft.channelId)
+            }
+        case AwenEventType.agentProfileUpdated:
+            if let profile = try? dec.decode(AgentProfile.self, from: data) {
+                applyAgentProfileUpdate(profile)
             }
         case AwenEventType.messageUpdated:
             if let msg = try? dec.decode(Message.self, from: data) {
@@ -1475,6 +1984,7 @@ final class AppStore {
     }
 
     private func updateThreadSummaryOnRoot(channelId: String, rootId: String, reply: Message) {
+        guard seenThreadReplyIds.insert(reply.id).inserted else { return }
         guard let list = messagesByChannel[channelId] else { return }
         messagesByChannel[channelId] = list.map { msg in
             guard msg.id == rootId else { return msg }
@@ -1513,4 +2023,16 @@ private final class WebAuthAnchor: NSObject, ASWebAuthenticationPresentationCont
         ASPresentationAnchor()
         #endif
     }
+}
+
+
+enum PhoneTab: Hashable {
+    case home, dms, activity, search
+}
+
+enum PhoneRoute: Hashable {
+    case channel(String)
+    case threads
+    case activity
+    case later
 }

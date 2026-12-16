@@ -15,6 +15,10 @@ handle_agents_route :: proc(srv: ^Server, req: Http_Request, actor: protocol.Act
 			return handle_agent_triggers_route(srv, req, actor, segs)
 		case "client":
 			return handle_agent_client_route(srv, req, actor, segs)
+		case "suggestions":
+			return handle_agent_suggestions_route(srv, req, actor, segs, via_hosted_runtime)
+		case "autonomy", "channels":
+			return handle_agent_autonomy_route(srv, req, actor, segs)
 		}
 	}
 	return json_error(404, "not found")

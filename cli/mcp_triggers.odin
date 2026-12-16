@@ -20,6 +20,7 @@ MAX_CLIENT_HEADER_CHARS       :: 64
 DEFAULT_MCP_RPC_TIMEOUT       :: 30 * time.Second
 MCP_LONG_POLL_TIMEOUT_BUFFER  :: 15 * time.Second
 MCP_CLIENT_REPORT_TIMEOUT     :: 2 * time.Second
+MCP_SHUTDOWN_DRAIN_GRACE      :: 1000 * time.Millisecond
 
 // Sanitizes a client identifier for safe inclusion in the `X-Awen-Client` HTTP header.
 sanitize_client_header :: proc(raw: string, allocator := context.temp_allocator) -> string {
@@ -153,7 +154,7 @@ client_request_cancellable :: proc(
 	for {
 		n, rerr := net.recv_tcp(sock, tmp[:])
 		if rerr != nil {
-			if rerr == .Timeout {
+			if rerr == .Timeout || rerr == .Would_Block {
 				timed_out = true
 			}
 			break
@@ -707,18 +708,38 @@ mcp_handle_line_async :: proc(srv: ^Mcp_Server, line: string) {
 	}
 }
 
-// Cancels all in-flight calls on stdin EOF, waits for active worker threads to drain,
-// and best-effort clears the reported client identity on the server.
+// On stdin EOF, cancels in-flight long-polls (awen_wait_for_trigger) immediately so shutdown
+// is prompt, gives remaining non-long-poll calls a bounded grace period to finish and flush
+// their replies to stdout (for piped CLI invocations), cancels any still-stalled RPCs once
+// the grace deadline expires, drains all workers, and best-effort clears client identity.
 mcp_shutdown_and_drain :: proc(srv: ^Mcp_Server) {
 	sync.mutex_lock(&srv.state_mu)
 	srv.shutting_down = true
 	for _, entry in srv.in_flight {
-		if entry != nil {
+		if entry != nil && entry.is_long_poll {
 			cancel_request_handle(&entry.handle)
 		}
 	}
-	for srv.active_calls > 0 {
-		sync.cond_wait(&srv.done_cond, &srv.state_mu)
+	if srv.active_calls > 0 {
+		start := time.tick_now()
+		for srv.active_calls > 0 {
+			elapsed := time.tick_since(start)
+			if elapsed >= MCP_SHUTDOWN_DRAIN_GRACE {
+				break
+			}
+			remaining := MCP_SHUTDOWN_DRAIN_GRACE - elapsed
+			_ = sync.cond_wait_with_timeout(&srv.done_cond, &srv.state_mu, remaining)
+		}
+	}
+	if srv.active_calls > 0 {
+		for _, entry in srv.in_flight {
+			if entry != nil {
+				cancel_request_handle(&entry.handle)
+			}
+		}
+		for srv.active_calls > 0 {
+			sync.cond_wait(&srv.done_cond, &srv.state_mu)
+		}
 	}
 	should_clear := srv.client_identity_reported
 	sync.mutex_unlock(&srv.state_mu)

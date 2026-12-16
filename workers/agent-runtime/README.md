@@ -13,8 +13,13 @@ Executes hosted Awen AI agents (`profile.runtime == "hosted"`, `profile.enabled 
    - Anthropic adapter uses the official `anthropic` SDK (`beta.messages.create` with `betas=["server-side-fallback-2026-07-01"]`, `fallbacks="default"`, ephemeral prompt caching on the byte-stable system prompt, `output_config={"effort": "medium"}`, full content block preservation including thinking blocks, and refusal handling before content inspection).
    - OpenAI / OpenAI-compatible adapter is stubbed (`NotImplementedError`) for v1.
 5. **Tool policy & send mode:**
-   - Exposes and permits only tools in `profile.allowed_tools` (`null` = safe default: `read_messages`, `search`, `reply_in_thread`, `react`, `set_status`, `create_draft`; `[]` = deny all; opt-in tools include `post_message`, `start_jam`). Disallowed tool calls are rejected, logged, and returned with `is_error: true`.
+   - Exposes and permits only tools in `profile.allowed_tools` (`null` = safe default: `read_messages`, `search`, `reply_in_thread`, `react`, `set_status`, `create_draft`, `create_suggestion`; `[]` = deny all; opt-in tools include `post_message`, `start_jam`). Disallowed tool calls are rejected, logged, and returned with `is_error: true`.
    - When `profile.send_mode == "draft"`, final replies (and any `reply_in_thread`/`post_message` tool call) create pending drafts via `POST /v1/agents/me/drafts` instead of posting directly.
+6. **Proactive channel watching (`channel_activity` & `suggestion_accepted`):**
+   - **Active human back-and-forth backoff:** Before invoking any model on a `channel_activity` trigger, the worker skips the turn if humans are actively conversing in the thread (or 2+ humans posted in the channel) within `AWEN_RUNTIME_ACTIVE_THREAD_COOLDOWN_SECS` (default `120`s / 2 minutes), while still allowing single unanswered questions to be evaluated promptly.
+   - **Cheap relevance gate:** Runs a short structured JSON check (`{"relevant": true|false, "reason": "..."}`) on `AWEN_RUNTIME_RELEVANCE_MODEL` (default `anthropic/claude-haiku-5-5`) with no tools. If not relevant, the trigger is acknowledged as `done` without calling the main model or posting anything.
+   - **`suggest` mode:** Withholds direct reply tools (`reply_in_thread`, `post_message`, `create_draft`), exposes `create_suggestion`, and never auto-posts final text. When a human clicks Accept, the server enqueues a `suggestion_accepted` trigger which runs as a normal turn with `proposed_action` as the task.
+   - **`act` mode:** Runs the full turn with `proactive=True` on replies/drafts (still respecting `send_mode` `draft`/`direct` and server-side daily noise budget).
 
 ## Setup
 
@@ -42,6 +47,8 @@ uv venv .venv && uv pip install --python .venv/bin/python -e ".[dev]"
 | `AWEN_RUNTIME_SECRET` | *(required)* | Shared secret matching `awen-server`'s `AWEN_RUNTIME_SECRET` |
 | `ANTHROPIC_API_KEY` | *(from env / SDK)* | Anthropic API key for `anthropic/*` models |
 | `AWEN_DEFAULT_MODEL` | `anthropic/claude-opus-5-5` | Default model when an agent profile's `model` is unset |
+| `AWEN_RUNTIME_RELEVANCE_MODEL` | `anthropic/claude-haiku-5-5` | Cheap classifier model used for `channel_activity` relevance checks |
+| `AWEN_RUNTIME_ACTIVE_THREAD_COOLDOWN_SECS` | `120.0` | Skip proactive `channel_activity` if humans are actively conversing within this many seconds (`0` disables) |
 | `AWEN_WORKSPACE_ID` | `""` (all workspaces) | Optional workspace ID filter for `/v1/runtime/agents` |
 | `AWEN_RUNTIME_CONCURRENCY` | `4` | Maximum concurrent model turns across all agents |
 | `AWEN_RUNTIME_POLL_WAIT` | `30` | Long-poll wait duration in seconds (`0`–`60`) |

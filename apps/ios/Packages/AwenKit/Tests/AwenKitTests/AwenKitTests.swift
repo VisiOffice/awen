@@ -486,5 +486,233 @@ final class AwenKitTests: XCTestCase {
 
         let permalink = client.messagePermalink(workspaceSlug: "westholme", channelName: "general", messageId: "msg_42")
         XCTAssertEqual(permalink, "https://chat.visioffice.app/westholme/general?msg=msg_42")
+
+        let autosURL = try XCTUnwrap(client.automationsURL(workspaceId: "ws_1", agentActorId: "agt_1"))
+        let autosComps = try XCTUnwrap(URLComponents(url: autosURL, resolvingAgainstBaseURL: false))
+        let autosMap = Dictionary(uniqueKeysWithValues: (autosComps.queryItems ?? []).map { ($0.name, $0.value ?? "") })
+        XCTAssertEqual(autosMap["agent_actor_id"], "agt_1")
+    }
+
+    func testDecodeAgentProfileAndPatchEncoding() throws {
+        let defaultToolsJson = """
+        {
+          "actor_id": "agt_1",
+          "workspace_id": "ws_1",
+          "instructions": "Triage customer bugs.\\nAlways ask before escalating.",
+          "model": "anthropic/claude-sonnet-4-6",
+          "autonomy": "suggest",
+          "send_mode": "draft",
+          "runtime": "hosted",
+          "enabled": true,
+          "daily_turn_budget": null,
+          "allowed_tools": null,
+          "created_at": 1700000000,
+          "updated_at": 1700000100
+        }
+        """.data(using: .utf8)!
+
+        let profile = try JSONDecoder().decode(AgentProfile.self, from: defaultToolsJson)
+        XCTAssertEqual(profile.actorId, "agt_1")
+        XCTAssertEqual(profile.model, "anthropic/claude-sonnet-4-6")
+        XCTAssertEqual(profile.autonomy, "suggest")
+        XCTAssertEqual(profile.sendMode, "draft")
+        XCTAssertEqual(profile.runtime, "hosted")
+        XCTAssertTrue(profile.enabled)
+        XCTAssertNil(profile.dailyTurnBudget)
+        XCTAssertNil(profile.allowedTools)
+        XCTAssertTrue(profile.isUsingDefaultAllowedTools)
+        XCTAssertEqual(profile.effectiveAllowedTools, AgentDefaults.defaultAllowedTools)
+        XCTAssertEqual(profile.roleSummary, "Triage customer bugs.")
+
+        // Empty array explicitly denies all tools (distinct from null)
+        let deniedJson = """
+        {
+          "actor_id": "agt_2",
+          "workspace_id": "ws_1",
+          "instructions": "",
+          "autonomy": "on_request",
+          "send_mode": "direct",
+          "runtime": "external",
+          "enabled": false,
+          "daily_turn_budget": 25,
+          "allowed_tools": [],
+          "created_at": 1700000000,
+          "updated_at": 1700000100
+        }
+        """.data(using: .utf8)!
+        let denied = try JSONDecoder().decode(AgentProfile.self, from: deniedJson)
+        XCTAssertNil(denied.model)
+        XCTAssertFalse(denied.enabled)
+        XCTAssertEqual(denied.dailyTurnBudget, 25)
+        XCTAssertEqual(denied.allowedTools, [])
+        XCTAssertFalse(denied.isUsingDefaultAllowedTools)
+        XCTAssertEqual(denied.effectiveAllowedTools, [])
+
+        // PatchField encodes .clear as explicit JSON null and omits .unchanged
+        let patch = AgentProfilePatch(
+            instructions: "Updated role",
+            model: .clear,
+            autonomy: "act",
+            enabled: false,
+            dailyTurnBudget: .set(50),
+            allowedTools: .clear
+        )
+        let encoded = try JSONEncoder().encode(patch)
+        let obj = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        XCTAssertEqual(obj["instructions"] as? String, "Updated role")
+        XCTAssertEqual(obj["autonomy"] as? String, "act")
+        XCTAssertEqual(obj["enabled"] as? Bool, false)
+        XCTAssertEqual(obj["daily_turn_budget"] as? Int, 50)
+        XCTAssertTrue(obj["model"] is NSNull)
+        XCTAssertTrue(obj["allowed_tools"] is NSNull)
+        XCTAssertNil(obj["send_mode"])
+        XCTAssertNil(obj["runtime"])
+    }
+
+    func testDecodeAgentDraftMessageApprovalAndSendResponse() throws {
+        let sendRespJson = """
+        {
+          "draft": {
+            "id": "drf_1",
+            "workspace_id": "ws_1",
+            "channel_id": "ch_1",
+            "thread_root_id": "msg_root",
+            "agent_actor_id": "agt_1",
+            "body": "Proposed reply",
+            "state": "edited_sent",
+            "resolved_by": "act_human",
+            "resolved_at": 1700000500,
+            "message_id": "msg_42",
+            "created_at": 1700000400
+          },
+          "message": {
+            "id": "msg_42",
+            "seq": 42,
+            "workspace_id": "ws_1",
+            "channel_id": "ch_1",
+            "thread_root_id": "msg_root",
+            "author_id": "agt_1",
+            "body": "Edited reply",
+            "reply_count": 0,
+            "created_at": 1700000500,
+            "approval": {
+              "approved_by": "act_human",
+              "edited": true,
+              "draft_id": "drf_1"
+            }
+          }
+        }
+        """.data(using: .utf8)!
+
+        let resp = try JSONDecoder().decode(DraftSendResponse.self, from: sendRespJson)
+        XCTAssertEqual(resp.draft.id, "drf_1")
+        XCTAssertEqual(resp.draft.state, "edited_sent")
+        XCTAssertFalse(resp.draft.isPending)
+        XCTAssertEqual(resp.draft.normalizedThreadRootId, "msg_root")
+        XCTAssertEqual(resp.message.approval?.approvedBy, "act_human")
+        XCTAssertEqual(resp.message.approval?.edited, true)
+        XCTAssertEqual(resp.message.approval?.draftId, "drf_1")
+
+        // Preserved across message helper mutations
+        let updated = resp.message.updatingUnfurls([])
+        XCTAssertEqual(updated.approval, resp.message.approval)
+    }
+
+    func testDecodeAgentStatusWsFramesAndPausedPresence() throws {
+        let statusFrameJson = """
+        {
+          "op": "ephemeral",
+          "type": "agent.status",
+          "channel_id": "ch_1",
+          "thread_root_id": "msg_1",
+          "actor_id": "agt_1",
+          "state": "searching",
+          "detail": "Searching messages for 'pricing'",
+          "payload": {
+            "actor_id": "agt_1",
+            "channel_id": "ch_1",
+            "thread_root_id": "msg_1",
+            "state": "searching",
+            "detail": "Searching messages for 'pricing'",
+            "updated_at": 1700000100,
+            "expires_at": 1700000160
+          },
+          "ts": 1700000100
+        }
+        """.data(using: .utf8)!
+
+        let frame = try JSONDecoder().decode(WsServerFrame.self, from: statusFrameJson)
+        XCTAssertEqual(frame.op, "ephemeral")
+        XCTAssertEqual(frame.type, AwenEventType.agentStatus)
+        let st = try XCTUnwrap(frame.resolvedAgentStatus)
+        XCTAssertEqual(st.actorId, "agt_1")
+        XCTAssertEqual(st.channelId, "ch_1")
+        XCTAssertEqual(st.normalizedThreadRootId, "msg_1")
+        XCTAssertEqual(st.state, "searching")
+        XCTAssertEqual(st.formattedLine(actorDisplayName: "Scout"), "Scout is searching — Searching messages for 'pricing'")
+        XCTAssertFalse(st.isIdle)
+        XCTAssertFalse(st.isExpired(nowUnix: 1700000150))
+        XCTAssertTrue(st.isExpired(nowUnix: 1700000160))
+
+        // Top-level fallback without nested payload
+        let topOnlyJson = """
+        {
+          "op": "ephemeral",
+          "type": "agent.status",
+          "channel_id": "ch_1",
+          "actor_id": "agt_2",
+          "state": "thinking",
+          "ts": 1700000200
+        }
+        """.data(using: .utf8)!
+        let topFrame = try JSONDecoder().decode(WsServerFrame.self, from: topOnlyJson)
+        let topSt = try XCTUnwrap(topFrame.resolvedAgentStatus)
+        XCTAssertEqual(topSt.formattedLine(actorDisplayName: "Triage"), "Triage is thinking…")
+        XCTAssertNil(topSt.normalizedThreadRootId)
+
+        // Presence with paused_agent_ids
+        let presenceJson = #"{"online_actor_ids":["act_1"],"paused_agent_ids":["agt_2"]}"#.data(using: .utf8)!
+        let presence = try JSONDecoder().decode(PresenceResponse.self, from: presenceJson)
+        XCTAssertEqual(presence.onlineActorIds, ["act_1"])
+        XCTAssertEqual(presence.pausedAgentIds, ["agt_2"])
+    }
+
+    func testDecodeAgentAutomationAndRunResponse() throws {
+        let runJson = """
+        {
+          "automation": {
+            "id": "auto_1",
+            "workspace_id": "ws_1",
+            "agent_actor_id": "agt_1",
+            "schedule": "0 9 * * 1-5",
+            "timezone": "America/Chicago",
+            "channel_id": "ch_1",
+            "prompt": "Post morning standup digest",
+            "enabled": true,
+            "next_run_at": 1700086400,
+            "last_run_at": 1700000000,
+            "last_result": "dispatched",
+            "created_by": "act_1",
+            "created_at": 1699900000,
+            "updated_at": 1700000000
+          },
+          "event": {
+            "seq": 88,
+            "id": "evt_88",
+            "workspace_id": "ws_1",
+            "actor_id": "act_1",
+            "type": "agent.automation_due",
+            "payload_json": "{\\"automation_id\\":\\"auto_1\\",\\"manual\\":true}",
+            "created_at": 1700000000
+          }
+        }
+        """.data(using: .utf8)!
+
+        let res = try JSONDecoder().decode(AutomationRunResponse.self, from: runJson)
+        XCTAssertEqual(res.automation.id, "auto_1")
+        XCTAssertEqual(res.automation.schedule, "0 9 * * 1-5")
+        XCTAssertEqual(res.automation.timezone, "America/Chicago")
+        XCTAssertEqual(res.automation.lastResult, "dispatched")
+        XCTAssertEqual(res.event.type, AwenEventType.agentAutomationDue)
     }
 }

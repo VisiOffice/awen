@@ -196,6 +196,12 @@ infer_workspace_from_path :: proc(srv: ^Server, segs: []string) -> string {
 		if a, ok := srv.store.agent_automations[segs[2]]; ok {
 			return a.workspace_id
 		}
+	case "suggestions":
+		sync.mutex_lock(&srv.store.mu)
+		defer sync.mutex_unlock(&srv.store.mu)
+		if sg, ok := srv.store.agent_suggestions[segs[2]]; ok {
+			return sg.workspace_id
+		}
 	}
 	return ""
 }
@@ -457,6 +463,8 @@ dispatch_api :: proc(srv: ^Server, req: Http_Request) -> Http_Response {
 		return handle_drafts_route(srv, req, actor, segs)
 	case "automations":
 		return handle_automations_route(srv, req, actor, segs)
+	case "suggestions":
+		return handle_suggestions_route(srv, req, actor, segs)
 	}
 
 	return json_error(404, "not found")
@@ -1130,6 +1138,7 @@ handle_channels_route :: proc(srv: ^Server, req: Http_Request, actor: protocol.A
 				also_send_to_channel: bool     `json:"also_send_to_channel"`,
 				client_nonce:         string   `json:"client_nonce"`,
 				attachment_ids:       []string `json:"attachment_ids"`,
+				proactive:            bool     `json:"proactive"`,
 			}
 			b: Body
 			if err := json.unmarshal(transmute([]byte)req.body, &b, allocator = context.temp_allocator); err != nil {
@@ -1145,9 +1154,16 @@ handle_channels_route :: proc(srv: ^Server, req: Http_Request, actor: protocol.A
 				b.attachment_ids,
 				srv.cfg.s3,
 				b.also_send_to_channel,
+				b.proactive || request_has_proactive_header(req),
 			)
 			if serr != "" {
-				return json_error(400, serr)
+				status := 400
+				if strings.has_prefix(serr, "forbidden") {
+					status = 403
+				} else if strings.has_prefix(serr, "rate_limit") {
+					status = 429
+				}
+				return json_error(status, serr)
 			}
 			if !dup {
 				if via_hosted_runtime {
@@ -1189,6 +1205,21 @@ handle_channels_route :: proc(srv: ^Server, req: Http_Request, actor: protocol.A
 				drafts: []protocol.Agent_Draft `json:"drafts"`,
 			}
 			return json_response(200, Resp{drafts = drafts})
+		}
+
+	case "suggestions":
+		if req.method == "GET" && len(segs) == 4 {
+			sugs, exp_evts, serr := store_list_channel_suggestions(&srv.store, actor, ch_id)
+			for exp_evt in exp_evts {
+				hub_broadcast_event_to_channel_members(srv, exp_evt)
+			}
+			if serr != "" {
+				return json_error(suggestion_error_status(serr), serr)
+			}
+			Resp :: struct {
+				suggestions: []protocol.Agent_Suggestion `json:"suggestions"`,
+			}
+			return json_response(200, Resp{suggestions = sugs})
 		}
 
 	case "uploads":
