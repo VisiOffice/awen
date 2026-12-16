@@ -215,9 +215,9 @@ struct ChannelAddPeopleSheet: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                if let errorText {
+                if let message = errorText {
                     HStack(spacing: 8) {
-                        Text(errorText)
+                        Text(message)
                             .font(.footnote)
                             .foregroundStyle(.red)
                         Spacer()
