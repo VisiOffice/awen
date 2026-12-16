@@ -255,8 +255,9 @@ add_svg_icon :: proc(
 	}
 }
 
-// On Linux, prefer a static hinted UI font that ships separate Bold/Italic faces
-// (Inter static or Liberation Sans) unless the user explicitly set DAGDA_FONT.
+// Fallback for configure_ui_font (bundled_font.odin) when the bundled Inter cannot be
+// written to the cache: on Linux, prefer a static hinted UI font that ships separate
+// Bold/Italic faces (Inter static or Liberation Sans) unless the user set DAGDA_FONT.
 // Unhinted variable fonts like AdwaitaSans-Regular.ttf lack separate Bold siblings
 // and suffer uneven 1x spacing in Dagda v0.18.
 // On macOS, Dagda already loads native SF Pro (.AppleSystemUIFont).
