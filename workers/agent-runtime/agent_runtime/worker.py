@@ -14,6 +14,7 @@ from .awen_client import AwenAPIError, AwenClient
 from .config import RuntimeConfig
 from .providers import ProviderRegistry
 from .runner import ChannelRateLimiter, TurnResult, handle_trigger
+from .write_client import WriteClient, WriteTokenProvider
 
 logger = logging.getLogger("awen.agent_runtime.worker")
 
@@ -27,6 +28,8 @@ class AgentRuntimeWorker:
         *,
         client: AwenClient | None = None,
         providers: ProviderRegistry | None = None,
+        write_client: WriteClient | None = None,
+        write_token_provider: WriteTokenProvider | None = None,
         max_completed_turns: int = 200,
     ) -> None:
         self.config = config
@@ -37,6 +40,9 @@ class AgentRuntimeWorker:
             workspace_id=config.workspace_id,
         )
         self.providers = providers or ProviderRegistry(config)
+        self._owns_write_client = write_client is None and bool(config.write_url)
+        self.write_client = write_client or (WriteClient(config.write_url) if config.write_url else None)
+        self.write_token_provider = write_token_provider or WriteTokenProvider(self.client)
         self._semaphore = asyncio.Semaphore(config.concurrency)
         self._rate_limiter = ChannelRateLimiter(config.channel_rate_limit_per_min)
         self._stop_event = asyncio.Event()
@@ -61,6 +67,9 @@ class AgentRuntimeWorker:
             self._in_flight.clear()
 
         await self.providers.aclose()
+
+        if self._owns_write_client and self.write_client is not None:
+            await self.write_client.aclose()
 
         if self._owns_client:
             await self.client.aclose()
@@ -159,6 +168,8 @@ class AgentRuntimeWorker:
                 actor=actor,
                 delivery=delivery,
                 rate_limiter=self._rate_limiter,
+                write_client=self.write_client,
+                write_token_provider=self.write_token_provider,
             )
             self.completed_turns.append(res)
             return res

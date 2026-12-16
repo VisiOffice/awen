@@ -23,8 +23,22 @@ from .providers import (
     parse_model_id,
 )
 from .tools import build_exposed_tools, effective_allowed_tools, execute_tool_call
+from .write_client import WriteClient, WriteTokenProvider
+from .write_tools import build_trigger_sources
 
 logger = logging.getLogger("awen.agent_runtime.runner")
+
+# Appended to the byte-stable (cached) system prompt section per #78.
+EDITORIAL_RULES_PROMPT = (
+    "## Editorial Rules (VisiWrite Pages)\n"
+    "When working with VisiWrite pages, follow these rules:\n"
+    "- make small edits, and read before writing\n"
+    "- keep sources\n"
+    "- separate decisions from proposals; never turn one person's opinion into policy\n"
+    "- never move private content into a wider audience\n"
+    "- say what's unresolved\n"
+    "- read back after saving"
+)
 
 
 @dataclass
@@ -101,6 +115,7 @@ def build_system_prompt(actor: dict[str, Any], profile: dict[str, Any]) -> str:
         )
     if instructions:
         parts.append(f"## Role & Instructions\n{instructions}")
+    parts.append(EDITORIAL_RULES_PROMPT)
     return "\n\n".join(parts)
 
 
@@ -390,6 +405,8 @@ async def handle_trigger(
     actor: dict[str, Any],
     delivery: dict[str, Any],
     rate_limiter: ChannelRateLimiter | None = None,
+    write_client: WriteClient | None = None,
+    write_token_provider: WriteTokenProvider | None = None,
 ) -> TurnResult:
     """Process one claimed trigger end-to-end and acknowledge it."""
     trigger = delivery.get("trigger") or {}
@@ -460,6 +477,12 @@ async def handle_trigger(
     is_proactive_trigger = trigger_kind == "channel_activity"
     proactive_mode = ""
     set_thinking_status = False
+    owns_write_client = False
+    if write_client is None and config.write_url:
+        write_client = WriteClient(config.write_url)
+        owns_write_client = True
+    if write_token_provider is None and write_client is not None:
+        write_token_provider = WriteTokenProvider(client)
 
     try:
         # Gather volatile context (bounded history + actor map) from Awen REST API.
@@ -587,6 +610,11 @@ async def handle_trigger(
         system_prompt = build_system_prompt(actor, profile)
         allowed = effective_allowed_tools(profile, proactive_mode=proactive_mode)
         exposed_tools = build_exposed_tools(profile, proactive_mode=proactive_mode)
+        trigger_sources = build_trigger_sources(
+            delivery,
+            config.effective_public_url,
+            actors_by_id=actors_by_id,
+        )
 
         # All volatile per-trigger context lives strictly in the user message.
         user_content = build_trigger_user_message(
@@ -659,6 +687,9 @@ async def handle_trigger(
                         allowed_tools=allowed,
                         tool_use=tu,
                         proactive=is_proactive_trigger,
+                        write_client=write_client,
+                        write_token_provider=write_token_provider,
+                        trigger_sources=trigger_sources,
                     )
                     if exec_res.rejected:
                         result.rejected_tools.append(tu.name)
@@ -784,6 +815,8 @@ async def handle_trigger(
         await _safe_ack(client, agent_id, trigger_id, "failed")
         return result
     finally:
+        if owns_write_client and write_client is not None:
+            await write_client.aclose()
         if set_thinking_status:
             await _best_effort_status(
                 client,
