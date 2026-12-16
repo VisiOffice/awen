@@ -1,0 +1,90 @@
+# Awen Hosted Agent Runtime (`workers/agent-runtime`)
+
+Executes hosted Awen AI agents (`profile.runtime == "hosted"`, `profile.enabled == true`) by consuming triggers from `awen-server`'s durable trigger inbox (`GET /v1/agents/me/triggers?wait=30`), running a provider-neutral tool loop, and posting replies or drafts back to Awen.
+
+## Architecture
+
+1. **Discovery (`GET /v1/runtime/agents`):** Periodically lists active, hosted, enabled agents (optionally scoped by `AWEN_WORKSPACE_ID`) using `Authorization: Bearer <AWEN_RUNTIME_SECRET>`.
+2. **Service impersonation (`X-Awen-Act-As`):** Every agent API call sends `Authorization: Bearer <AWEN_RUNTIME_SECRET>` + `X-Awen-Act-As: <agent_actor_id>`. No plaintext per-agent tokens are stored. Channel membership and audit logs (`"via hosted runtime"`) apply on every request.
+   - *v1 note:* `AWEN_RUNTIME_SECRET` is a single server-wide secret with workspace scope taken from the target agent actor; per-workspace rotatable secrets are planned as a follow-up.
+3. **Concurrent bounded polling:** Runs one `asyncio` long-poller per active hosted enabled agent and bounds concurrent model turns via `AWEN_RUNTIME_CONCURRENCY`.
+4. **Provider-pluggable tool loop:** Model IDs are provider-prefixed (`anthropic/<model>`, `openai/<model>`, `openai-compatible/<model>`, `fake/<scenario>`).
+   - Default model when `profile.model` is empty: `anthropic/claude-opus-5-5` (override via `AWEN_DEFAULT_MODEL`).
+   - Anthropic adapter uses the official `anthropic` SDK (`beta.messages.create` with `betas=["server-side-fallback-2026-07-01"]`, `fallbacks="default"`, ephemeral prompt caching on the byte-stable system prompt, `output_config={"effort": "medium"}`, full content block preservation including thinking blocks, and refusal handling before content inspection).
+   - OpenAI / OpenAI-compatible adapter is stubbed (`NotImplementedError`) for v1.
+5. **Tool policy & send mode:**
+   - Exposes and permits only tools in `profile.allowed_tools` (`null` = safe default: `read_messages`, `search`, `reply_in_thread`, `react`, `set_status`, `create_draft`; `[]` = deny all; opt-in tools include `post_message`, `start_jam`). Disallowed tool calls are rejected, logged, and returned with `is_error: true`.
+   - When `profile.send_mode == "draft"`, final replies (and any `reply_in_thread`/`post_message` tool call) create pending drafts via `POST /v1/agents/me/drafts` instead of posting directly.
+
+## Setup
+
+Requires Python 3.10+.
+
+```bash
+cd workers/agent-runtime
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -e ".[dev]"
+```
+
+Or with `uv`:
+
+```bash
+cd workers/agent-runtime
+uv venv .venv && uv pip install --python .venv/bin/python -e ".[dev]"
+```
+
+## Configuration (Environment Variables)
+
+| Variable | Default | Description |
+|---|---|---|
+| `AWEN_URL` | `http://127.0.0.1:8080` | Base URL of `awen-server` |
+| `AWEN_RUNTIME_SECRET` | *(required)* | Shared secret matching `awen-server`'s `AWEN_RUNTIME_SECRET` |
+| `ANTHROPIC_API_KEY` | *(from env / SDK)* | Anthropic API key for `anthropic/*` models |
+| `AWEN_DEFAULT_MODEL` | `anthropic/claude-opus-5-5` | Default model when an agent profile's `model` is unset |
+| `AWEN_WORKSPACE_ID` | `""` (all workspaces) | Optional workspace ID filter for `/v1/runtime/agents` |
+| `AWEN_RUNTIME_CONCURRENCY` | `4` | Maximum concurrent model turns across all agents |
+| `AWEN_RUNTIME_POLL_WAIT` | `30` | Long-poll wait duration in seconds (`0`–`60`) |
+| `AWEN_RUNTIME_DISCOVERY_INTERVAL` | `5.0` | Seconds between `/v1/runtime/agents` refreshes |
+| `AWEN_RUNTIME_MAX_ITERATIONS` | `8` | Max model/tool loop iterations per trigger |
+| `AWEN_RUNTIME_MAX_TOKENS` | `16000` | `max_tokens` passed to the model |
+| `AWEN_RUNTIME_MAX_CONTEXT_CHARS` | `16000` | Approximate character budget for thread/channel context |
+| `AWEN_RUNTIME_EFFORT` | `medium` | Anthropic `output_config.effort` setting |
+| `AWEN_RUNTIME_CHANNEL_RATE_LIMIT` | `20` | Max turns per channel per minute (`0` disables) |
+| `AWEN_RUNTIME_KILL_SWITCH` | `false` | Set `true` to pause all trigger execution |
+| `AWEN_OPENAI_BASE_URL` | `""` | Base URL for future `openai-compatible/*` provider |
+| `AWEN_RUNTIME_LOG_LEVEL` | `INFO` | Logging verbosity (`DEBUG`, `INFO`, `WARNING`, `ERROR`) |
+
+## Running with Claude
+
+1. Start `awen-server` with a runtime secret:
+
+```bash
+AWEN_RUNTIME_SECRET="replace-with-strong-random-secret" ./build/awen-server
+```
+
+2. Create a hosted agent (leaving `model` empty uses `anthropic/claude-opus-5-5`, or set `"model": "anthropic/claude-opus-5-5"` explicitly) and add it to a channel.
+
+3. Start the hosted agent runtime worker:
+
+```bash
+export AWEN_URL="http://127.0.0.1:8080"
+export AWEN_RUNTIME_SECRET="replace-with-strong-random-secret"
+export ANTHROPIC_API_KEY="sk-ant-..."
+
+python3 -m agent_runtime
+# or: python3 workers/agent-runtime/main.py
+```
+
+## Running Tests (Zero API Cost)
+
+Tests use the built-in `fake` provider (`fake/echo` and scripted scenarios) against a real running `build/awen-server` binary — no Anthropic API key is required or called.
+
+```bash
+# Build awen-server first from repo root:
+./scripts/odin.sh build server -collection:awen=packages -out:build/awen-server -extra-linker-flags:"-L/opt/homebrew/opt/libpq/lib"
+
+# Run pytest:
+cd workers/agent-runtime
+.venv/bin/python -m pytest -v
+```
