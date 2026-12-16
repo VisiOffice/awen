@@ -27,6 +27,10 @@ Commands:
   awen agents create <workspace_id> <handle> [display_name] [profile flags...]
   awen agents profile get <actor_id>
   awen agents profile set <actor_id> [profile flags...]
+  awen agents autonomy list <actor_id>
+  awen agents autonomy get <actor_id> <channel_id>
+  awen agents autonomy set <actor_id> <channel_id> <on_request|suggest|act>
+  awen agents autonomy clear <actor_id> <channel_id>
   awen agent listen [--wait <secs>] [--once] [--ack-done]
   awen agent ack <trigger_id> [done|failed]
   awen automations list <workspace_id> [agent_actor_id]
@@ -47,6 +51,10 @@ Commands:
   awen drafts list <channel_id>
   awen drafts send <draft_id> [edited_body...]
   awen drafts discard <draft_id>
+  awen suggestions create <channel_id> --summary <text> --action <text> [--thread <root_id>]
+  awen suggestions list <channel_id>
+  awen suggestions accept <suggestion_id>
+  awen suggestions dismiss <suggestion_id>
   awen import slack <workspace_id> <export_dir_or_zip>
   awen status <channel_id> <state> [detail...] [--thread <thread_root_id>]
   awen mcp                                     Start MCP JSON-RPC 2.0 server over stdio`)
@@ -290,6 +298,10 @@ main :: proc() {
 		emit_and_exit(st, body, err)
 	case "automations":
 		run_automations_cmd(client, args[1:])
+		return
+
+	case "suggestions":
+		run_suggestions_cmd(client, args[1:])
 		return
 
 	case:
