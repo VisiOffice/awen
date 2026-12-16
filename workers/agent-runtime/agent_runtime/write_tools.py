@@ -209,13 +209,29 @@ def _json_dumps(obj: Any) -> str:
     return json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
 
 
-def build_message_url(public_url: str, channel_id: str, message_id: str) -> str:
-    """Build a canonical Awen message link from `AWEN_PUBLIC_URL` + channel/message IDs."""
+def build_message_url(
+    public_url: str,
+    workspace_slug: str,
+    channel_name: str,
+    message_id: str,
+    thread_root_id: str = "",
+) -> str:
+    """Build the Awen web app's message link: `/<workspace-slug>/c/<channel-name>?msg=<id>[&thread=<root>]`.
+
+    This is the same URL the web app's "Copy link to message" produces. Returns "" when the
+    workspace slug or channel name is unknown, rather than a link that wouldn't open.
+    """
     base = public_url.strip().rstrip("/")
-    ch = quote(channel_id.strip(), safe="")
-    mid = quote(message_id.strip(), safe="")
-    path = f"/channels/{ch}/messages/{mid}"
-    return f"{base}{path}" if base else path
+    slug = workspace_slug.strip()
+    name = channel_name.strip()
+    mid = message_id.strip()
+    if not base or not slug or not name or not mid:
+        return ""
+    query = f"msg={quote(mid, safe='')}"
+    root = thread_root_id.strip()
+    if root and root != mid:
+        query += f"&thread={quote(root, safe='')}"
+    return f"{base}/{quote(slug, safe='')}/c/{quote(name, safe='')}?{query}"
 
 
 def _source_label(
@@ -235,6 +251,7 @@ def build_trigger_sources(
     delivery: dict[str, Any],
     public_url: str,
     *,
+    workspace_slug: str = "",
     actors_by_id: dict[str, dict[str, Any]] | None = None,
 ) -> list[dict[str, str]]:
     """Derive VisiWrite `sources` (`[{kind: "awen-message", url, label}]`) from a trigger delivery."""
@@ -252,7 +269,7 @@ def build_trigger_sources(
     seen: set[tuple[str, str]] = set()
     sources: list[dict[str, str]] = []
 
-    def _add(ch_id: str, msg_id: str, author_id: str = "") -> None:
+    def _add(ch_id: str, msg_id: str, author_id: str = "", thread_root_id: str = "") -> None:
         ch = ch_id.strip() or default_channel_id
         mid = msg_id.strip()
         if not ch or not mid:
@@ -271,7 +288,13 @@ def build_trigger_sources(
         sources.append(
             {
                 "kind": "awen-message",
-                "url": build_message_url(public_url, ch, mid),
+                "url": build_message_url(
+                    public_url,
+                    workspace_slug,
+                    channel_name if ch == default_channel_id else "",
+                    mid,
+                    thread_root_id,
+                ),
                 "label": _source_label(
                     channel_name=channel_name,
                     channel_id=ch,
@@ -290,6 +313,7 @@ def build_trigger_sources(
                     str(m.get("channel_id") or default_channel_id),
                     str(m.get("id") or ""),
                     str(m.get("author_id") or ""),
+                    str(m.get("thread_root_id") or ""),
                 )
 
     # 2. Single hydrated triggering message (mention, dm, thread_reply).
@@ -299,6 +323,7 @@ def build_trigger_sources(
             str(ctx_msg.get("channel_id") or default_channel_id),
             str(ctx_msg.get("id") or ""),
             str(ctx_msg.get("author_id") or ""),
+            str(ctx_msg.get("thread_root_id") or ""),
         )
 
     # 3. Explicit IDs on context / trigger.

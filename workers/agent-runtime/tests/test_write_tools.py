@@ -439,6 +439,9 @@ class MockAwenTokenServer:
                 if parsed.path == "/v1/agents/me/profile":
                     self._send_json(200, parent.profile)
                     return
+                if parsed.path == "/v1/me":
+                    self._send_json(200, {"actor": {"id": act_as}, "workspace": {"id": "ws_1", "slug": "acme"}})
+                    return
                 if parsed.path.endswith("/messages"):
                     self._send_json(200, {"messages": [], "has_more": False})
                     return
@@ -604,11 +607,11 @@ def test_editorial_rules_in_byte_stable_system_prompt() -> None:
 
 def test_build_trigger_sources_single_and_multi_message() -> None:
     single = _sample_delivery(channel_id="ch_eng", channel_name="engineering", message_id="msg_42")
-    sources = build_trigger_sources(single, PUBLIC_URL)
+    sources = build_trigger_sources(single, PUBLIC_URL, workspace_slug="acme")
     assert sources == [
         {
             "kind": "awen-message",
-            "url": "https://awen.example.com/channels/ch_eng/messages/msg_42",
+            "url": "https://awen.example.com/acme/c/engineering?msg=msg_42",
             "label": "#engineering — @alice",
         }
     ]
@@ -634,16 +637,16 @@ def test_build_trigger_sources_single_and_multi_message() -> None:
         "act_alice": {"id": "act_alice", "handle": "alice"},
         "act_bob": {"id": "act_bob", "handle": "bob"},
     }
-    multi_sources = build_trigger_sources(multi, PUBLIC_URL + "/", actors_by_id=actors)
+    multi_sources = build_trigger_sources(multi, PUBLIC_URL + "/", workspace_slug="acme", actors_by_id=actors)
     assert multi_sources == [
         {
             "kind": "awen-message",
-            "url": "https://awen.example.com/channels/ch_ops/messages/msg_1",
+            "url": "https://awen.example.com/acme/c/ops?msg=msg_1",
             "label": "#ops — @alice",
         },
         {
             "kind": "awen-message",
-            "url": "https://awen.example.com/channels/ch_ops/messages/msg_2",
+            "url": "https://awen.example.com/acme/c/ops?msg=msg_2",
             "label": "#ops — @bob",
         },
     ]
@@ -851,7 +854,7 @@ async def test_search_read_edit_happy_path_scopes_caching_and_sources(mock_write
         assert doc["history"][-1]["sources"] == [
             {
                 "kind": "awen-message",
-                "url": "https://awen.example.com/channels/ch_eng/messages/msg_42",
+                "url": "https://awen.example.com/acme/c/engineering?msg=msg_42",
                 "label": "#engineering — @alice",
             }
         ]
@@ -1235,7 +1238,7 @@ async def test_create_page_history_and_undo_own_vs_human_transactions(mock_write
         expected_sources = [
             {
                 "kind": "awen-message",
-                "url": "https://awen.example.com/channels/ch_eng/messages/msg_99",
+                "url": "https://awen.example.com/acme/c/engineering?msg=msg_99",
                 "label": "#engineering — @alice",
             }
         ]
@@ -1354,3 +1357,15 @@ async def test_write_tool_reports_clear_error_when_write_url_unconfigured() -> N
         )
     assert res.block.is_error is True
     assert "AWEN_WRITE_URL" in res.block.content
+
+
+def test_build_message_url_matches_web_copy_link() -> None:
+    from agent_runtime.write_tools import build_message_url
+
+    # Same shape as the web app's "Copy link to message": /<slug>/c/<channel>?msg=<id>[&thread=<root>]
+    assert build_message_url("https://a.example/", "acme", "eng ops", "m1") == "https://a.example/acme/c/eng%20ops?msg=m1"
+    assert build_message_url("https://a.example", "acme", "eng", "m2", "m1") == "https://a.example/acme/c/eng?msg=m2&thread=m1"
+    assert build_message_url("https://a.example", "acme", "eng", "m1", "m1") == "https://a.example/acme/c/eng?msg=m1"
+    # Unknown slug or channel: no link rather than a dead one.
+    assert build_message_url("https://a.example", "", "eng", "m1") == ""
+    assert build_message_url("https://a.example", "acme", "", "m1") == ""

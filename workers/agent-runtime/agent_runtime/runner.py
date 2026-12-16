@@ -41,6 +41,27 @@ EDITORIAL_RULES_PROMPT = (
 )
 
 
+# Workspace slugs are needed for message links and never change for a workspace id.
+_WORKSPACE_SLUGS: dict[str, str] = {}
+
+
+async def _workspace_slug(client: Any, agent_id: str, actor: dict[str, Any] | None) -> str:
+    """Best-effort workspace slug for the agent, cached per workspace id ("" if unavailable)."""
+    ws_id = str((actor or {}).get("workspace_id") or "")
+    if ws_id and ws_id in _WORKSPACE_SLUGS:
+        return _WORKSPACE_SLUGS[ws_id]
+    try:
+        me = await client.get_me(agent_id)
+    except Exception:  # noqa: BLE001 - links are optional; never fail a turn over them
+        return ""
+    ws = me.get("workspace") if isinstance(me, dict) else None
+    slug = str((ws or {}).get("slug") or "")
+    key = ws_id or str((ws or {}).get("id") or "")
+    if slug and key:
+        _WORKSPACE_SLUGS[key] = slug
+    return slug
+
+
 @dataclass
 class TurnResult:
     trigger_id: str
@@ -613,6 +634,7 @@ async def handle_trigger(
         trigger_sources = build_trigger_sources(
             delivery,
             config.effective_public_url,
+            workspace_slug=await _workspace_slug(client, agent_id, actor),
             actors_by_id=actors_by_id,
         )
 
