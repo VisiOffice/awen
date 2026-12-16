@@ -225,6 +225,9 @@ new_dm_clear_selected :: proc(app: ^Desktop_App) {
 }
 
 submit_spawn_agent :: proc(app: ^Desktop_App) -> bool {
+	if app.right_panel == .Spawn_Agent {
+		return submit_spawn_agent_full(app)
+	}
 	sync.mutex_lock(&app.client_state.mu)
 	is_human := !app.client_state.has_me || app.client_state.me.kind == "human"
 	sync.mutex_unlock(&app.client_state.mu)
@@ -419,6 +422,19 @@ build_admin_panel :: proc(app: ^Desktop_App, c: ^Builder_Cursor, x, y, w, h: f32
 	}
 	agents := collect_workspace_agents(app.client_state.actors[:], context.temp_allocator)
 	acc_url := strings.clone(app.client_state.accounts_console_url, context.temp_allocator)
+	paused_copy := make(map[string]bool, len(app.client_state.paused_agent_ids) + 1, context.temp_allocator)
+	for k, v in app.client_state.paused_agent_ids {
+		if v {
+			paused_copy[k] = true
+		}
+	}
+	working_copy := make(map[string]bool, len(agents) + 1, context.temp_allocator)
+	now_ag_ts := protocol.now_unix()
+	for ag in agents {
+		if _, is_work := client.agent_live_status_locked(&app.client_state, ag.id, "", now_ag_ts); is_work {
+			working_copy[ag.id] = true
+		}
+	}
 	sync.mutex_unlock(&app.client_state.mu)
 
 	active_agents := 0
@@ -504,12 +520,20 @@ build_admin_panel :: proc(app: ^Desktop_App, c: ^Builder_Cursor, x, y, w, h: f32
 			cur_y += card_h + 12
 		}
 
-		// 2. Inline Spawn AI Agent form (humans only).
+		// 2. Inline Spawn AI Agent form (humans only) + "Configure Role & Channels…" full form trigger.
 		if is_human {
 			form_h: f32 = 196
 			add_rect(app, c, ID_AGENT_FORM_CARD, "admin.spawn_card", {x + pad, cur_y, iw, form_h}, t.bg_card, t.border, 1, 9)
-			add_label(app, c, ID_AGENT_FORM_TITLE, "admin.spawn_title", "Spawn AI Agent", {x + pad + cpad, cur_y + 10, ciw, 20}, {
+			add_label(app, c, ID_AGENT_FORM_TITLE, "admin.spawn_title", "Spawn AI Agent", {x + pad + cpad, cur_y + 10, ciw - 134, 20}, {
 				box = .None, color = t.text_primary, font_size = 13, align = .Left, valign = .Middle, inset = 0,
+			})
+			add_button(app, c, ID_SPAWN_OPEN_FULL_BTN, "admin.spawn_full", "Role & Channels…", {x + pad + cpad + ciw - 128, cur_y + 8, 128, 24}, {
+				fill          = t.bg_surface,
+				hover         = t.bg_hover,
+				border        = t.accent,
+				text          = t.accent_hover,
+				corner_radius = 6,
+				font_size     = 11,
 			})
 			add_label(app, c, ID_AGENT_HANDLE_LBL, "admin.handle_label", "Handle", {x + pad + cpad, cur_y + 33, ciw, 16}, {
 				box = .None, color = t.text_secondary, font_size = 11, align = .Left, valign = .Middle, inset = 0,
@@ -558,15 +582,17 @@ build_admin_panel :: proc(app: ^Desktop_App, c: ^Builder_Cursor, x, y, w, h: f32
 				app.admin_agent_count += 1
 
 				is_active := ag.status == "active"
-				can_revoke := is_active && has_me && is_human && (is_admin || ag.owner_actor_id == me.id)
+				is_paused := is_active && paused_copy[ag.id]
+				is_working := is_active && !is_paused && working_copy[ag.id]
+				can_manage := can_manage_agent(me, has_me, cur_ws, ag)
 
 				row_h: f32 = 56
 				add_rect(app, c, ID_ADMIN_AGENT_CARD_BASE + dagda.Object_Id(idx), "admin.agent_card", {x + pad, cur_y, iw, row_h}, t.bg_card, t.border, 1, 8)
 
-				// Right-aligned buttons (DM + Revoke for active agents).
+				// Right-aligned buttons (DM + Settings + Revoke for active agents).
 				right_rx := x + pad + iw - 10
-				if can_revoke {
-					rev_w: f32 = 56
+				if can_manage {
+					rev_w: f32 = 52
 					right_rx -= rev_w
 					add_button(app, c, ID_ADMIN_AGENT_REVOKE_BASE + dagda.Object_Id(idx), "admin.agent_revoke", "Revoke", {right_rx, cur_y + 15, rev_w, 26}, {
 						fill          = t.bg_surface,
@@ -576,10 +602,21 @@ build_admin_panel :: proc(app: ^Desktop_App, c: ^Builder_Cursor, x, y, w, h: f32
 						corner_radius = 6,
 						font_size     = 11,
 					})
-					right_rx -= 6
+					right_rx -= 5
+					set_w: f32 = 56
+					right_rx -= set_w
+					add_button(app, c, ID_ADMIN_AGENT_SETTINGS_BASE + dagda.Object_Id(idx), "admin.agent_settings", "Settings", {right_rx, cur_y + 15, set_w, 26}, {
+						fill          = t.bg_surface,
+						hover         = t.bg_hover,
+						border        = t.border,
+						text          = t.text_primary,
+						corner_radius = 6,
+						font_size     = 11,
+					})
+					right_rx -= 5
 				}
 				if is_active {
-					dm_w: f32 = 36
+					dm_w: f32 = 34
 					right_rx -= dm_w
 					add_button(app, c, ID_ADMIN_AGENT_DM_BASE + dagda.Object_Id(idx), "admin.agent_dm", "DM", {right_rx, cur_y + 15, dm_w, 26}, {
 						fill          = t.bg_surface,
@@ -589,23 +626,24 @@ build_admin_panel :: proc(app: ^Desktop_App, c: ^Builder_Cursor, x, y, w, h: f32
 						corner_radius = 6,
 						font_size     = 11,
 					})
-					right_rx -= 8
+					right_rx -= 6
 				}
 
-				text_x := x + pad + 12
-				text_w := max(right_rx - text_x, 80)
-				max_chars := max(int(text_w / 7), 12)
+				text_x := x + pad + 10
+				text_w := max(right_rx - text_x, 72)
+				max_chars := max(int(text_w / 7), 10)
 				dname := ag.display_name if ag.display_name != "" else ag.handle
 				name_s := fmt.bprintf(app.admin_agent_name_bufs[idx][:], "%s", truncate_preview(dname, max_chars))
-				status_word := "Active" if is_active else "Revoked"
+				status_word := "Revoked" if !is_active else (is_paused ? "Paused" : (is_working ? "Working" : "Active"))
+				status_col := t.text_muted if !is_active else (t.amber_star if is_paused else (t.accent_hover if is_working else t.online_green))
 				meta_raw := fmt.tprintf("@%s · %s", ag.handle, status_word)
 				meta_s := fmt.bprintf(app.admin_agent_meta_bufs[idx][:], "%s", truncate_preview(meta_raw, max_chars + 4))
 
-				add_label(app, c, ID_ADMIN_AGENT_NAME_BASE + dagda.Object_Id(idx), "admin.agent_name", name_s, {text_x, cur_y + 8, text_w, 20}, {
-					box = .None, color = is_active ? t.text_primary : t.text_muted, font_size = 13, align = .Left, valign = .Middle, inset = 0,
+				add_button(app, c, ID_ADMIN_AGENT_INSPECT_BASE + dagda.Object_Id(idx), "admin.agent_name", name_s, {text_x, cur_y + 6, text_w, 22}, {
+					fill = {0, 0, 0, 0}, hover = t.bg_hover, border = {0, 0, 0, 0}, text = is_active ? t.text_primary : t.text_muted, corner_radius = 5, font_size = 13, align = .Left, inset = 2,
 				})
-				add_label(app, c, ID_ADMIN_AGENT_META_BASE + dagda.Object_Id(idx), "admin.agent_meta", meta_s, {text_x, cur_y + 29, text_w, 18}, {
-					box = .None, color = is_active ? t.online_green : t.text_muted, font_size = 11, align = .Left, valign = .Middle, inset = 0,
+				add_label(app, c, ID_ADMIN_AGENT_META_BASE + dagda.Object_Id(idx), "admin.agent_meta", meta_s, {text_x + 2, cur_y + 29, text_w - 2, 18}, {
+					box = .None, color = status_col, font_size = 11, align = .Left, valign = .Middle, inset = 0,
 				})
 
 				cur_y += row_h + 8

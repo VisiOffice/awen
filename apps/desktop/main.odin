@@ -786,6 +786,11 @@ on_handle :: proc(ud: rawptr, id: dagda.Object_Id, action: dagda.Action) -> bool
 		return true
 	}
 
+	// #59 Agents: draft cards, suggestion cards, spawn, profile, settings & automations
+	if handle_agent_panels_click(app, id) {
+		return true
+	}
+
 	return false
 }
 
@@ -920,6 +925,11 @@ on_action :: proc(ud: rawptr, inv: sdlhost.Action_Invocation) -> bool {
 		if cancel_editing_message(app) {
 			return true
 		}
+		if app.agents.editing_draft_id != "" {
+			app.agents.editing_draft_id = ""
+			app.agents.draft_edit_text = ""
+			return true
+		}
 		if app.hdr.right_is_overlay && app.right_panel != .None {
 			app.right_panel = .None
 			return true
@@ -1019,6 +1029,11 @@ on_key :: proc(ud: rawptr, key: sdlhost.Key, mods: sdlhost.Key_Mods, repeat: boo
 			return true
 		}
 		if cancel_editing_message(app) {
+			return true
+		}
+		if app.agents.editing_draft_id != "" {
+			app.agents.editing_draft_id = ""
+			app.agents.draft_edit_text = ""
 			return true
 		}
 		if app.hdr.right_is_overlay && app.right_panel != .None {
@@ -1130,6 +1145,10 @@ on_text_before_commit :: proc(ud: rawptr, prop: sdlhost.Text_Edit_Proposal) -> s
 	}
 	// #45 Notifications Preferences v2
 	if dec, handled := handle_preferences_text_before_commit(app, prop); handled {
+		return dec
+	}
+	// #59 Agents
+	if dec, handled := handle_agent_panels_before_commit(app, prop); handled {
 		return dec
 	}
 	// #34 Search, Schedule, Forward & Drafts
@@ -1246,6 +1265,10 @@ on_text_commit :: proc(ud: rawptr, id: dagda.Object_Id, new_text: string) -> boo
 	}
 	// #45 Notifications Preferences v2
 	if handle_preferences_text_commit(app, id, new_text) {
+		return true
+	}
+	// #59 Agents
+	if handle_agent_panels_text_commit(app, id, new_text) {
 		return true
 	}
 	return false
@@ -1708,6 +1731,8 @@ main :: proc() {
 	app.pending_attachments = make([dynamic]Pending_Attachment)
 	// #36 Admin Tabs & Custom Emoji
 	admin_ext_init(app)
+	// #59 Agents
+	agents_ui_init(app)
 	app.next_image_id = 100
 	// #34 Search, Schedule, Forward & Drafts
 	init_schedule_forward_drafts(app)
@@ -1722,6 +1747,7 @@ main :: proc() {
 		_ = load_preferences_from_disk(app)
 	}
 	defer {
+		agents_ui_destroy(app)
 		admin_ext_destroy(app)
 		destroy_schedule_forward_drafts(app)
 		destroy_attachment_state(app)
@@ -1820,8 +1846,24 @@ main :: proc() {
 		ID_FWD_NOTE_FLD,
 		// #45 Notifications Preferences v2
 		ID_PREFS_NOTIF_KEYWORDS_FLD,
+		// #59 Agents
+		ID_DRAFT_EDIT_FLD,
+		ID_SPAWN_INSTR_FLD,
+		ID_AG_SET_INSTR_FLD,
+		ID_AG_SET_MODEL_FLD,
+		ID_AG_SET_BUDGET_FLD,
+		ID_AG_SET_AUTO_SCHED_FLD,
+		ID_AG_SET_AUTO_TZ_FLD,
+		ID_AG_SET_AUTO_PROMPT_FLD,
 	}
-	app.multiline_targets = {ID_COMPOSER_FIELD, ID_THREAD_FIELD}
+	app.multiline_targets = {
+		ID_COMPOSER_FIELD,
+		ID_THREAD_FIELD,
+		ID_DRAFT_EDIT_FLD,
+		ID_SPAWN_INSTR_FLD,
+		ID_AG_SET_INSTR_FLD,
+		ID_AG_SET_AUTO_PROMPT_FLD,
+	}
 	init_desktop_field_styles(app)
 	app.placeholders = {
 		{id = ID_SIGNIN_SERVER_FLD, text = "https://chat.visioffice.app"},
@@ -1850,6 +1892,15 @@ main :: proc() {
 		{id = ID_FWD_NOTE_FLD,      text = "Add a note (optional)…"},
 		// #45 Notifications Preferences v2
 		{id = ID_PREFS_NOTIF_KEYWORDS_FLD, text = "outage, invoice, deploy"},
+		// #59 Agents
+		{id = ID_DRAFT_EDIT_FLD,         text = "Edit agent draft…"},
+		{id = ID_SPAWN_INSTR_FLD,        text = "Describe the agent's role and guidelines…"},
+		{id = ID_AG_SET_INSTR_FLD,       text = "Describe the agent's role and instructions…"},
+		{id = ID_AG_SET_MODEL_FLD,       text = "anthropic/claude-opus-5-5"},
+		{id = ID_AG_SET_BUDGET_FLD,      text = "Unlimited"},
+		{id = ID_AG_SET_AUTO_SCHED_FLD,  text = "0 9 * * 1-5"},
+		{id = ID_AG_SET_AUTO_TZ_FLD,     text = "UTC"},
+		{id = ID_AG_SET_AUTO_PROMPT_FLD, text = "Summarize yesterday's updates…"},
 	}
 	app.url_schemes = {URL_SCHEME}
 	// #40 Unified Composer: initialize seamless composer field colors & placeholder color

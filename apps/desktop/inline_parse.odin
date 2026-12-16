@@ -415,11 +415,26 @@ refresh_composer_autocomplete :: proc(app: ^Desktop_App) {
 			if app.ac_count >= MAX_POPOVER_ITEMS {
 				break
 			}
+			if a.status == "revoked" {
+				continue
+			}
 			lh := strings.to_lower(a.handle, context.temp_allocator)
 			ld := strings.to_lower(a.display_name, context.temp_allocator)
 			if q == "" || strings.has_prefix(lh, q) || strings.contains(ld, q) {
-				tag := " [agent]" if a.kind == "agent" else ""
-				_ = fmt.bprintf(app.ac_labels[app.ac_count][:], "@%s  %s%s", a.handle, a.display_name, tag)
+				if a.kind == "agent" {
+					paused_s := " [Paused]" if app.client_state.paused_agent_ids[a.id] else ""
+					role_line := ""
+					if prof, ok := app.client_state.agent_profiles_by_id[a.id]; ok {
+						role_line = client.get_agent_role_summary(prof.instructions, 38, context.temp_allocator)
+					}
+					if role_line != "" {
+						_ = fmt.bprintf(app.ac_labels[app.ac_count][:], "@%s  %s [AI]%s — %s", a.handle, a.display_name, paused_s, role_line)
+					} else {
+						_ = fmt.bprintf(app.ac_labels[app.ac_count][:], "@%s  %s [AI]%s", a.handle, a.display_name, paused_s)
+					}
+				} else {
+					_ = fmt.bprintf(app.ac_labels[app.ac_count][:], "@%s  %s", a.handle, a.display_name)
+				}
 				_ = fmt.bprintf(app.ac_inserts[app.ac_count][:], "@%s ", a.handle)
 				app.ac_count += 1
 			}

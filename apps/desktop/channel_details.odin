@@ -665,6 +665,24 @@ build_channel_details_panel :: proc(app: ^Desktop_App, c: ^Builder_Cursor, x, y,
 			online_copy[k] = true
 		}
 	}
+	// #59 Agents: snapshot paused agents and active live status in this channel for the Agents members group.
+	paused_copy := make(map[string]bool, len(app.client_state.paused_agent_ids) + 1, context.temp_allocator)
+	for k, v in app.client_state.paused_agent_ids {
+		if v {
+			paused_copy[k] = true
+		}
+	}
+	live_ag_state := make(map[string]string, 8, context.temp_allocator)
+	if has_active {
+		now_ts := protocol.now_unix()
+		if stlist, has_st := app.client_state.agent_statuses_by_channel[active_ch.id]; has_st {
+			for ast in stlist {
+				if ast.state != "" && ast.state != "idle" && (ast.expires_at == 0 || ast.expires_at > now_ts) && !paused_copy[ast.actor_id] {
+					live_ag_state[ast.actor_id] = strings.clone(ast.state, context.temp_allocator)
+				}
+			}
+		}
+	}
 	sync.mutex_unlock(&app.client_state.mu)
 
 	if !has_active {
@@ -876,26 +894,47 @@ build_channel_details_panel :: proc(app: ^Desktop_App, c: ^Builder_Cursor, x, y,
 		}
 	}
 
-	// 3b. Current Members List.
+	// 3b. Current Members List — grouped into People and Agents (#59 Agents).
 	app.ch_det.vis_count = 0
+	app.agents.ch_agent_count = 0
 	if len(members_snap) == 0 {
 		empty_s := "Loading members…" if members_loading else "No members found."
 		add_label(app, c, ID_CH_DET_MEM_EMPTY_LBL, "ch_det.members_empty", empty_s, {x + pad + 2, cur_y, iw - 4, 22}, {
 			box = .None, color = t.text_muted, font_size = 12, align = .Left, valign = .Middle, inset = 0,
 		})
 	} else {
+		human_indices := make([dynamic]int, 0, len(members_snap), context.temp_allocator)
+		agent_indices := make([dynamic]int, 0, len(members_snap), context.temp_allocator)
+		for &m, mi in members_snap {
+			if member_entry_kind(&m) == "agent" {
+				append(&agent_indices, mi)
+			} else {
+				append(&human_indices, mi)
+			}
+		}
+
 		row_h: f32 = 44
 		rendered := 0
-		for &m in members_snap {
+
+		// People group (show sub-header when channel also has Agents).
+		if len(human_indices) > 0 && len(agent_indices) > 0 && cur_y + 18 <= members_bottom {
+			phdr := fmt.bprintf(app.agents.ch_people_hdr_buf[:], "PEOPLE (%d)", len(human_indices))
+			add_label(app, c, ID_CH_DET_PEOPLE_HDR, "ch_det.people_hdr", phdr, {x + pad + 2, cur_y, iw - 4, 16}, {
+				box = .None, color = t.text_muted, font_size = 10, align = .Left, valign = .Middle, inset = 0,
+			})
+			cur_y += 18
+		}
+
+		for mi in human_indices {
 			if app.ch_det.vis_count >= MAX_CH_DET_VISIBLE_ROWS || cur_y + row_h > members_bottom {
 				break
 			}
+			m := &members_snap[mi]
 			slot := app.ch_det.vis_count
-			mid := member_entry_id(&m)
-			mhandle := member_entry_handle(&m)
-			mname := member_entry_name(&m)
-			mkind := member_entry_kind(&m)
-			mrole := member_entry_role(&m)
+			mid := member_entry_id(m)
+			mhandle := member_entry_handle(m)
+			mname := member_entry_name(m)
+			mrole := member_entry_role(m)
 
 			app.ch_det.vis_actor_lens[slot] = ch_det_store_buf(app.ch_det.vis_actor_ids[slot][:], mid)
 			app.ch_det.vis_handle_lens[slot] = ch_det_store_buf(app.ch_det.vis_handles[slot][:], mhandle)
@@ -929,9 +968,8 @@ build_channel_details_panel :: proc(app: ^Desktop_App, c: ^Builder_Cursor, x, y,
 			name_raw := fmt.tprintf("%s%s", disp, " (you)" if is_self else "")
 			name_s := fmt.bprintf(app.ch_det.vis_name_bufs[slot][:], "%s", truncate_preview(name_raw, max_chars))
 
-			kind_tag := " · Agent" if mkind == "agent" else ""
 			role_tag := fmt.tprintf(" · %s", mrole) if (mrole == "owner" || mrole == "admin") else ""
-			meta_raw := fmt.tprintf("@%s%s%s", mhandle, kind_tag, role_tag)
+			meta_raw := fmt.tprintf("@%s%s", mhandle, role_tag)
 			meta_s := fmt.bprintf(app.ch_det.vis_meta_bufs[slot][:], "%s", truncate_preview(meta_raw, max_chars + 4))
 			is_online := online_copy[mid]
 
@@ -940,6 +978,82 @@ build_channel_details_panel :: proc(app: ^Desktop_App, c: ^Builder_Cursor, x, y,
 			})
 			add_label(app, c, ID_CH_DET_MEM_META_BASE + dagda.Object_Id(slot), "ch_det.member_meta", meta_s, {text_x, cur_y + 23, text_w, 16}, {
 				box = .None, color = is_online ? t.online_green : t.text_muted, font_size = 11, align = .Left, valign = .Middle, inset = 0,
+			})
+			cur_y += row_h + 6
+		}
+
+		// Agents group with Paused / Working state and clickable profile inspection.
+		if len(agent_indices) > 0 && cur_y + 18 <= members_bottom {
+			ahdr := fmt.bprintf(app.agents.ch_agents_hdr_buf[:], "AGENTS (%d)", len(agent_indices))
+			add_label(app, c, ID_CH_DET_AGENTS_HDR, "ch_det.agents_hdr", ahdr, {x + pad + 2, cur_y, iw - 4, 16}, {
+				box = .None, color = t.accent_hover, font_size = 10, align = .Left, valign = .Middle, inset = 0,
+			})
+			cur_y += 18
+		}
+		for mi in agent_indices {
+			if app.ch_det.vis_count >= MAX_CH_DET_VISIBLE_ROWS || cur_y + row_h > members_bottom {
+				break
+			}
+			m := &members_snap[mi]
+			slot := app.ch_det.vis_count
+			mid := member_entry_id(m)
+			mhandle := member_entry_handle(m)
+			mname := member_entry_name(m)
+
+			app.ch_det.vis_actor_lens[slot] = ch_det_store_buf(app.ch_det.vis_actor_ids[slot][:], mid)
+			app.ch_det.vis_handle_lens[slot] = ch_det_store_buf(app.ch_det.vis_handles[slot][:], mhandle)
+			app.ch_det.vis_count += 1
+			rendered += 1
+
+			ag_slot := app.agents.ch_agent_count
+			if ag_slot < MAX_CH_DET_VISIBLE_ROWS {
+				app.agents.ch_agent_lens[ag_slot] = ch_det_store_buf(app.agents.ch_agent_ids[ag_slot][:], mid)
+				app.agents.ch_agent_count += 1
+			}
+
+			can_rem := can_remove_channel_member(active_ch.kind, mid, me, has_me, is_ws_admin, my_ch_role)
+			add_rect(app, c, ID_CH_DET_MEM_CARD_BASE + dagda.Object_Id(slot), "ch_det.member_card", {x + pad, cur_y, iw, row_h}, t.bg_card, t.border, 1, 8)
+
+			right_rx := x + pad + iw - 10
+			if can_rem {
+				rem_w: f32 = 58
+				right_rx -= rem_w
+				add_button(app, c, ID_CH_DET_MEM_REMOVE_BASE + dagda.Object_Id(slot), "ch_det.member_remove", "Remove", {right_rx, cur_y + 10, rem_w, 24}, {
+					fill          = t.bg_surface,
+					hover         = t.bg_hover,
+					border        = t.danger,
+					text          = t.danger,
+					corner_radius = 6,
+					font_size     = 11,
+				})
+				right_rx -= 6
+			}
+
+			text_x := x + pad + 10
+			text_w := max(right_rx - text_x, 80)
+			max_chars := max(int(text_w / 7), 12)
+			disp := mname if mname != "" else mhandle
+			name_raw := fmt.tprintf("%s [AI]", disp)
+			name_s := fmt.bprintf(app.ch_det.vis_name_bufs[slot][:], "%s", truncate_preview(name_raw, max_chars))
+
+			is_paused := paused_copy[mid]
+			work_state, is_working := live_ag_state[mid]
+			state_tag := "Paused" if is_paused else (fmt.tprintf("Working (%s)", work_state) if is_working else "Active")
+			state_col := t.amber_star if is_paused else (t.accent_hover if is_working else t.online_green)
+			meta_raw := fmt.tprintf("@%s · %s", mhandle, state_tag)
+			meta_s := fmt.bprintf(app.ch_det.vis_meta_bufs[slot][:], "%s", truncate_preview(meta_raw, max_chars + 4))
+
+			if ag_slot < MAX_CH_DET_VISIBLE_ROWS {
+				add_button(app, c, ID_CH_DET_AGENT_INSPECT_BASE + dagda.Object_Id(ag_slot), "ch_det.agent_inspect", name_s, {text_x, cur_y + 3, text_w, 20}, {
+					fill = {0, 0, 0, 0}, hover = t.bg_hover, border = {0, 0, 0, 0}, text = t.text_primary, corner_radius = 5, font_size = 12, align = .Left, inset = 2,
+				})
+			} else {
+				add_label(app, c, ID_CH_DET_MEM_NAME_BASE + dagda.Object_Id(slot), "ch_det.member_name", name_s, {text_x + 2, cur_y + 5, text_w - 2, 18}, {
+					box = .None, color = t.text_primary, font_size = 12, align = .Left, valign = .Middle, inset = 0,
+				})
+			}
+			add_label(app, c, ID_CH_DET_MEM_META_BASE + dagda.Object_Id(slot), "ch_det.member_meta", meta_s, {text_x + 2, cur_y + 23, text_w - 2, 16}, {
+				box = .None, color = state_col, font_size = 11, align = .Left, valign = .Middle, inset = 0,
 			})
 			cur_y += row_h + 6
 		}
