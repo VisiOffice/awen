@@ -4,6 +4,7 @@ package server
 import "core:encoding/base64"
 import "core:encoding/json"
 import "core:fmt"
+import "core:mem"
 import "core:net"
 import "core:os"
 import "core:strings"
@@ -219,12 +220,30 @@ test_accounts_agent_link_profile_crud_and_rbac :: proc(t: ^testing.T) {
 	testing.expect(t, !has_init, "default accounts_agent_id should be nil")
 	testing.expect(t, strings.contains(body, `"accounts_agent_id":null`), "unlinked profile should serialize null")
 
-	// 2. Owner sets accounts_agent_id via PATCH.
-	st, body, ok = test_http_call(
+	// 2. Non-admin owner CANNOT set accounts_agent_id via PATCH (403), but CAN still update other fields.
+	st, _, ok = test_http_call(
 		p,
 		"PATCH",
 		fmt.tprintf("/v1/agents/%s/profile", ag.actor.id),
 		owner_tok,
+		`{"accounts_agent_id":"agt_acc_001"}`,
+	)
+	testing.expect(t, ok && st == 403)
+	st, _, ok = test_http_call(
+		p,
+		"PATCH",
+		fmt.tprintf("/v1/agents/%s/profile", ag.actor.id),
+		owner_tok,
+		`{"instructions":"Stay helpful"}`,
+	)
+	testing.expect(t, ok && st == 200)
+
+	// 2b. Workspace admin CAN set accounts_agent_id via PATCH.
+	st, body, ok = test_http_call(
+		p,
+		"PATCH",
+		fmt.tprintf("/v1/agents/%s/profile", ag.actor.id),
+		admin_tok,
 		`{"accounts_agent_id":"agt_acc_001"}`,
 	)
 	testing.expect(t, ok && st == 200)
@@ -245,7 +264,11 @@ test_accounts_agent_link_profile_crud_and_rbac :: proc(t: ^testing.T) {
 	testing.expect(t, ok && st == 200)
 	testing.expect(t, strings.contains(body, `"accounts_agent_id":"agt_acc_001"`))
 
-	// 4. Non-owner regular member and agent itself cannot PATCH accounts_agent_id (403).
+	// 4. Non-admin owner, non-owner regular member, and agent itself cannot PATCH or clear accounts_agent_id (403).
+	st, _, ok = test_http_call(p, "PATCH", fmt.tprintf("/v1/agents/%s/profile", ag.actor.id), owner_tok, `{"accounts_agent_id":"agt_owner_hijack"}`)
+	testing.expect(t, ok && st == 403)
+	st, _, ok = test_http_call(p, "PATCH", fmt.tprintf("/v1/agents/%s/profile", ag.actor.id), owner_tok, `{"accounts_agent_id":null}`)
+	testing.expect(t, ok && st == 403)
 	st, _, ok = test_http_call(p, "PATCH", fmt.tprintf("/v1/agents/%s/profile", ag.actor.id), other_tok, `{"accounts_agent_id":"agt_hijack"}`)
 	testing.expect(t, ok && st == 403)
 	st, _, ok = test_http_call(p, "PATCH", fmt.tprintf("/v1/agents/%s/profile", ag.actor.id), ag.token, `{"accounts_agent_id":"agt_self"}`)
@@ -260,25 +283,42 @@ test_accounts_agent_link_profile_crud_and_rbac :: proc(t: ^testing.T) {
 	testing.expect(t, has_aid3 && aid3 == "agt_acc_002")
 
 	// 6. Validation rejects invalid characters or non-string.
-	st, _, ok = test_http_call(p, "PATCH", fmt.tprintf("/v1/agents/%s/profile", ag.actor.id), owner_tok, `{"accounts_agent_id":"bad id with space"}`)
+	st, _, ok = test_http_call(p, "PATCH", fmt.tprintf("/v1/agents/%s/profile", ag.actor.id), admin_tok, `{"accounts_agent_id":"bad id with space"}`)
 	testing.expect(t, ok && st == 400)
-	st, _, ok = test_http_call(p, "PATCH", fmt.tprintf("/v1/agents/%s/profile", ag.actor.id), owner_tok, `{"accounts_agent_id":123}`)
+	st, _, ok = test_http_call(p, "PATCH", fmt.tprintf("/v1/agents/%s/profile", ag.actor.id), admin_tok, `{"accounts_agent_id":123}`)
 	testing.expect(t, ok && st == 400)
 
-	// 7. Unlinking with null clears accounts_agent_id back to nil.
-	st, body, ok = test_http_call(p, "PATCH", fmt.tprintf("/v1/agents/%s/profile", ag.actor.id), owner_tok, `{"accounts_agent_id":null}`)
+	// 7. Unlinking with null as workspace admin clears accounts_agent_id back to nil.
+	st, body, ok = test_http_call(p, "PATCH", fmt.tprintf("/v1/agents/%s/profile", ag.actor.id), admin_tok, `{"accounts_agent_id":null}`)
 	testing.expect(t, ok && st == 200)
 	prof4: protocol.Agent_Profile
 	testing.expect(t, json.unmarshal(transmute([]byte)body, &prof4, allocator = context.temp_allocator) == nil)
 	_, has_aid4 := prof4.accounts_agent_id.?
 	testing.expect(t, !has_aid4)
 
-	// 8. Creating an agent with accounts_agent_id directly works.
-	st, body, ok = test_http_call(
+	// 8. Creating an agent with accounts_agent_id directly is restricted to workspace admins (403 for non-admin).
+	st, _, ok = test_http_call(
 		p,
 		"POST",
 		fmt.tprintf("/v1/workspaces/%s/agents", ws_id),
 		owner_tok,
+		`{"handle":"hijackbot","display_name":"Hijack Bot","accounts_agent_id":"agt_direct_9"}`,
+	)
+	testing.expect(t, ok && st == 403)
+	st, _, ok = test_http_call(
+		p,
+		"POST",
+		fmt.tprintf("/v1/workspaces/%s/agents", ws_id),
+		owner_tok,
+		`{"handle":"hijackbot2","display_name":"Hijack Bot 2","profile":{"accounts_agent_id":"agt_direct_9"}}`,
+	)
+	testing.expect(t, ok && st == 403)
+
+	st, body, ok = test_http_call(
+		p,
+		"POST",
+		fmt.tprintf("/v1/workspaces/%s/agents", ws_id),
+		admin_tok,
 		`{"handle":"directbot","display_name":"Direct Bot","accounts_agent_id":"agt_direct_9"}`,
 	)
 	testing.expect(t, ok && st == 201)
@@ -352,6 +392,7 @@ test_accounts_write_token_ctx_channel_intersection_dm_group_dm_and_scheduled :: 
 	// Create channels:
 	//   #general (public): Alice, Bob, @wiki
 	//   #eng (private): Alice, @wiki (Bob NOT in it)
+	//   #exec (private): Alice, @wiki (Bob NOT in it — tests cross-private-channel isolation!)
 	//   #design (private): Alice, Bob (@wiki NOT in it)
 	//   #ops (private): Bob, @wiki (Alice NOT in it)
 	//   #pub-unjoined (public): Alice, @wiki explicit members (Bob NOT in channel_members)
@@ -362,6 +403,11 @@ test_accounts_write_token_ctx_channel_intersection_dm_group_dm_and_scheduled :: 
 	eng_ch, _, ch_err := store_create_channel(&srv.store, alice, ws_id, "private", "eng", "Engineering")
 	testing.expect_value(t, ch_err, "")
 	_, add_err = store_add_member(&srv.store, alice, eng_ch.id, ag.actor.id, "member")
+	testing.expect_value(t, add_err, "")
+
+	exec_ch, _, ch_err_exec := store_create_channel(&srv.store, alice, ws_id, "private", "exec", "Executive")
+	testing.expect_value(t, ch_err_exec, "")
+	_, add_err = store_add_member(&srv.store, alice, exec_ch.id, ag.actor.id, "member")
 	testing.expect_value(t, add_err, "")
 
 	design_ch, _, ch_err2 := store_create_channel(&srv.store, alice, ws_id, "private", "design", "Design")
@@ -449,11 +495,12 @@ test_accounts_write_token_ctx_channel_intersection_dm_group_dm_and_scheduled :: 
 	}
 
 	Accounts_Req_Parsed :: struct {
-		agent_id: string `json:"agent_id"`,
-		audience: string `json:"audience"`,
-		scope:    string `json:"scope"`,
-		sub:      string `json:"sub"`,
-		ctx:      struct {
+		agent_id:        string `json:"agent_id"`,
+		organisation_id: string `json:"organisation_id"`,
+		audience:        string `json:"audience"`,
+		scope:           string `json:"scope"`,
+		sub:             string `json:"sub"`,
+		ctx:             struct {
 			channels: []string `json:"channels"`,
 			personal: bool     `json:"personal"`,
 			mode:     string   `json:"mode"`,
@@ -469,7 +516,8 @@ test_accounts_write_token_ctx_channel_intersection_dm_group_dm_and_scheduled :: 
 		return false
 	}
 
-	// --- Case A: Channel trigger intersection (Alice mentions @wiki in #eng) ---
+	// --- Case A: Private channel trigger isolation (Alice mentions @wiki in #eng) ---
+	// Must include ONLY #eng + non-archived public channels where @wiki is a member; MUST EXCLUDE #exec!
 	st, _, ok = test_http_call(p, "POST", fmt.tprintf("/v1/channels/%s/messages", eng_ch.id), alice_tok, `{"body":"@wiki check the roadmap"}`)
 	testing.expect(t, ok && st == 201)
 
@@ -491,6 +539,7 @@ test_accounts_write_token_ctx_channel_intersection_dm_group_dm_and_scheduled :: 
 	parsed_a: Accounts_Req_Parsed
 	testing.expect(t, json.unmarshal(transmute([]byte)last_body_a, &parsed_a, allocator = context.temp_allocator) == nil)
 	testing.expect_value(t, parsed_a.agent_id, "agt_wiki_01")
+	testing.expect_value(t, parsed_a.organisation_id, "org_ctx_1")
 	testing.expect_value(t, parsed_a.audience, "write")
 	testing.expect_value(t, parsed_a.scope, "wiki:read")
 	testing.expect_value(t, parsed_a.sub, "usr_sub_alice")
@@ -500,6 +549,7 @@ test_accounts_write_token_ctx_channel_intersection_dm_group_dm_and_scheduled :: 
 	testing.expect(t, contains_str(parsed_a.ctx.channels, general_id))
 	testing.expect(t, contains_str(parsed_a.ctx.channels, eng_ch.id))
 	testing.expect(t, contains_str(parsed_a.ctx.channels, pub_unjoined.id))
+	testing.expect(t, !contains_str(parsed_a.ctx.channels, exec_ch.id), "other private channel #exec must be excluded when asked in #eng")
 	testing.expect(t, !contains_str(parsed_a.ctx.channels, design_ch.id), "agent is not in #design")
 	testing.expect(t, !contains_str(parsed_a.ctx.channels, pub_no_agent.id), "agent is not an explicit member of #pub-no-agent")
 	testing.expect(t, !contains_str(parsed_a.ctx.channels, ops_ch.id), "Alice is not in #ops")
@@ -508,7 +558,8 @@ test_accounts_write_token_ctx_channel_intersection_dm_group_dm_and_scheduled :: 
 	testing.expect(t, !contains_str(parsed_a.ctx.channels, gdm_ch.id), "group DM ids excluded from channels")
 	ack_trigger(t, p, rt_secret, ag.actor.id, tid_a)
 
-	// --- Case B: Asker not in some channels (#eng excluded for Bob; trigger's public channel #pub-unjoined included) ---
+	// --- Case B: Public channel trigger (Bob mentions @wiki in #pub-unjoined) ---
+	// NEVER include any private channel (even #ops where both Bob & @wiki are members).
 	st, _, ok = test_http_call(p, "POST", fmt.tprintf("/v1/channels/%s/messages", pub_unjoined.id), bob_tok, `{"body":"@wiki status?"}`)
 	testing.expect(t, ok && st == 201)
 
@@ -521,17 +572,19 @@ test_accounts_write_token_ctx_channel_intersection_dm_group_dm_and_scheduled :: 
 
 	parsed_b: Accounts_Req_Parsed
 	testing.expect(t, json.unmarshal(transmute([]byte)last_body_b, &parsed_b, allocator = context.temp_allocator) == nil)
+	testing.expect_value(t, parsed_b.organisation_id, "org_ctx_1")
 	testing.expect_value(t, parsed_b.sub, "usr_sub_bob")
 	testing.expect_value(t, parsed_b.ctx.mode, "asked")
 	testing.expect_value(t, parsed_b.ctx.personal, false)
-	testing.expect_value(t, len(parsed_b.ctx.channels), 3)
+	testing.expect_value(t, len(parsed_b.ctx.channels), 2)
 	testing.expect(t, contains_str(parsed_b.ctx.channels, general_id))
-	testing.expect(t, contains_str(parsed_b.ctx.channels, ops_ch.id))
 	testing.expect(t, contains_str(parsed_b.ctx.channels, pub_unjoined.id))
-	testing.expect(t, !contains_str(parsed_b.ctx.channels, eng_ch.id), "Bob is not in #eng")
+	testing.expect(t, !contains_str(parsed_b.ctx.channels, ops_ch.id), "private channel #ops must be excluded on public channel turn")
+	testing.expect(t, !contains_str(parsed_b.ctx.channels, eng_ch.id), "private channel #eng excluded")
+	testing.expect(t, !contains_str(parsed_b.ctx.channels, exec_ch.id), "private channel #exec excluded")
 	ack_trigger(t, p, rt_secret, ag.actor.id, tid_b)
 
-	// --- Case C: 1:1 DM between Alice and @wiki -> personal = true ---
+	// --- Case C: 1:1 DM between Alice and @wiki -> personal = true + all shared public & private channels ---
 	st, _, ok = test_http_call(p, "POST", fmt.tprintf("/v1/channels/%s/messages", dm_ch.id), alice_tok, `{"body":"check my personal notes"}`)
 	testing.expect(t, ok && st == 201)
 
@@ -544,21 +597,49 @@ test_accounts_write_token_ctx_channel_intersection_dm_group_dm_and_scheduled :: 
 
 	parsed_c: Accounts_Req_Parsed
 	testing.expect(t, json.unmarshal(transmute([]byte)last_body_c, &parsed_c, allocator = context.temp_allocator) == nil)
+	testing.expect_value(t, parsed_c.organisation_id, "org_ctx_1")
 	testing.expect_value(t, parsed_c.sub, "usr_sub_alice")
 	testing.expect_value(t, parsed_c.ctx.mode, "asked")
 	testing.expect_value(t, parsed_c.ctx.personal, true)
 	testing.expect(t, strings.contains(last_body_c, `"personal":true`))
-	testing.expect_value(t, len(parsed_c.ctx.channels), 3)
+	testing.expect_value(t, len(parsed_c.ctx.channels), 4)
+	testing.expect(t, contains_str(parsed_c.ctx.channels, general_id))
+	testing.expect(t, contains_str(parsed_c.ctx.channels, pub_unjoined.id))
+	testing.expect(t, contains_str(parsed_c.ctx.channels, eng_ch.id))
+	testing.expect(t, contains_str(parsed_c.ctx.channels, exec_ch.id))
+	testing.expect(t, !contains_str(parsed_c.ctx.channels, ops_ch.id))
 	testing.expect(t, !contains_str(parsed_c.ctx.channels, dm_ch.id))
 	ack_trigger(t, p, rt_secret, ag.actor.id, tid_c)
 
-	// --- Case D: Group DM (Alice + Bob + @wiki) -> personal MUST be false/omitted ---
+	// --- Case D: Group DM (Alice + Bob + @wiki) -> personal MUST be false/omitted AND NO private channels ---
+	// Also verifies default read-only profile rejects wiki:write with 403 tool_not_allowed before enabling write tools.
 	st, _, ok = test_http_call(p, "POST", fmt.tprintf("/v1/channels/%s/messages", gdm_ch.id), alice_tok, `{"body":"team sync notes"}`)
 	testing.expect(t, ok && st == 201)
 
-	// Distinct scope wiki:write so we don't hit Case A's cache entry and verify exact Accounts payload.
-	st_d, _, tid_d := claim_and_request(t, p, rt_secret, ag.actor.id, "wiki:write")
-	testing.expect_value(t, st_d, 200)
+	st_d_denied, body_d_denied, tid_d := claim_and_request(t, p, rt_secret, ag.actor.id, "wiki:write")
+	testing.expect_value(t, st_d_denied, 403)
+	testing.expect(t, strings.contains(body_d_denied, `"tool_not_allowed"`))
+	testing.expect(t, !strings.contains(body_d_denied, `"admin_notice":true`))
+
+	// Enable write tools on @wiki so wiki:write succeeds for Cases D & E.
+	st, _, ok = test_http_call(
+		p,
+		"PATCH",
+		fmt.tprintf("/v1/agents/%s/profile", ag.actor.id),
+		alice_tok,
+		`{"allowed_tools":["search_pages","read_page","edit_page"]}`,
+	)
+	testing.expect(t, ok && st == 200)
+
+	st_d, _, ok_d := test_http_call_with_headers(
+		p,
+		"POST",
+		"/v1/runtime/write-token",
+		rt_secret,
+		{{"X-Awen-Act-As", ag.actor.id}},
+		fmt.tprintf(`{{"trigger_id":"%s","scope":"wiki:write"}}`, tid_d),
+	)
+	testing.expect(t, ok_d && st_d == 200)
 
 	sync.mutex_lock(&ma.mu)
 	last_body_d := strings.clone(ma.last_body, context.temp_allocator)
@@ -566,10 +647,17 @@ test_accounts_write_token_ctx_channel_intersection_dm_group_dm_and_scheduled :: 
 
 	parsed_d: Accounts_Req_Parsed
 	testing.expect(t, json.unmarshal(transmute([]byte)last_body_d, &parsed_d, allocator = context.temp_allocator) == nil)
+	testing.expect_value(t, parsed_d.organisation_id, "org_ctx_1")
 	testing.expect_value(t, parsed_d.sub, "usr_sub_alice")
 	testing.expect_value(t, parsed_d.ctx.mode, "asked")
 	testing.expect_value(t, parsed_d.ctx.personal, false)
 	testing.expect(t, !strings.contains(last_body_d, `"personal"`), "group DM must NOT set personal")
+	testing.expect_value(t, len(parsed_d.ctx.channels), 2)
+	testing.expect(t, contains_str(parsed_d.ctx.channels, general_id))
+	testing.expect(t, contains_str(parsed_d.ctx.channels, pub_unjoined.id))
+	testing.expect(t, !contains_str(parsed_d.ctx.channels, eng_ch.id), "private channel #eng must be excluded on group DM turn")
+	testing.expect(t, !contains_str(parsed_d.ctx.channels, exec_ch.id), "private channel #exec must be excluded on group DM turn")
+	testing.expect(t, !contains_str(parsed_d.ctx.channels, ops_ch.id), "private channel #ops must be excluded on group DM turn")
 	ack_trigger(t, p, rt_secret, ag.actor.id, tid_d)
 
 	// --- Case E: Scheduled mode (automation_run) -> NO sub, NO personal, mode=scheduled, channels=[automation channel] ---
@@ -591,6 +679,7 @@ test_accounts_write_token_ctx_channel_intersection_dm_group_dm_and_scheduled :: 
 	testing.expect(t, !strings.contains(last_body_e, `"personal"`), "scheduled run must omit personal")
 	parsed_e: Accounts_Req_Parsed
 	testing.expect(t, json.unmarshal(transmute([]byte)last_body_e, &parsed_e, allocator = context.temp_allocator) == nil)
+	testing.expect_value(t, parsed_e.organisation_id, "org_ctx_1")
 	testing.expect_value(t, parsed_e.sub, "")
 	testing.expect_value(t, parsed_e.ctx.mode, "scheduled")
 	testing.expect_value(t, parsed_e.ctx.personal, false)
@@ -598,9 +687,22 @@ test_accounts_write_token_ctx_channel_intersection_dm_group_dm_and_scheduled :: 
 	testing.expect_value(t, parsed_e.ctx.channels[0], eng_ch.id)
 	ack_trigger(t, p, rt_secret, ag.actor.id, tid_e)
 
+	// --- Case G: Asker removed from private trigger_ch BEFORE claim -> 403 asker_not_in_channel ---
+	_, add_bob_err := store_add_member(&srv.store, alice, eng_ch.id, bob.id, "member")
+	testing.expect_value(t, add_bob_err, "")
+	st, _, ok = test_http_call(p, "POST", fmt.tprintf("/v1/channels/%s/messages", eng_ch.id), bob_tok, `{"body":"@wiki read secret"}`)
+	testing.expect(t, ok && st == 201)
+	_, rem_err := store_remove_member(&srv.store, alice, eng_ch.id, bob.id)
+	testing.expect_value(t, rem_err, "")
+	st_g, body_g, tid_g := claim_and_request(t, p, rt_secret, ag.actor.id, "wiki:read")
+	testing.expect_value(t, st_g, 403)
+	testing.expect(t, strings.contains(body_g, `"asker_not_in_channel"`))
+	ack_trigger(t, p, rt_secret, ag.actor.id, tid_g)
+
 	// --- Case F: Verify NO token values or client secrets were ever logged in audit_logs or events ---
 	sync.mutex_lock(&srv.store.mu)
 	issued_audit_count := 0
+	refused_audit_count := 0
 	for entry in srv.store.audit_logs {
 		testing.expect(t, !strings.contains(entry.detail, "SUPER_SECRET_WRITE_TOK"), "audit log must never contain token value")
 		testing.expect(t, !strings.contains(entry.detail, wt_a.token), "audit log must never contain token A")
@@ -610,6 +712,9 @@ test_accounts_write_token_ctx_channel_intersection_dm_group_dm_and_scheduled :: 
 		if entry.action == "agent.write_token_issued" {
 			issued_audit_count += 1
 		}
+		if entry.action == "agent.write_token_refused" {
+			refused_audit_count += 1
+		}
 	}
 	for evt in srv.store.events {
 		testing.expect(t, !strings.contains(evt.payload_json, "SUPER_SECRET_WRITE_TOK"), "event log must never contain token value")
@@ -617,6 +722,7 @@ test_accounts_write_token_ctx_channel_intersection_dm_group_dm_and_scheduled :: 
 	}
 	sync.mutex_unlock(&srv.store.mu)
 	testing.expect(t, issued_audit_count >= 5, "expected metadata-only audit entries for issued Write tokens")
+	testing.expect(t, refused_audit_count >= 1, "expected audit entry for tool_not_allowed refusal")
 }
 
 @(test)
@@ -798,7 +904,7 @@ test_accounts_write_token_caching_expiry_and_invalidation :: proc(t: ^testing.T)
 		"POST",
 		fmt.tprintf("/v1/workspaces/%s/agents", ws_id),
 		alice_tok,
-		`{"handle":"cachebot","display_name":"Cache Bot","runtime":"hosted","accounts_agent_id":"agt_cache_1"}`,
+		`{"handle":"cachebot","display_name":"Cache Bot","runtime":"hosted","accounts_agent_id":"agt_cache_1","allowed_tools":["search_pages","read_page","edit_page"]}`,
 	)
 	testing.expect(t, ok && st == 201)
 	ag: Agent_Result
@@ -862,6 +968,23 @@ test_accounts_write_token_caching_expiry_and_invalidation :: proc(t: ^testing.T)
 	testing.expect_value(t, err5.http_status, 0)
 	testing.expect_value(t, res5.expires_at, t0 + 900)
 	testing.expect_value(t, ma.call_count, 4)
+	sync.mutex_lock(&ma.mu)
+	testing.expect(t, strings.contains(ma.last_body, `"organisation_id":"org_cache_1"`))
+	sync.mutex_unlock(&ma.mu)
+
+	// 6. Revoking the agent (or its owner via cascade) immediately invalidates cached Write tokens.
+	sync.mutex_lock(&srv.write_tokens.mu)
+	testing.expect(t, len(srv.write_tokens.entries) >= 1)
+	sync.mutex_unlock(&srv.write_tokens.mu)
+
+	st, _, ok = test_http_call(p, "DELETE", fmt.tprintf("/v1/workspaces/%s/actors/%s", ws_id, alice.id), alice_tok, "")
+	testing.expect(t, ok && st == 200)
+
+	sync.mutex_lock(&srv.write_tokens.mu)
+	for _, entry in srv.write_tokens.entries {
+		testing.expect(t, entry.agent_actor_id != ag.actor.id, "revoked agent's cached Write tokens must be invalidated")
+	}
+	sync.mutex_unlock(&srv.write_tokens.mu)
 }
 
 @(test)
@@ -979,13 +1102,14 @@ test_accounts_write_token_security_boundaries_and_custom_config :: proc(t: ^test
 	testing.expect(t, found_b)
 	tr_b, _ := deliv_b.trigger.?
 
-	// 3. Worker cannot pass ctx / context / sub / channels / personal / mode / agent_id / audience -> 400.
-	forbidden_payloads := [5]string{
+	// 3. Worker cannot pass ctx / context / sub / channels / personal / mode / agent_id / organisation_id / audience -> 400.
+	forbidden_payloads := [6]string{
 		fmt.tprintf(`{{"trigger_id":"%s","scope":"wiki:read","ctx":{{"personal":true}}}}`, tr_a.id),
 		fmt.tprintf(`{{"trigger_id":"%s","scope":"wiki:read","context":{{"channels":["ch_secret"]}}}}`, tr_a.id),
 		fmt.tprintf(`{{"trigger_id":"%s","scope":"wiki:read","sub":"usr_someone_else"}}`, tr_a.id),
 		fmt.tprintf(`{{"trigger_id":"%s","scope":"wiki:read","personal":true}}`, tr_a.id),
 		fmt.tprintf(`{{"trigger_id":"%s","scope":"wiki:read","mode":"scheduled"}}`, tr_a.id),
+		fmt.tprintf(`{{"trigger_id":"%s","scope":"wiki:read","organisation_id":"org_other"}}`, tr_a.id),
 	}
 	for payload in forbidden_payloads {
 		st, body, ok = test_http_call_with_headers(p, "POST", "/v1/runtime/write-token", rt_secret, {{"X-Awen-Act-As", ag_a.actor.id}}, payload)
@@ -1012,13 +1136,30 @@ test_accounts_write_token_security_boundaries_and_custom_config :: proc(t: ^test
 	testing.expect(t, ok && st == 403)
 	testing.expect(t, strings.contains(body, `"trigger_wrong_agent"`))
 
-	// 7. Custom endpoint path & custom Write audience succeed for Agent A's own claimed trigger.
+	// 7. Custom endpoint path, custom Write audience, and organisation_id succeed for Agent A's own claimed trigger.
 	st, body, ok = test_http_call_with_headers(p, "POST", "/v1/runtime/write-token", rt_secret, {{"X-Awen-Act-As", ag_a.actor.id}}, fmt.tprintf(`{{"trigger_id":"%s","scope":"wiki:read"}}`, tr_a.id))
 	testing.expect(t, ok && st == 200)
 	sync.mutex_lock(&ma.mu)
 	testing.expect_value(t, ma.last_path, "/custom/agent-token")
 	testing.expect(t, strings.contains(ma.last_body, `"audience":"https://app.visiwrite.app"`))
+	testing.expect(t, strings.contains(ma.last_body, `"organisation_id":"org_sec_1"`))
 	sync.mutex_unlock(&ma.mu)
+
+	// 7b. Profile allowed_tools enforcement: default read-only profile rejects wiki:write with 403 tool_not_allowed,
+	// and empty allowed_tools: [] rejects both wiki:read and wiki:write.
+	_, wt_denied := server_request_write_token_for_trigger(srv, ag_a.actor.id, tr_a.id, "wiki:write")
+	testing.expect_value(t, wt_denied.http_status, 403)
+	testing.expect_value(t, wt_denied.code, "tool_not_allowed")
+	testing.expect_value(t, wt_denied.admin_notice, false)
+
+	empty_tools := make([]string, 0, context.temp_allocator)
+	_, _, perr_empty := store_update_agent_profile(&srv.store, alice, ag_a.actor.id, Agent_Profile_Patch{has_allowed_tools = true, allowed_tools = empty_tools})
+	testing.expect_value(t, perr_empty, "")
+	_, rd_denied := server_request_write_token_for_trigger(srv, ag_a.actor.id, tr_a.id, "wiki:read")
+	testing.expect_value(t, rd_denied.http_status, 403)
+	testing.expect_value(t, rd_denied.code, "tool_not_allowed")
+	_, _, perr_reset := store_update_agent_profile(&srv.store, alice, ag_a.actor.id, Agent_Profile_Patch{has_allowed_tools = true, allowed_tools = nil})
+	testing.expect_value(t, perr_reset, "")
 
 	// 8. Claim-expired trigger is rejected (409 trigger_claim_expired).
 	_, exp_err := server_request_write_token_for_trigger(srv, ag_a.actor.id, tr_a.id, "wiki:read", now_override = tr_a.claimed_at + 61)
@@ -1032,7 +1173,7 @@ test_accounts_write_token_security_boundaries_and_custom_config :: proc(t: ^test
 	testing.expect(t, ok && st == 409)
 	testing.expect(t, strings.contains(body, `"trigger_not_claimed"`))
 
-	// 10. Local-mode human without Accounts subject -> 422 asker_not_linked_to_accounts.
+	// 10. Local workspace without external_org_id -> 422 workspace_not_linked_to_accounts (asked AND scheduled!).
 	boot, berr := store_bootstrap(&srv.store, "local-ws", "Local WS", "localbob", "Local Bob")
 	testing.expect_value(t, berr, "")
 	local_ag, _, laerr := store_create_agent_with_profile(
@@ -1052,7 +1193,43 @@ test_accounts_write_token_security_boundaries_and_custom_config :: proc(t: ^test
 	tr_l, _ := deliv_l.trigger.?
 	_, lerr := server_request_write_token_for_trigger(srv, local_ag.actor.id, tr_l.id, "wiki:read")
 	testing.expect_value(t, lerr.http_status, 422)
-	testing.expect_value(t, lerr.code, "asker_not_linked_to_accounts")
+	testing.expect_value(t, lerr.code, "workspace_not_linked_to_accounts")
+	testing.expect_value(t, lerr.admin_notice, true)
+	_, _ = store_ack_trigger(&srv.store, local_ag.actor, tr_l.id, "done")
+
+	local_auto, lauto_err := store_create_automation(&srv.store, boot.actor, boot.workspace.id, local_ag.actor.id, "0 9 * * *", "UTC", boot.channel.id, "Local sched", true)
+	testing.expect_value(t, lauto_err, "")
+	_, _, lrun_err := store_run_automation_now(&srv.store, boot.actor, local_auto.id)
+	testing.expect_value(t, lrun_err, "")
+	deliv_ls, found_ls, _ := store_claim_next_trigger(&srv.store, local_ag.actor)
+	testing.expect(t, found_ls)
+	tr_ls, _ := deliv_ls.trigger.?
+	_, lserr := server_request_write_token_for_trigger(srv, local_ag.actor.id, tr_ls.id, "wiki:read")
+	testing.expect_value(t, lserr.http_status, 422)
+	testing.expect_value(t, lserr.code, "workspace_not_linked_to_accounts")
+	testing.expect_value(t, lserr.admin_notice, true)
+
+	// 11. Org-linked workspace human without Accounts subject -> 422 asker_not_linked_to_accounts.
+	unlinked_human := protocol.Actor{
+		id           = protocol.new_id("act"),
+		workspace_id = strings.clone(ws_id),
+		kind         = "human",
+		handle       = "nosub",
+		display_name = "No Sub",
+		status       = "active",
+		created_at   = protocol.now_unix(),
+	}
+	sync.mutex_lock(&srv.store.mu)
+	srv.store.actors[unlinked_human.id] = unlinked_human
+	sync.mutex_unlock(&srv.store.mu)
+	_, _, _, uh_merr := store_post_message(&srv.store, unlinked_human, ch.id, "@agenta hello without sub", "", "")
+	testing.expect_value(t, uh_merr, "")
+	deliv_uh, found_uh, _ := store_claim_next_trigger(&srv.store, ag_a.actor)
+	testing.expect(t, found_uh)
+	tr_uh, _ := deliv_uh.trigger.?
+	_, uh_tok_err := server_request_write_token_for_trigger(srv, ag_a.actor.id, tr_uh.id, "wiki:read")
+	testing.expect_value(t, uh_tok_err.http_status, 422)
+	testing.expect_value(t, uh_tok_err.code, "asker_not_linked_to_accounts")
 }
 
 @(test)
@@ -1247,4 +1424,122 @@ test_accounts_write_token_context_size_cap_and_no_store_header :: proc(t: ^testi
 	)
 	testing.expect(t, rerr && st_err == 400)
 	testing.expect_value(t, hdrs_err["cache-control"], "no-store")
+
+	// Early validation errors (bad JSON, missing X-Awen-Act-As) also emit Cache-Control: no-store.
+	st_badjson, hdrs_badjson, _, _, rbok := raw_http_call(
+		p,
+		"POST",
+		"/v1/runtime/write-token",
+		{fmt.tprintf("Authorization: Bearer %s", rt_secret), fmt.tprintf("X-Awen-Act-As: %s", ag.actor.id)},
+		`{not-valid-json`,
+	)
+	testing.expect(t, rbok && st_badjson == 400)
+	testing.expect_value(t, hdrs_badjson["cache-control"], "no-store")
+
+	st_noact, hdrs_noact, _, _, rnaok := raw_http_call(
+		p,
+		"POST",
+		"/v1/runtime/write-token",
+		{fmt.tprintf("Authorization: Bearer %s", rt_secret)},
+		fmt.tprintf(`{{"trigger_id":"%s","scope":"wiki:read"}}`, tr.id),
+	)
+	testing.expect(t, rnaok && st_noact == 403)
+	testing.expect_value(t, hdrs_noact["cache-control"], "no-store")
+
+	_, _ = store_ack_trigger(&srv.store, ag.actor, tr.id, "done")
+
+	// 4. Truncation cache-key test: two triggers with >2 KiB of shared public channels and different
+	// trigger.channel_id MUST NOT share a stale truncated cache entry.
+	extra_chs := make([]protocol.Channel, 110, context.temp_allocator)
+	for i := 0; i < 110; i += 1 {
+		c_i, _, c_err := store_create_channel(&srv.store, alice, ws_id, "public", fmt.tprintf("trunc-ch-%03d", i), "")
+		testing.expect_value(t, c_err, "")
+		_, m_err := store_add_member(&srv.store, alice, c_i.id, ag.actor.id, "member")
+		testing.expect_value(t, m_err, "")
+		extra_chs[i] = c_i
+	}
+
+	// Pick two channels whose IDs are guaranteed to fall outside each other's truncated prefix:
+	// sort by ID and take the two lexicographically last channels (index 108 and 109).
+	sorted_ids := make([]string, len(extra_chs), context.temp_allocator)
+	for c_i, i in extra_chs {
+		sorted_ids[i] = c_i.id
+	}
+	// Simple insertion sort to avoid adding another import.
+	for i := 1; i < len(sorted_ids); i += 1 {
+		key := sorted_ids[i]
+		j := i - 1
+		for j >= 0 && sorted_ids[j] > key {
+			sorted_ids[j + 1] = sorted_ids[j]
+			j -= 1
+		}
+		sorted_ids[j + 1] = key
+	}
+	ch_tail_1 := sorted_ids[len(sorted_ids) - 2]
+	ch_tail_2 := sorted_ids[len(sorted_ids) - 1]
+
+	sync.mutex_lock(&ma.mu)
+	calls_before := ma.call_count
+	sync.mutex_unlock(&ma.mu)
+
+	_, _, _, m1err := store_post_message(&srv.store, alice, ch_tail_1, "@nsbot check tail 1", "", "")
+	testing.expect_value(t, m1err, "")
+	d1, f1, _ := store_claim_next_trigger(&srv.store, ag.actor)
+	testing.expect(t, f1)
+	tr1, _ := d1.trigger.?
+	res_t1, err_t1 := server_request_write_token_for_trigger(srv, ag.actor.id, tr1.id, "wiki:read")
+	testing.expect_value(t, err_t1.http_status, 0)
+	sync.mutex_lock(&ma.mu)
+	calls_after_1 := ma.call_count
+	body_t1 := strings.clone(ma.last_body, context.temp_allocator)
+	sync.mutex_unlock(&ma.mu)
+	testing.expect_value(t, calls_after_1, calls_before + 1)
+	testing.expect(t, strings.contains(body_t1, ch_tail_1), "first truncated context must contain ch_tail_1")
+	testing.expect(t, !strings.contains(body_t1, ch_tail_2), "ch_tail_2 should have been truncated out of first context")
+	_, _ = store_ack_trigger(&srv.store, ag.actor, tr1.id, "done")
+
+	_, _, _, m2err := store_post_message(&srv.store, alice, ch_tail_2, "@nsbot check tail 2", "", "")
+	testing.expect_value(t, m2err, "")
+	d2, f2, _ := store_claim_next_trigger(&srv.store, ag.actor)
+	testing.expect(t, f2)
+	tr2, _ := d2.trigger.?
+	res_t2, err_t2 := server_request_write_token_for_trigger(srv, ag.actor.id, tr2.id, "wiki:read")
+	testing.expect_value(t, err_t2.http_status, 0)
+	testing.expect(t, res_t2.token != res_t1.token, "second truncated trigger must NOT reuse stale cached token from ch_tail_1")
+	sync.mutex_lock(&ma.mu)
+	calls_after_2 := ma.call_count
+	body_t2 := strings.clone(ma.last_body, context.temp_allocator)
+	sync.mutex_unlock(&ma.mu)
+	testing.expect_value(t, calls_after_2, calls_before + 2)
+	testing.expect(t, strings.contains(body_t2, ch_tail_2), "second truncated context must contain ch_tail_2")
+	testing.expect(t, !strings.contains(body_t2, ch_tail_1), "ch_tail_1 should have been truncated out of second context")
+	_, _ = store_ack_trigger(&srv.store, ag.actor, tr2.id, "done")
+
+	// 5. Verify Write_Token_Cache frees all heap allocations (zero leaks on overwrite, expiry, invalidation, destroy).
+	track: mem.Tracking_Allocator
+	mem.tracking_allocator_init(&track, context.allocator)
+	defer mem.tracking_allocator_destroy(&track)
+	{
+		context.allocator = mem.tracking_allocator(&track)
+		cache: Write_Token_Cache
+		write_token_cache_init(&cache)
+		k1 := write_token_cache_key("agt_1", "acc_1", "org_1", "write", "wiki:read", "auth0|user1", `{"channels":["ch_1"],"mode":"asked"}`)
+		k2 := write_token_cache_key("agt_1", "acc_1", "org_1", "write", "wiki:write", "auth0|user1", `{"channels":["ch_1"],"mode":"asked"}`)
+		k3 := write_token_cache_key("agt_2", "acc_2", "org_1", "write", "wiki:read", "auth0|user2", `{"channels":["ch_2"],"mode":"asked"}`)
+		// Put + overwrite k1
+		write_token_cache_put(&cache, k1, "agt_1", "tok_v1", 2000, 1000)
+		write_token_cache_put(&cache, k1, "agt_1", "tok_v2", 2100, 1000)
+		// Put k2 (will expire on get) and k3 (will be pruned / destroyed)
+		write_token_cache_put(&cache, k2, "agt_1", "tok_k2", 1100, 1000)
+		write_token_cache_put(&cache, k3, "agt_2", "tok_k3", 2500, 1000)
+		// Expire k2 via get
+		_, hit_expired := write_token_cache_get(&cache, k2, 1080)
+		testing.expect(t, !hit_expired)
+		// Invalidate agt_1 (frees k1)
+		write_token_cache_invalidate_agent(&cache, "agt_1")
+		// Destroy frees remaining k3 and map
+		write_token_cache_destroy(&cache)
+	}
+	testing.expect_value(t, len(track.allocation_map), 0)
+	testing.expect_value(t, len(track.bad_free_array), 0)
 }

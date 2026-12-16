@@ -1,8 +1,11 @@
 package server
 
+import "core:crypto/hash"
 import "core:encoding/base64"
+import "core:encoding/hex"
 import "core:encoding/json"
 import "core:fmt"
+import "core:mem"
 import "core:slice"
 import "core:strings"
 import "core:sync"
@@ -31,6 +34,7 @@ Write_Token_Context :: struct {
 
 Write_Token_Derived :: struct {
 	workspace_id:      string,
+	organisation_id:   string, // ws.external_org_id (VisiOffice Accounts organisation ID)
 	agent_actor_id:    string,
 	accounts_agent_id: string,
 	sub:               string, // asking member's Accounts subject; empty (omitted) in scheduled mode
@@ -52,6 +56,7 @@ Write_Token_Error :: struct {
 
 @(private)
 Cached_Write_Token :: struct {
+	key:            string, // heap-allocated map key freed via write_token_cache_delete_entry_locked
 	agent_actor_id: string,
 	token:          string,
 	expires_at:     i64,
@@ -59,17 +64,36 @@ Cached_Write_Token :: struct {
 }
 
 Write_Token_Cache :: struct {
-	mu:      sync.Mutex,
-	entries: map[string]Cached_Write_Token,
+	mu:        sync.Mutex,
+	allocator: mem.Allocator,
+	entries:   map[string]Cached_Write_Token,
 }
 
-write_token_cache_init :: proc(c: ^Write_Token_Cache) {
-	c.entries = make(map[string]Cached_Write_Token)
+write_token_cache_init :: proc(c: ^Write_Token_Cache, allocator := context.allocator) {
+	c.allocator = allocator
+	c.entries = make(map[string]Cached_Write_Token, allocator)
+}
+
+@(private)
+write_token_cache_delete_entry_locked :: proc(c: ^Write_Token_Cache, key: string) {
+	entry, ok := c.entries[key]
+	if !ok {
+		return
+	}
+	delete_key(&c.entries, key)
+	delete(entry.key, c.allocator)
+	delete(entry.agent_actor_id, c.allocator)
+	delete(entry.token, c.allocator)
 }
 
 write_token_cache_destroy :: proc(c: ^Write_Token_Cache) {
 	sync.mutex_lock(&c.mu)
 	defer sync.mutex_unlock(&c.mu)
+	for _, entry in c.entries {
+		delete(entry.key, c.allocator)
+		delete(entry.agent_actor_id, c.allocator)
+		delete(entry.token, c.allocator)
+	}
 	delete(c.entries)
 }
 
@@ -86,35 +110,49 @@ write_token_cache_invalidate_agent :: proc(c: ^Write_Token_Cache, agent_actor_id
 		}
 	}
 	for k in to_remove {
-		delete_key(&c.entries, k)
+		write_token_cache_delete_entry_locked(c, k)
 	}
 }
 
+write_token_cache_invalidate_actors :: proc(c: ^Write_Token_Cache, actor_ids: []string) {
+	for id in actor_ids {
+		write_token_cache_invalidate_agent(c, id)
+	}
+}
+
+// Builds a collision-free SHA-256 cache key over all identity fields and the exact
+// post-truncation `ctx_json` sent to Accounts. Length-prefixed `\x00`-separated framing
+// prevents collisions with delimiters (such as `|` in OIDC `sub` values).
 @(private)
 write_token_cache_key :: proc(
 	agent_actor_id: string,
 	accounts_agent_id: string,
+	organisation_id: string,
 	audience: string,
 	scope: string,
-	sub: string,
-	ctx: Write_Token_Context,
+	eff_sub: string,
+	ctx_json: string,
 	allocator := context.temp_allocator,
 ) -> string {
-	ch_joined := strings.join(ctx.channels, ",", context.temp_allocator)
-	pers := 1 if (ctx.mode == "asked" && ctx.personal) else 0
-	eff_sub := sub if ctx.mode == "asked" else ""
-	return fmt.aprintf(
-		"%s|%s|%s|%s|%s|%s|%d|%s",
+	b := strings.builder_make(0, 256 + len(ctx_json), context.temp_allocator)
+	parts := [7]string{
 		agent_actor_id,
 		accounts_agent_id,
+		organisation_id,
 		audience,
 		scope,
 		eff_sub,
-		ctx.mode,
-		pers,
-		ch_joined,
-		allocator = allocator,
-	)
+		ctx_json,
+	}
+	for part in parts {
+		fmt.sbprintf(&b, "%d:", len(part))
+		strings.write_string(&b, part)
+		strings.write_byte(&b, 0)
+	}
+	digest: [32]byte
+	hash.hash_string_to_buffer(.SHA256, strings.to_string(b), digest[:])
+	enc := hex.encode(digest[:], context.temp_allocator)
+	return strings.to_lower(string(enc), allocator)
 }
 
 @(private)
@@ -135,7 +173,7 @@ write_token_cache_get :: proc(
 		return {}, false
 	}
 	if entry.expires_at - WRITE_TOKEN_REFRESH_MARGIN_SECS <= now {
-		delete_key(&c.entries, key)
+		write_token_cache_delete_entry_locked(c, key)
 		return {}, false
 	}
 	return Write_Token_Result{
@@ -164,17 +202,22 @@ write_token_cache_put :: proc(
 		}
 	}
 	for k in expired_keys {
-		delete_key(&c.entries, k)
+		write_token_cache_delete_entry_locked(c, k)
 	}
+
+	// Free any existing entry for `key` before overwriting or discarding short-lived tokens.
+	write_token_cache_delete_entry_locked(c, key)
 
 	// Only cache tokens that still have useful lifetime beyond the refresh margin.
 	if expires_at - WRITE_TOKEN_REFRESH_MARGIN_SECS <= now {
 		return
 	}
 
-	c.entries[strings.clone(key)] = Cached_Write_Token{
-		agent_actor_id = strings.clone(agent_actor_id),
-		token          = strings.clone(token),
+	owned_key := strings.clone(key, c.allocator)
+	c.entries[owned_key] = Cached_Write_Token{
+		key            = owned_key,
+		agent_actor_id = strings.clone(agent_actor_id, c.allocator),
+		token          = strings.clone(token, c.allocator),
 		expires_at     = expires_at,
 		cached_at      = now,
 	}
@@ -211,6 +254,24 @@ accounts_effective_write_audience :: proc(cfg: Config) -> string {
 
 is_valid_write_token_scope :: proc(scope: string) -> bool {
 	return scope == "wiki:read" || scope == "wiki:write"
+}
+
+// Checks whether the agent profile's `allowed_tools` authorizes at least one VisiWrite tool
+// corresponding to `scope`. Uses `agent_tool_allowed` so `nil` resolves to DEFAULT_AGENT_ALLOWED_TOOLS
+// (which includes read-only `search_pages` and `read_page`, NOT write tools) and `[]` denies all.
+@(private)
+agent_profile_allows_write_scope :: proc(prof: protocol.Agent_Profile, scope: string) -> bool {
+	switch scope {
+	case "wiki:read":
+		return agent_tool_allowed(prof, "search_pages") ||
+			agent_tool_allowed(prof, "read_page") ||
+			agent_tool_allowed(prof, "page_history")
+	case "wiki:write":
+		return agent_tool_allowed(prof, "edit_page") ||
+			agent_tool_allowed(prof, "create_page") ||
+			agent_tool_allowed(prof, "undo_page_change")
+	}
+	return false
 }
 
 // --- Centralized Accounts refusal-code mapping (VisiGrid/VisiGrid-api#201) ---
@@ -365,12 +426,14 @@ is_direct_1to1_dm_locked :: proc(s: ^Store, ch: protocol.Channel, agent_id, aske
 	return count == 2 && has_agent && has_asker
 }
 
-// Derives the Accounts agent ID, member subject (`sub`), and narrowed `ctx` strictly from
-// a trigger that belongs to `agent_actor_id` and is currently `claimed` (and not claim-expired).
+// Derives the Accounts agent ID, organisation ID, member subject (`sub`), and narrowed `ctx`
+// strictly from a trigger that belongs to `agent_actor_id` and is currently `claimed`
+// (and not claim-expired). When `scope` is non-empty, also enforces `profile.allowed_tools`.
 store_derive_write_token_context :: proc(
 	s: ^Store,
 	agent_actor_id: string,
 	trigger_id: string,
+	scope: string = "",
 	claim_timeout_secs: i64 = DEFAULT_TRIGGER_CLAIM_TIMEOUT_SECS,
 	now_override: i64 = 0,
 	allocator := context.temp_allocator,
@@ -408,6 +471,17 @@ store_derive_write_token_context :: proc(
 			http_status = 403,
 			code        = "agent_paused",
 			message     = "forbidden: target agent is paused",
+		}
+	}
+
+	ws, ws_ok := s.workspaces[agent.workspace_id]
+	org_id := strings.trim_space(ws.external_org_id) if ws_ok else ""
+	if !ws_ok || org_id == "" {
+		return {}, Write_Token_Error{
+			http_status  = 422,
+			code         = "workspace_not_linked_to_accounts",
+			message      = "This workspace is not linked to a VisiOffice organisation in Accounts.",
+			admin_notice = true,
 		}
 	}
 
@@ -467,6 +541,18 @@ store_derive_write_token_context :: proc(
 		}
 	}
 
+	clean_scope := strings.trim_space(scope)
+	if clean_scope != "" && !agent_profile_allows_write_scope(prof, clean_scope) {
+		detail := fmt.tprintf("Refused VisiWrite token: profile allowed_tools does not permit scope=%s", clean_scope)
+		_ = record_audit_log_locked(s, agent.workspace_id, agent.id, "agent.write_token_refused", accounts_agent_id, detail)
+		return {}, Write_Token_Error{
+			http_status  = 403,
+			code         = "tool_not_allowed",
+			message      = fmt.aprintf("forbidden: agent profile allowed_tools does not permit scope '%s'", clean_scope, allocator = allocator),
+			admin_notice = false,
+		}
+	}
+
 	// Scheduled variant: automation_run (and proactive channel_activity without a single asker).
 	// Sends NO sub and NO personal; channels is scoped strictly to the trigger's non-DM, non-archived channel.
 	if tr.kind == "automation_run" || tr.kind == "channel_activity" {
@@ -476,6 +562,7 @@ store_derive_write_token_context :: proc(
 		}
 		return Write_Token_Derived{
 			workspace_id      = strings.clone(agent.workspace_id, allocator),
+			organisation_id   = strings.clone(org_id, allocator),
 			agent_actor_id    = strings.clone(agent.id, allocator),
 			accounts_agent_id = strings.clone(accounts_agent_id, allocator),
 			sub               = "",
@@ -541,6 +628,15 @@ store_derive_write_token_context :: proc(
 		}
 	}
 
+	// Verify asker still has access to the trigger channel (e.g. wasn't removed from a private channel before claim).
+	if !can_access_channel_locked(s, asker, trigger_ch) {
+		return {}, Write_Token_Error{
+			http_status = 403,
+			code        = "asker_not_in_channel",
+			message     = "forbidden: asking member no longer has access to the trigger channel",
+		}
+	}
+
 	asker_sub := ""
 	if asker.user_id != "" {
 		if u, uok := s.users[asker.user_id]; uok {
@@ -558,11 +654,14 @@ store_derive_write_token_context :: proc(
 	// Compute `personal`: true ONLY when the trigger channel is a 1:1 DM between asker and agent.
 	personal := is_direct_1to1_dm_locked(s, trigger_ch, agent.id, asker.id)
 
-	// Compute `channels`: intersection of non-archived, non-DM channels in this workspace where
-	// the agent is an explicit member (`channel_members`) AND the asker can access the channel
-	// (`can_access_channel_locked`: explicit membership for private channels, workspace access
-	// for public channels). Never includes private channels the asker isn't in, nor channels
-	// the agent isn't explicitly a member of.
+	// Scope private channels strictly to what EVERY reader of `trigger_ch` is authorized to see:
+	//   - 1:1 DM (`personal == true`, exact members `{agent, asker}`): all non-archived public &
+	//     private channels shared by (agent, asker) + `personal: true`.
+	//   - Private channel (`trigger_ch.kind == "private"`): ONLY `trigger_ch.id` itself (if
+	//     non-archived and both agent & asker are members) + non-archived public channels where
+	//     the agent is an explicit member. NEVER include any other private channel.
+	//   - Public channel or Group DM: NEVER include any private channel — ONLY non-archived
+	//     public channels where the agent is an explicit member (`personal: false`).
 	shared := make([dynamic]string, 0, 8, allocator)
 	for _, ch in s.channels {
 		if ch.workspace_id != agent.workspace_id || ch.archived_at != 0 {
@@ -574,8 +673,22 @@ store_derive_write_token_context :: proc(
 		if _, agent_mem := s.members[member_key(ch.id, agent.id)]; !agent_mem {
 			continue
 		}
-		if !can_access_channel_locked(s, asker, ch) {
-			continue
+		if ch.kind == "private" {
+			if personal {
+				if !can_access_channel_locked(s, asker, ch) {
+					continue
+				}
+			} else if trigger_ch.kind == "private" {
+				if ch.id != trigger_ch.id || !can_access_channel_locked(s, asker, ch) {
+					continue
+				}
+			} else {
+				continue
+			}
+		} else {
+			if !can_access_channel_locked(s, asker, ch) {
+				continue
+			}
 		}
 		append(&shared, strings.clone(ch.id, allocator))
 	}
@@ -583,6 +696,7 @@ store_derive_write_token_context :: proc(
 
 	return Write_Token_Derived{
 		workspace_id      = strings.clone(agent.workspace_id, allocator),
+		organisation_id   = strings.clone(org_id, allocator),
 		agent_actor_id    = strings.clone(agent.id, allocator),
 		accounts_agent_id = strings.clone(accounts_agent_id, allocator),
 		sub               = strings.clone(asker_sub, allocator),
@@ -671,23 +785,24 @@ encode_accounts_context_json :: proc(
 @(private)
 encode_accounts_token_request_body :: proc(
 	accounts_agent_id: string,
+	organisation_id: string,
 	audience: string,
 	scope: string,
 	sub: string,
-	ctx: Write_Token_Context,
-	priority_channel_id := "",
+	mode: string,
+	ctx_json: string,
 	allocator := context.temp_allocator,
 ) -> string {
-	ctx_json := encode_accounts_context_json(ctx, priority_channel_id, context.temp_allocator)
-
 	b := strings.builder_make(0, 256 + len(ctx_json), allocator)
 	strings.write_string(&b, `{"agent_id":`)
 	marshal_json_string(&b, accounts_agent_id)
+	strings.write_string(&b, `,"organisation_id":`)
+	marshal_json_string(&b, organisation_id)
 	strings.write_string(&b, `,"audience":`)
 	marshal_json_string(&b, audience)
 	strings.write_string(&b, `,"scope":`)
 	marshal_json_string(&b, scope)
-	if ctx.mode == "asked" && sub != "" {
+	if mode == "asked" && sub != "" {
 		strings.write_string(&b, `,"sub":`)
 		marshal_json_string(&b, sub)
 	}
@@ -760,6 +875,14 @@ server_request_write_token :: proc(
 			message     = "scope must be 'wiki:read' or 'wiki:write'",
 		}
 	}
+	if strings.trim_space(derived.organisation_id) == "" {
+		return {}, Write_Token_Error{
+			http_status  = 422,
+			code         = "workspace_not_linked_to_accounts",
+			message      = "This workspace is not linked to a VisiOffice organisation in Accounts.",
+			admin_notice = true,
+		}
+	}
 	if strings.trim_space(derived.accounts_agent_id) == "" {
 		return {}, Write_Token_Error{
 			http_status  = 422,
@@ -797,13 +920,19 @@ server_request_write_token :: proc(
 	token_path := accounts_effective_agent_token_path(srv.cfg, context.temp_allocator)
 	now := now_override if now_override > 0 else protocol.now_unix()
 
+	// Compute the post-truncation context JSON BEFORE cache keying so triggers with different
+	// priority_channel_id under the 2 KiB cap never collide on a stale truncated cache entry.
+	ctx_json := encode_accounts_context_json(derived.ctx, priority_channel_id, context.temp_allocator)
+	eff_sub := derived.sub if derived.ctx.mode == "asked" else ""
+
 	cache_key := write_token_cache_key(
 		derived.agent_actor_id,
 		derived.accounts_agent_id,
+		derived.organisation_id,
 		audience,
 		clean_scope,
-		derived.sub,
-		derived.ctx,
+		eff_sub,
+		ctx_json,
 		context.temp_allocator,
 	)
 	if cached, hit := write_token_cache_get(&srv.write_tokens, cache_key, now, allocator); hit {
@@ -812,11 +941,12 @@ server_request_write_token :: proc(
 
 	req_body := encode_accounts_token_request_body(
 		derived.accounts_agent_id,
+		derived.organisation_id,
 		audience,
 		clean_scope,
-		derived.sub,
-		derived.ctx,
-		priority_channel_id,
+		eff_sub,
+		derived.ctx.mode,
+		ctx_json,
 		context.temp_allocator,
 	)
 
@@ -944,6 +1074,7 @@ server_request_write_token_for_trigger :: proc(
 		&srv.store,
 		agent_actor_id,
 		trigger_id,
+		clean_scope,
 		claim_timeout,
 		now_override,
 		context.temp_allocator,
@@ -997,7 +1128,11 @@ write_token_error_response :: proc(err: Write_Token_Error) -> Http_Response {
 handle_runtime_write_token :: proc(srv: ^Server, req: Http_Request) -> Http_Response {
 	raw_act_as, has_act_as := get_header_ci(req, "x-awen-act-as")
 	if !has_act_as || strings.trim_space(raw_act_as) == "" {
-		return json_error(403, "forbidden: X-Awen-Act-As header required for runtime write-token")
+		return write_token_error_response(Write_Token_Error{
+			http_status = 403,
+			code        = "act_as_required",
+			message     = "forbidden: X-Awen-Act-As header required for runtime write-token",
+		})
 	}
 	explicit_ws := ""
 	if ws_hdr, has_ws := get_header_ci(req, "x-awen-workspace"); has_ws {
@@ -1005,26 +1140,38 @@ handle_runtime_write_token :: proc(srv: ^Server, req: Http_Request) -> Http_Resp
 	}
 	agent, imp_err := store_resolve_runtime_impersonation(&srv.store, raw_act_as, explicit_ws)
 	if imp_err != "" {
-		return json_error(403, imp_err)
+		return write_token_error_response(Write_Token_Error{
+			http_status = 403,
+			code        = "impersonation_forbidden",
+			message     = imp_err,
+		})
 	}
 
 	val, perr := json.parse(transmute([]byte)req.body, allocator = context.temp_allocator)
 	if perr != .None {
-		return json_error(400, "invalid JSON body")
+		return write_token_error_response(Write_Token_Error{
+			http_status = 400,
+			code        = "invalid_json",
+			message     = "invalid JSON body",
+		})
 	}
 	obj, is_obj := val.(json.Object)
 	if !is_obj {
-		return json_error(400, "JSON object expected")
+		return write_token_error_response(Write_Token_Error{
+			http_status = 400,
+			code        = "invalid_json",
+			message     = "JSON object expected",
+		})
 	}
 
 	// Reject any attempt by the worker to supply server-derived identity or context fields.
-	forbidden_fields := [8]string{"ctx", "context", "sub", "channels", "personal", "mode", "agent_id", "audience"}
+	forbidden_fields := [9]string{"ctx", "context", "sub", "channels", "personal", "mode", "agent_id", "organisation_id", "audience"}
 	for f in forbidden_fields {
 		if _, present := obj[f]; present {
 			return write_token_error_response(Write_Token_Error{
 				http_status = 400,
 				code        = "client_context_forbidden",
-				message     = "sub, ctx, context, channels, personal, mode, agent_id, and audience are server-derived and cannot be supplied by the worker",
+				message     = "sub, ctx, context, channels, personal, mode, agent_id, organisation_id, and audience are server-derived and cannot be supplied by the worker",
 			})
 		}
 	}
@@ -1033,19 +1180,31 @@ handle_runtime_write_token :: proc(srv: ^Server, req: Http_Request) -> Http_Resp
 	if tv, ok := obj["trigger_id"]; ok {
 		ts, tsok := tv.(json.String)
 		if !tsok {
-			return json_error(400, "trigger_id must be a string")
+			return write_token_error_response(Write_Token_Error{
+				http_status = 400,
+				code        = "invalid_trigger_id",
+				message     = "trigger_id must be a string",
+			})
 		}
 		trigger_id = strings.trim_space(ts)
 	}
 	if trigger_id == "" {
-		return json_error(400, "trigger_id is required")
+		return write_token_error_response(Write_Token_Error{
+			http_status = 400,
+			code        = "trigger_id_required",
+			message     = "trigger_id is required",
+		})
 	}
 
 	scope := ""
 	if sv, ok := obj["scope"]; ok {
 		ss, ssok := sv.(json.String)
 		if !ssok {
-			return json_error(400, "scope must be a string")
+			return write_token_error_response(Write_Token_Error{
+				http_status = 400,
+				code        = "invalid_scope",
+				message     = "scope must be a string",
+			})
 		}
 		scope = strings.trim_space(ss)
 	}

@@ -715,6 +715,7 @@ handle_workspaces_route :: proc(srv: ^Server, req: Http_Request, actor: protocol
 			}
 			hub_disconnect_actors(&srv.hub, revoked)
 			agent_client_clear_actors(&srv.agent_clients, revoked)
+			write_token_cache_invalidate_actors(&srv.write_tokens, revoked)
 			Resp :: struct {
 				revoked_actor_ids: []string `json:"revoked_actor_ids"`,
 			}

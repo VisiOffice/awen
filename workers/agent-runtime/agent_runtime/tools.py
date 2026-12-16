@@ -21,6 +21,8 @@ DEFAULT_ALLOWED_TOOLS: tuple[str, ...] = (
     "set_status",
     "create_draft",
     "create_suggestion",
+    "search_pages",
+    "read_page",
 )
 
 PROACTIVE_SUGGEST_BLOCKED_TOOLS: frozenset[str] = frozenset(

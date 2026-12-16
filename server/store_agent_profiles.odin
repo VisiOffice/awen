@@ -727,6 +727,13 @@ store_create_agent_with_profile :: proc(
 	if owner.kind != "human" {
 		return {}, {}, "forbidden: only human actors can spawn agents"
 	}
+	if clean_patch.has_accounts_agent_id {
+		if _, has_aid := clean_patch.accounts_agent_id.?; has_aid {
+			if !actor_is_workspace_admin_locked(s, owner) {
+				return {}, {}, "forbidden: workspace admin required to set accounts_agent_id"
+			}
+		}
+	}
 	if handle == "" {
 		return {}, {}, "handle is required"
 	}
@@ -838,6 +845,9 @@ store_update_agent_profile :: proc(
 	is_admin := actor_is_workspace_admin_locked(s, requester)
 	if !is_owner && !is_admin {
 		return {}, {}, "forbidden: agent owner or workspace admin required"
+	}
+	if clean_patch.has_accounts_agent_id && !is_admin {
+		return {}, {}, "forbidden: workspace admin required to modify accounts_agent_id"
 	}
 
 	now := protocol.now_unix()
