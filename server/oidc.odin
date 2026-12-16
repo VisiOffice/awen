@@ -26,6 +26,7 @@ OIDC_Discovery :: struct {
 	token_endpoint:         string `json:"token_endpoint"`,
 	jwks_uri:               string `json:"jwks_uri"`,
 	userinfo_endpoint:      string `json:"userinfo_endpoint"`,
+	end_session_endpoint:   string `json:"end_session_endpoint"`,
 }
 
 OIDC_Transaction :: struct {
@@ -212,16 +213,38 @@ callback_redirect_uri :: proc(cfg: Config, allocator := context.temp_allocator) 
 	return fmt.aprintf("%s/auth/callback", strings.trim_right(cfg.public_url, "/"), allocator = allocator)
 }
 
+// Signs out at Accounts through the end_session_endpoint from discovery, falling
+// back to the issuer's /oidc/signout if discovery does not publish one.
 @(private)
-suite_signout_url :: proc(cfg: Config, allocator := context.temp_allocator) -> string {
+suite_signout_url :: proc(srv: ^Server, allocator := context.temp_allocator) -> string {
+	cfg := srv.cfg
+	sync.mutex_lock(&srv.oidc.mu)
+	endpoint := srv.oidc.discovery.end_session_endpoint
+	sync.mutex_unlock(&srv.oidc.mu)
+	if endpoint == "" {
+		endpoint = fmt.tprintf("%s/oidc/signout", strings.trim_right(cfg.oidc_issuer, "/"))
+	}
+	sep := "&" if strings.contains(endpoint, "?") else "?"
 	ret := fmt.tprintf("%s/", strings.trim_right(cfg.public_url, "/"))
 	return fmt.aprintf(
-		"%s/oidc/signout?client_id=%s&return_to=%s",
-		strings.trim_right(cfg.oidc_issuer, "/"),
+		"%s%sclient_id=%s&return_to=%s",
+		endpoint,
+		sep,
 		protocol.form_url_encode(cfg.oidc_client_id),
 		protocol.form_url_encode(ret),
 		allocator = allocator,
 	)
+}
+
+// Pages on accounts.visioffice.app that Awen links to instead of having its own.
+accounts_signup_url :: proc(cfg: Config, allocator := context.temp_allocator) -> string {
+	return fmt.aprintf("%s/signup", strings.trim_right(cfg.oidc_issuer, "/"), allocator = allocator)
+}
+accounts_settings_url :: proc(cfg: Config, allocator := context.temp_allocator) -> string {
+	return fmt.aprintf("%s/settings", strings.trim_right(cfg.oidc_issuer, "/"), allocator = allocator)
+}
+accounts_admin_url :: proc(cfg: Config, allocator := context.temp_allocator) -> string {
+	return fmt.aprintf("%s/admin", strings.trim_right(cfg.oidc_issuer, "/"), allocator = allocator)
 }
 
 @(private)
@@ -236,6 +259,13 @@ format_iso8601_utc :: proc(unix_sec: i64, allocator := context.temp_allocator) -
 handle_auth_login :: proc(srv: ^Server, req: Http_Request, is_signup: bool) -> Http_Response {
 	if !srv.oidc.enabled {
 		return json_error(404, "OIDC auth is not enabled (AWEN_AUTH_MODE=local)")
+	}
+	// Accounts owns sign-up (Visi is invite-only); Awen only sends people there.
+	if is_signup {
+		hdrs := make([][2]string, 2, context.temp_allocator)
+		hdrs[0] = {"Location", accounts_signup_url(srv.cfg)}
+		hdrs[1] = {"Cache-Control", "no-store"}
+		return Http_Response{status = 302, content_type = "text/plain; charset=utf-8", body = "Redirecting...", headers = hdrs}
 	}
 
 	ret := query_param(req.query, "return")
@@ -304,9 +334,6 @@ handle_auth_login :: proc(srv: ^Server, req: Http_Request, is_signup: bool) -> H
 		protocol.form_url_encode(nonce),
 		protocol.form_url_encode(challenge),
 	)
-	if is_signup {
-		strings.write_string(&b, "&screen_hint=signup")
-	}
 	if prompt == "login" {
 		strings.write_string(&b, "&prompt=login")
 	}
@@ -562,6 +589,8 @@ handle_auth_session :: proc(srv: ^Server, req: Http_Request) -> Http_Response {
 			authMode:          string               `json:"authMode"`,
 			visiofficeOrgs:    bool                 `json:"visiofficeOrgs"`,
 			accountsConsoleUrl: string              `json:"accountsConsoleUrl,omitempty"`,
+			accountsSettingsUrl: string             `json:"accountsSettingsUrl,omitempty"`,
+			accountsAdminUrl:   string              `json:"accountsAdminUrl,omitempty"`,
 			user:              User_View            `json:"user"`,
 			expiresAt:         string               `json:"expiresAt"`,
 			workspaces:        []protocol.Workspace `json:"workspaces"`,
@@ -574,6 +603,8 @@ handle_auth_session :: proc(srv: ^Server, req: Http_Request) -> Http_Response {
 				authMode           = srv.cfg.auth_mode,
 				visiofficeOrgs     = srv.cfg.visioffice_orgs,
 				accountsConsoleUrl = srv.cfg.oidc_issuer if srv.cfg.visioffice_orgs else "",
+				accountsSettingsUrl = accounts_settings_url(srv.cfg) if srv.oidc.enabled else "",
+				accountsAdminUrl   = accounts_admin_url(srv.cfg) if srv.oidc.enabled else "",
 				user               = User_View{id = user.id, name = user.display_name, email = user.email},
 				expiresAt          = format_iso8601_utc(sess.expires_at),
 				workspaces         = ws_list,
@@ -597,7 +628,7 @@ handle_auth_session :: proc(srv: ^Server, req: Http_Request) -> Http_Response {
 			authMode       = srv.cfg.auth_mode,
 			visiofficeOrgs = srv.cfg.visioffice_orgs,
 			login          = "/auth/login",
-			signup         = "/auth/signup",
+			signup         = accounts_signup_url(srv.cfg) if srv.oidc.enabled else "/auth/signup",
 		},
 	)
 	resp.headers = hdrs
@@ -606,6 +637,25 @@ handle_auth_session :: proc(srv: ^Server, req: Http_Request) -> Http_Response {
 
 // POST /auth/logout — ends Awen session, closes WS, returns/redirects to suite signout.
 handle_auth_logout :: proc(srv: ^Server, req: Http_Request) -> Http_Response {
+	// Native clients (desktop, iOS, Android) sign out with their device token: revoke it,
+	// close its sockets, and return the Accounts sign-out URL for the app to open.
+	// A browser cannot attach this bearer token cross-site, so no origin check is needed.
+	if bearer := extract_bearer_token(req); strings.has_prefix(bearer, "awen_dev_") {
+		if _, dt, ok := store_authenticate_device_token(&srv.store, bearer); ok {
+			_ = store_revoke_device_token(&srv.store, dt.id)
+			hub_disconnect_sessions(&srv.hub, {dt.id})
+		}
+		Native_Logout_Resp :: struct {
+			ok:          bool   `json:"ok"`,
+			signout_url: string `json:"signout_url"`,
+		}
+		resp := json_response(200, Native_Logout_Resp{ok = true, signout_url = suite_signout_url(srv) if srv.oidc.enabled else ""})
+		hdrs := make([][2]string, 1, context.temp_allocator)
+		hdrs[0] = {"Cache-Control", "no-store"}
+		resp.headers = hdrs
+		return resp
+	}
+
 	if !is_same_origin(srv, req) {
 		return json_error(403, "cross-origin logout forbidden")
 	}
@@ -616,7 +666,7 @@ handle_auth_logout :: proc(srv: ^Server, req: Http_Request) -> Http_Response {
 		hub_disconnect_sessions(&srv.hub, {sess.id})
 	}
 
-	signout_url := suite_signout_url(srv.cfg) if srv.oidc.enabled else "/"
+	signout_url := suite_signout_url(srv) if srv.oidc.enabled else "/"
 
 	// If browser form submit expects HTML, 303 directly to suite sign-out; otherwise JSON for SPA.
 	accept := req.headers["accept"]
