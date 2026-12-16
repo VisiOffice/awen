@@ -334,6 +334,7 @@ public struct Message: Codable, Identifiable, Hashable, Sendable {
     public let reactions: [Reaction]?
     public let unfurls: [LinkUnfurl]?
     public let approval: MessageApproval?
+    public let proactive: Bool?
     public let createdAt: Int64
 
     public init(
@@ -355,6 +356,7 @@ public struct Message: Codable, Identifiable, Hashable, Sendable {
         reactions: [Reaction]? = nil,
         unfurls: [LinkUnfurl]? = nil,
         approval: MessageApproval? = nil,
+        proactive: Bool? = nil,
         createdAt: Int64
     ) {
         self.id = id
@@ -375,6 +377,7 @@ public struct Message: Codable, Identifiable, Hashable, Sendable {
         self.reactions = reactions
         self.unfurls = unfurls
         self.approval = approval
+        self.proactive = proactive
         self.createdAt = createdAt
     }
 
@@ -398,6 +401,7 @@ public struct Message: Codable, Identifiable, Hashable, Sendable {
             reactions: reactions,
             unfurls: nextUnfurls,
             approval: approval,
+            proactive: proactive,
             createdAt: createdAt
         )
     }
@@ -426,12 +430,13 @@ public struct Message: Codable, Identifiable, Hashable, Sendable {
             reactions: reactions,
             unfurls: unfurls,
             approval: approval,
+            proactive: proactive,
             createdAt: createdAt
         )
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, seq, body, attachments, reactions, unfurls, approval
+        case id, seq, body, attachments, reactions, unfurls, approval, proactive
         case workspaceId = "workspace_id"
         case channelId = "channel_id"
         case threadRootId = "thread_root_id"
@@ -878,6 +883,8 @@ public enum AwenEventType {
     public static let jamTranscript = "jam.transcript"
     public static let agentDraft = "agent.draft"
     public static let agentDraftResolved = "agent.draft_resolved"
+    public static let agentSuggestion = "agent.suggestion"
+    public static let agentSuggestionResolved = "agent.suggestion_resolved"
     public static let agentProfileUpdated = "agent.profile_updated"
     public static let agentStatus = "agent.status"
     public static let agentAutomationDue = "agent.automation_due"

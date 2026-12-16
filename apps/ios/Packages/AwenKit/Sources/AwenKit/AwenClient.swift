@@ -732,6 +732,88 @@ public final class AwenClient: @unchecked Sendable {
         )
     }
 
+    public func listChannelSuggestions(channelId: String) async throws -> [AgentSuggestion] {
+        struct Resp: Decodable { let suggestions: [AgentSuggestion]? }
+        let res: Resp = try await request(method: "GET", path: "/v1/channels/\(channelId)/suggestions")
+        return res.suggestions ?? []
+    }
+
+    public func acceptSuggestion(suggestionId: String) async throws -> SuggestionAcceptResponse {
+        struct Empty: Encodable {}
+        return try await request(
+            method: "POST",
+            path: "/v1/suggestions/\(suggestionId)/accept",
+            body: Empty()
+        )
+    }
+
+    public func dismissSuggestion(suggestionId: String) async throws -> AgentSuggestion {
+        struct Empty: Encodable {}
+        return try await request(
+            method: "POST",
+            path: "/v1/suggestions/\(suggestionId)/dismiss",
+            body: Empty()
+        )
+    }
+
+    public func listAgentAutonomy(actorId: String, workspaceId: String? = nil) async throws -> AgentAutonomyListResponse {
+        try await request(
+            method: "GET",
+            path: "/v1/agents/\(actorId)/autonomy",
+            workspaceOverride: workspaceId
+        )
+    }
+
+    public func getAgentChannelAutonomy(
+        actorId: String,
+        channelId: String,
+        workspaceId: String? = nil
+    ) async throws -> ChannelAutonomyResponse {
+        try await request(
+            method: "GET",
+            path: "/v1/agents/\(actorId)/channels/\(channelId)/autonomy",
+            workspaceOverride: workspaceId
+        )
+    }
+
+    public func setAgentChannelAutonomy(
+        actorId: String,
+        channelId: String,
+        autonomy: String?,
+        workspaceId: String? = nil
+    ) async throws -> ChannelAutonomyResponse {
+        struct Body: Encodable {
+            let autonomy: String?
+            func encode(to encoder: Encoder) throws {
+                var container = encoder.container(keyedBy: CodingKeys.self)
+                if let autonomy {
+                    try container.encode(autonomy, forKey: .autonomy)
+                } else {
+                    try container.encodeNil(forKey: .autonomy)
+                }
+            }
+            enum CodingKeys: String, CodingKey { case autonomy }
+        }
+        return try await request(
+            method: "PUT",
+            path: "/v1/agents/\(actorId)/channels/\(channelId)/autonomy",
+            body: Body(autonomy: autonomy),
+            workspaceOverride: workspaceId
+        )
+    }
+
+    public func clearAgentChannelAutonomy(
+        actorId: String,
+        channelId: String,
+        workspaceId: String? = nil
+    ) async throws -> ChannelAutonomyResponse {
+        try await request(
+            method: "DELETE",
+            path: "/v1/agents/\(actorId)/channels/\(channelId)/autonomy",
+            workspaceOverride: workspaceId
+        )
+    }
+
     public func listChannelAgentStatuses(channelId: String) async throws -> [AgentStatus] {
         struct Resp: Decodable { let statuses: [AgentStatus]? }
         let res: Resp = try await request(method: "GET", path: "/v1/channels/\(channelId)/agent-statuses")
