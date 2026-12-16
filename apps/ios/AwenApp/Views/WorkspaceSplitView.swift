@@ -76,6 +76,9 @@ struct WorkspaceSheets: ViewModifier {
         .sheet(item: $bindableStore.editingMessage) { msg in
             EditMessageSheetView(message: msg)
         }
+        .sheet(item: $bindableStore.inspectedAgent) { agent in
+            AgentProfileSheetView(agent: agent)
+        }
         #if os(iOS)
         .fullScreenCover(item: $bindableStore.lightboxAttachment) { att in
             ImageLightboxView(attachment: att)
@@ -288,10 +291,33 @@ struct SidebarList: View {
                 if !agents.isEmpty {
                     Section("AI Agents") {
                         ForEach(agents) { agent in
-                            Button {
-                                Task { await store.openDM(with: agent) }
-                            } label: {
-                                actorRow(agent)
+                            HStack(spacing: 8) {
+                                Button {
+                                    Task { await store.openDM(with: agent) }
+                                } label: {
+                                    actorRow(agent)
+                                }
+                                Button {
+                                    store.inspectedAgent = agent
+                                } label: {
+                                    Image(systemName: "info.circle")
+                                        .font(.subheadline)
+                                        .foregroundStyle(.secondary)
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("View \(agent.displayName) profile")
+                            }
+                            .contextMenu {
+                                Button {
+                                    store.inspectedAgent = agent
+                                } label: {
+                                    Label("View Agent Profile", systemImage: "cpu")
+                                }
+                                Button {
+                                    Task { await store.openDM(with: agent) }
+                                } label: {
+                                    Label("Message Agent", systemImage: "bubble.left")
+                                }
                             }
                         }
                     }
@@ -380,6 +406,15 @@ struct SidebarList: View {
             Text(actor.displayName)
                 .foregroundStyle(.primary)
                 .lineLimit(1)
+            if actor.isAgent {
+                if store.isAgentPaused(actor.id) {
+                    AgentPausedBadge()
+                } else if store.isAgentWorking(actor.id) {
+                    Text("Working")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.green)
+                }
+            }
             if let emoji = actor.statusEmoji, !emoji.isEmpty {
                 Text(emoji)
                     .font(.caption)

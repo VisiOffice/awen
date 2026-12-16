@@ -333,6 +333,7 @@ public struct Message: Codable, Identifiable, Hashable, Sendable {
     public let attachments: [Attachment]?
     public let reactions: [Reaction]?
     public let unfurls: [LinkUnfurl]?
+    public let approval: MessageApproval?
     public let createdAt: Int64
 
     public init(
@@ -353,6 +354,7 @@ public struct Message: Codable, Identifiable, Hashable, Sendable {
         attachments: [Attachment]? = nil,
         reactions: [Reaction]? = nil,
         unfurls: [LinkUnfurl]? = nil,
+        approval: MessageApproval? = nil,
         createdAt: Int64
     ) {
         self.id = id
@@ -372,6 +374,7 @@ public struct Message: Codable, Identifiable, Hashable, Sendable {
         self.attachments = attachments
         self.reactions = reactions
         self.unfurls = unfurls
+        self.approval = approval
         self.createdAt = createdAt
     }
 
@@ -394,6 +397,7 @@ public struct Message: Codable, Identifiable, Hashable, Sendable {
             attachments: attachments,
             reactions: reactions,
             unfurls: nextUnfurls,
+            approval: approval,
             createdAt: createdAt
         )
     }
@@ -421,12 +425,13 @@ public struct Message: Codable, Identifiable, Hashable, Sendable {
             attachments: attachments,
             reactions: reactions,
             unfurls: unfurls,
+            approval: approval,
             createdAt: createdAt
         )
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, seq, body, attachments, reactions, unfurls
+        case id, seq, body, attachments, reactions, unfurls, approval
         case workspaceId = "workspace_id"
         case channelId = "channel_id"
         case threadRootId = "thread_root_id"
@@ -644,18 +649,22 @@ public struct CustomEmoji: Codable, Identifiable, Hashable, Sendable {
 
 public struct PresenceResponse: Codable, Hashable, Sendable {
     public let onlineActorIds: [String]
+    public let pausedAgentIds: [String]
 
-    public init(onlineActorIds: [String]) {
+    public init(onlineActorIds: [String], pausedAgentIds: [String] = []) {
         self.onlineActorIds = onlineActorIds
+        self.pausedAgentIds = pausedAgentIds
     }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         self.onlineActorIds = try container.decodeIfPresent([String].self, forKey: .onlineActorIds) ?? []
+        self.pausedAgentIds = try container.decodeIfPresent([String].self, forKey: .pausedAgentIds) ?? []
     }
 
     enum CodingKeys: String, CodingKey {
         case onlineActorIds = "online_actor_ids"
+        case pausedAgentIds = "paused_agent_ids"
     }
 }
 
@@ -867,6 +876,11 @@ public enum AwenEventType {
     public static let jamStarted = "jam.started"
     public static let jamEnded = "jam.ended"
     public static let jamTranscript = "jam.transcript"
+    public static let agentDraft = "agent.draft"
+    public static let agentDraftResolved = "agent.draft_resolved"
+    public static let agentProfileUpdated = "agent.profile_updated"
+    public static let agentStatus = "agent.status"
+    public static let agentAutomationDue = "agent.automation_due"
 }
 
 public struct WsPresencePayload: Codable, Hashable, Sendable {
@@ -892,9 +906,13 @@ public struct WsServerFrame: Codable, Sendable {
     public let event: AwenEvent?
     public let type: String?
     public let channelId: String?
+    public let threadRootId: String?
     public let actorId: String?
     public let online: Bool?
+    public let state: String?
+    public let detail: String?
     public let payload: WsPresencePayload?
+    public let agentStatusPayload: AgentStatus?
     public let ts: Int64?
     public let error: String?
 
@@ -906,6 +924,28 @@ public struct WsServerFrame: Codable, Sendable {
         payload?.online ?? online
     }
 
+    public var resolvedAgentStatus: AgentStatus? {
+        if let agentStatusPayload {
+            return agentStatusPayload
+        }
+        guard type == AwenEventType.agentStatus,
+              let actorId, !actorId.isEmpty,
+              let channelId, !channelId.isEmpty,
+              let state, !state.isEmpty else {
+            return nil
+        }
+        let updatedAt = ts ?? Int64(Date().timeIntervalSince1970)
+        return AgentStatus(
+            actorId: actorId,
+            channelId: channelId,
+            threadRootId: threadRootId,
+            state: state,
+            detail: detail,
+            updatedAt: updatedAt,
+            expiresAt: state == AgentStatusState.idle.rawValue ? nil : updatedAt + 60
+        )
+    }
+
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         self.op = try container.decode(String.self, forKey: .op)
@@ -915,18 +955,48 @@ public struct WsServerFrame: Codable, Sendable {
         self.event = try container.decodeIfPresent(AwenEvent.self, forKey: .event)
         self.type = try container.decodeIfPresent(String.self, forKey: .type)
         self.channelId = try container.decodeIfPresent(String.self, forKey: .channelId)
+        let rawRoot = try container.decodeIfPresent(String.self, forKey: .threadRootId)
+        self.threadRootId = (rawRoot?.isEmpty == false) ? rawRoot : nil
         self.actorId = try container.decodeIfPresent(String.self, forKey: .actorId)
         self.online = try container.decodeIfPresent(Bool.self, forKey: .online)
+        self.state = try container.decodeIfPresent(String.self, forKey: .state)
+        let rawDetail = try container.decodeIfPresent(String.self, forKey: .detail)
+        self.detail = (rawDetail?.isEmpty == false) ? rawDetail : nil
         self.payload = try? container.decodeIfPresent(WsPresencePayload.self, forKey: .payload)
+        self.agentStatusPayload = try? container.decodeIfPresent(AgentStatus.self, forKey: .payload)
         self.ts = try container.decodeIfPresent(Int64.self, forKey: .ts)
         self.error = try container.decodeIfPresent(String.self, forKey: .error)
     }
 
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(op, forKey: .op)
+        try container.encodeIfPresent(seq, forKey: .seq)
+        try container.encodeIfPresent(latestSeq, forKey: .latestSeq)
+        try container.encodeIfPresent(workspaceId, forKey: .workspaceId)
+        try container.encodeIfPresent(event, forKey: .event)
+        try container.encodeIfPresent(type, forKey: .type)
+        try container.encodeIfPresent(channelId, forKey: .channelId)
+        try container.encodeIfPresent(threadRootId, forKey: .threadRootId)
+        try container.encodeIfPresent(actorId, forKey: .actorId)
+        try container.encodeIfPresent(online, forKey: .online)
+        try container.encodeIfPresent(state, forKey: .state)
+        try container.encodeIfPresent(detail, forKey: .detail)
+        if let agentStatusPayload {
+            try container.encode(agentStatusPayload, forKey: .payload)
+        } else if let payload {
+            try container.encode(payload, forKey: .payload)
+        }
+        try container.encodeIfPresent(ts, forKey: .ts)
+        try container.encodeIfPresent(error, forKey: .error)
+    }
+
     enum CodingKeys: String, CodingKey {
-        case op, seq, event, type, online, payload, ts, error
+        case op, seq, event, type, online, state, detail, payload, ts, error
         case latestSeq = "latest_seq"
         case workspaceId = "workspace_id"
         case channelId = "channel_id"
+        case threadRootId = "thread_root_id"
         case actorId = "actor_id"
     }
 }

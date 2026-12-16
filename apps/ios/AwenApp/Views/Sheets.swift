@@ -6,9 +6,21 @@ struct ThreadSheetView: View {
     @Environment(\.dismiss) private var dismiss
     let root: Message
 
-    @State private var replies: [Message] = []
     @State private var draft = ""
     @State private var alsoSendToChannel = false
+    @State private var inspectedAgent: Actor?
+
+    private var replies: [Message] {
+        store.threadRepliesByRoot[root.id] ?? []
+    }
+
+    private var pendingDrafts: [AgentDraft] {
+        store.pendingDrafts(in: root.channelId, threadRootId: root.id)
+    }
+
+    private var threadStatuses: [AgentStatus] {
+        store.activeAgentStatuses(in: root.channelId, threadRootId: root.id)
+    }
 
     private var channelDisplayName: String {
         guard let ch = store.channelsById[root.channelId] else { return "#channel" }
@@ -20,45 +32,41 @@ struct ThreadSheetView: View {
             VStack(spacing: 0) {
                 List {
                     Section("Thread") {
-                        VStack(alignment: .leading, spacing: 4) {
-                            HStack(spacing: 6) {
-                                Text(store.actorsById[root.authorId]?.displayName ?? root.authorId)
-                                    .font(.subheadline.bold())
-                                Text(Date(timeIntervalSince1970: TimeInterval(root.createdAt)), style: .time)
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                            }
-                            Text(.init(root.body))
-                                .textSelection(.enabled)
-                        }
+                        threadMessageRow(root, isRoot: true)
                     }
+
                     Section("Replies (\(replies.count))") {
                         ForEach(replies) { reply in
-                            VStack(alignment: .leading, spacing: 4) {
-                                HStack(spacing: 6) {
-                                    Text(store.actorsById[reply.authorId]?.displayName ?? reply.authorId)
-                                        .font(.caption.bold())
-                                    Text(Date(timeIntervalSince1970: TimeInterval(reply.createdAt)), style: .time)
-                                        .font(.caption2)
-                                        .foregroundStyle(.secondary)
-                                    if reply.alsoSendToChannel == true {
-                                        Text("Also sent to channel")
-                                            .font(.caption2)
-                                            .foregroundStyle(.indigo)
+                            threadMessageRow(reply, isRoot: false)
+                        }
+                    }
+
+                    if !pendingDrafts.isEmpty {
+                        Section("Pending Drafts (\(pendingDrafts.count))") {
+                            ForEach(pendingDrafts) { pending in
+                                AgentDraftCardView(
+                                    draft: pending,
+                                    showThreadLink: false,
+                                    onInspectAgent: { agent in
+                                        inspectedAgent = agent
                                     }
-                                }
-                                Text(.init(reply.body))
-                                    .font(.body)
-                                    .textSelection(.enabled)
+                                )
+                                .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
+                                .listRowBackground(Color.clear)
+                                .listRowSeparator(.hidden)
                             }
                         }
                     }
                 }
+                .tint(.primary)
+
+                AgentLiveStatusBar(statuses: threadStatuses)
+
+                MentionAutocompleteBar(text: $draft)
 
                 VStack(alignment: .leading, spacing: 8) {
                     Toggle("Also send to \(channelDisplayName)", isOn: $alsoSendToChannel)
                         .font(.caption)
-                        .tint(.indigo)
 
                     HStack {
                         TextField("Reply...", text: $draft)
@@ -70,14 +78,12 @@ struct ThreadSheetView: View {
                             draft = ""
                             alsoSendToChannel = false
                             Task {
-                                if let sent = await store.sendReply(
+                                _ = await store.sendReply(
                                     channelId: root.channelId,
                                     rootId: root.id,
                                     body: text,
                                     alsoSendToChannel: broadcast
-                                ) {
-                                    replies.append(sent)
-                                }
+                                )
                             }
                         }
                         .buttonStyle(.borderedProminent)
@@ -92,7 +98,47 @@ struct ThreadSheetView: View {
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
             }
             .task {
-                replies = await store.listReplies(channelId: root.channelId, rootId: root.id)
+                _ = await store.listReplies(channelId: root.channelId, rootId: root.id)
+            }
+            .sheet(item: $inspectedAgent) { agent in
+                AgentProfileSheetView(agent: agent)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func threadMessageRow(_ message: Message, isRoot: Bool) -> some View {
+        let author = store.actorsById[message.authorId]
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                if let author, author.isAgent {
+                    Button {
+                        inspectedAgent = author
+                    } label: {
+                        Text(author.displayName)
+                            .font(isRoot ? .subheadline.bold() : .caption.bold())
+                            .foregroundStyle(.primary)
+                    }
+                    .buttonStyle(.plain)
+                    AgentAIBadge()
+                } else {
+                    Text(author?.displayName ?? message.authorId)
+                        .font(isRoot ? .subheadline.bold() : .caption.bold())
+                }
+                Text(Date(timeIntervalSince1970: TimeInterval(message.createdAt)), style: .time)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                if !isRoot && message.alsoSendToChannel == true {
+                    Text("Also sent to channel")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            Text(.init(message.body))
+                .font(.body)
+                .textSelection(.enabled)
+            if let approval = message.approval {
+                MessageApprovalLabel(approval: approval)
             }
         }
     }
@@ -348,6 +394,9 @@ struct QuickSwitcherSheetView: View {
                                         .frame(width: 8, height: 8)
                                     Label(actor.displayName, systemImage: actor.isAgent ? "cpu" : "person.circle")
                                         .foregroundStyle(.primary)
+                                    if actor.isAgent {
+                                        AgentAIBadge()
+                                    }
                                     Spacer()
                                     Text("@\(actor.handle)").font(.caption).foregroundStyle(.secondary)
                                 }

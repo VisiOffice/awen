@@ -683,6 +683,125 @@ public final class AwenClient: @unchecked Sendable {
         let _: Ignored = try await request(method: "DELETE", path: "/v1/me/push-devices/\(deviceId)")
     }
 
+    // MARK: - Agents (Profiles, Drafts, Live Status & Automations)
+
+    public func getAgentProfile(actorId: String, workspaceId: String? = nil) async throws -> AgentProfile {
+        try await request(
+            method: "GET",
+            path: "/v1/agents/\(actorId)/profile",
+            workspaceOverride: workspaceId
+        )
+    }
+
+    public func updateAgentProfile(
+        actorId: String,
+        patch: AgentProfilePatch,
+        workspaceId: String? = nil
+    ) async throws -> AgentProfile {
+        try await request(
+            method: "PATCH",
+            path: "/v1/agents/\(actorId)/profile",
+            body: patch,
+            workspaceOverride: workspaceId
+        )
+    }
+
+    public func listChannelDrafts(channelId: String) async throws -> [AgentDraft] {
+        struct Resp: Decodable { let drafts: [AgentDraft]? }
+        let res: Resp = try await request(method: "GET", path: "/v1/channels/\(channelId)/drafts")
+        return res.drafts ?? []
+    }
+
+    public func sendDraft(draftId: String, body: String? = nil) async throws -> DraftSendResponse {
+        struct SendBody: Encodable {
+            let body: String?
+        }
+        return try await request(
+            method: "POST",
+            path: "/v1/drafts/\(draftId)/send",
+            body: SendBody(body: body)
+        )
+    }
+
+    public func discardDraft(draftId: String) async throws -> AgentDraft {
+        struct Empty: Encodable {}
+        return try await request(
+            method: "POST",
+            path: "/v1/drafts/\(draftId)/discard",
+            body: Empty()
+        )
+    }
+
+    public func listChannelAgentStatuses(channelId: String) async throws -> [AgentStatus] {
+        struct Resp: Decodable { let statuses: [AgentStatus]? }
+        let res: Resp = try await request(method: "GET", path: "/v1/channels/\(channelId)/agent-statuses")
+        return res.statuses ?? []
+    }
+
+    public func automationsURL(workspaceId: String, agentActorId: String? = nil) -> URL? {
+        var query: [URLQueryItem] = []
+        if let agentActorId, !agentActorId.isEmpty {
+            query.append(URLQueryItem(name: "agent_actor_id", value: agentActorId))
+        }
+        return buildURL(path: "/v1/workspaces/\(workspaceId)/automations", query: query)
+    }
+
+    public func listAutomations(workspaceId: String, agentActorId: String? = nil) async throws -> [AgentAutomation] {
+        struct Resp: Decodable { let automations: [AgentAutomation]? }
+        var query: [URLQueryItem] = []
+        if let agentActorId, !agentActorId.isEmpty {
+            query.append(URLQueryItem(name: "agent_actor_id", value: agentActorId))
+        }
+        let res: Resp = try await request(
+            method: "GET",
+            path: "/v1/workspaces/\(workspaceId)/automations",
+            query: query,
+            workspaceOverride: workspaceId
+        )
+        return res.automations ?? []
+    }
+
+    public func getAutomation(automationId: String) async throws -> AgentAutomation {
+        try await request(method: "GET", path: "/v1/automations/\(automationId)")
+    }
+
+    public func createAutomation(
+        workspaceId: String,
+        payload: AgentAutomationCreate
+    ) async throws -> AgentAutomation {
+        try await request(
+            method: "POST",
+            path: "/v1/workspaces/\(workspaceId)/automations",
+            body: payload,
+            workspaceOverride: workspaceId
+        )
+    }
+
+    public func updateAutomation(
+        automationId: String,
+        patch: AgentAutomationPatch
+    ) async throws -> AgentAutomation {
+        try await request(
+            method: "PATCH",
+            path: "/v1/automations/\(automationId)",
+            body: patch
+        )
+    }
+
+    public func deleteAutomation(automationId: String) async throws {
+        struct Ignored: Decodable {}
+        let _: Ignored = try await request(method: "DELETE", path: "/v1/automations/\(automationId)")
+    }
+
+    public func runAutomationNow(automationId: String) async throws -> AutomationRunResponse {
+        struct Empty: Encodable {}
+        return try await request(
+            method: "POST",
+            path: "/v1/automations/\(automationId)/run",
+            body: Empty()
+        )
+    }
+
     // MARK: - Core Request Helper
 
     private func buildURL(path: String, query: [URLQueryItem]) -> URL? {
