@@ -592,17 +592,17 @@ test_notif_v2_should_notify_desktop_matrix :: proc(t: ^testing.T) {
 	testing.expect(t, n && att)
 	testing.expect_value(t, prev, "Regular update")
 
-	// 3. Default rule = Nothing: suppresses normal, mention, DM, thread reply, and Jam (unless channel override).
+	// 3. Default rule = Nothing: suppresses normal, mention, DM, thread reply, and Sync (unless channel override).
 	app.prefs.data.notif_default_rule = .Nothing
 	n, _, _ = should_notify_desktop(app, "ch1", true, true, true, false, "Hey @robert", "", now_work, author_name = "Alice")
 	testing.expect(t, !n)
-	n, _, _ = should_notify_desktop(app, "ch1", false, false, false, true, "Standup Jam", "", now_work, author_name = "Alice")
+	n, _, _ = should_notify_desktop(app, "ch1", false, false, false, true, "Standup Sync", "", now_work, author_name = "Alice")
 	testing.expect(t, !n)
 	// Explicit channel override "all" overrides default Nothing.
 	n, _, _ = should_notify_desktop(app, "ch1", false, false, false, false, "Alert", "all", now_work, author_name = "Alice")
 	testing.expect(t, n)
 
-	// 4. Thread replies & New Jams individual toggles under default Mentions_And_DMs.
+	// 4. Thread replies & New Syncs individual toggles under default Mentions_And_DMs.
 	app.prefs.data.notif_default_rule = .Mentions_And_DMs
 	app.prefs.data.notif_thread_replies = true
 	n, _, _ = should_notify_desktop(app, "ch1", false, false, true, false, "Follow-up reply", "", now_work, author_name = "Alice")
@@ -613,10 +613,10 @@ test_notif_v2_should_notify_desktop_matrix :: proc(t: ^testing.T) {
 	app.prefs.data.notif_thread_replies = true
 
 	app.prefs.data.notif_new_jams = true
-	n, _, _ = should_notify_desktop(app, "ch1", false, false, false, true, "Design Jam", "", now_work, author_name = "Alice")
+	n, _, _ = should_notify_desktop(app, "ch1", false, false, false, true, "Design Sync", "", now_work, author_name = "Alice")
 	testing.expect(t, n)
 	app.prefs.data.notif_new_jams = false
-	n, _, _ = should_notify_desktop(app, "ch1", false, false, false, true, "Design Jam", "", now_work, author_name = "Alice")
+	n, _, _ = should_notify_desktop(app, "ch1", false, false, false, true, "Design Sync", "", now_work, author_name = "Alice")
 	testing.expect(t, !n)
 	app.prefs.data.notif_new_jams = true
 
@@ -656,7 +656,7 @@ test_notif_v2_should_notify_desktop_matrix :: proc(t: ^testing.T) {
 
 	n, _, prev = should_notify_desktop(app, "ch1", false, false, false, true, "Private Sync", "", now_work, author_name = "Alice")
 	testing.expect(t, n)
-	testing.expect_value(t, prev, "New Jam started in #general")
+	testing.expect_value(t, prev, "New Sync started in #general")
 	app.prefs.data.notif_include_preview = true
 
 	// 8. Flash taskbar / bounce dock toggle controls attention return value.

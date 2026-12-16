@@ -31,8 +31,8 @@ Commands:
   awen messages <channel_id> [thread_root_id]
   awen react <message_id> <emoji>
   awen search <workspace_id> <query...>
-  awen jam start <channel_id> [title]
-  awen jam transcripts <jam_id>
+  awen sync start <channel_id> [title]
+  awen sync transcripts <sync_id>
   awen import slack <workspace_id> <export_dir_or_zip>
   awen mcp                                     Start MCP JSON-RPC 2.0 server over stdio`)
 }
@@ -177,7 +177,7 @@ main :: proc() {
 		st, body, err := client_request(client, "GET", fmt.tprintf("/v1/workspaces/%s/search?q=%s", args[1], q))
 		emit_and_exit(st, body, err)
 
-	case "jam":
+	case "sync", "jam":
 		if len(args) >= 3 && args[1] == "start" {
 			Payload :: struct {
 				title: string `json:"title,omitempty"`,
@@ -191,7 +191,7 @@ main :: proc() {
 			st, body, err := client_request(client, "GET", fmt.tprintf("/v1/jams/%s/transcripts", args[2]))
 			emit_and_exit(st, body, err)
 		}
-		fmt.eprintln(`{"error":"usage: awen jam start <channel_id> [title] | awen jam transcripts <jam_id>"}`)
+		fmt.eprintln(`{"error":"usage: awen sync start <channel_id> [title] | awen sync transcripts <sync_id>"}`)
 		os.exit(1)
 
 	case "import":

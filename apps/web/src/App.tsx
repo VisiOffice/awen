@@ -2272,10 +2272,11 @@ export function App() {
         return true;
       }
 
+      case "sync":
       case "jam": {
         clearDraftForKey(sourceDraftKey);
         setSlashNotice(null);
-        const title = args || `${activeChannel.name} Jam`;
+        const title = args || `${activeChannel.name} Sync`;
         const res = await api.startOrJoinJam(activeChannel.id, title);
         setOpenThreadId(null);
         setDetailsTab(null);
@@ -2287,11 +2288,11 @@ export function App() {
       case "leave": {
         clearDraftForKey(sourceDraftKey);
         if (!joinedJam) {
-          setSlashNotice({ kind: "info", text: "You are not currently in a Jam." });
+          setSlashNotice({ kind: "info", text: "You are not currently in a Sync." });
           return true;
         }
         setJoinedJam(null);
-        setSlashNotice({ kind: "info", text: "Left the active Jam." });
+        setSlashNotice({ kind: "info", text: "Left the active Sync." });
         return true;
       }
 
@@ -2910,7 +2911,7 @@ export function App() {
 
   async function handleStartOrJoinJam() {
     if (!api || !activeChannel) return;
-    const res = await api.startOrJoinJam(activeChannel.id, `${activeChannel.name} Jam`);
+    const res = await api.startOrJoinJam(activeChannel.id, `${activeChannel.name} Sync`);
     setOpenThreadId(null);
     setDetailsTab(null);
     setJoinedJam(res);
@@ -4029,11 +4030,11 @@ export function App() {
               <button
                 type="button"
                 className={`btn btn-sm ${activeJamInChannel ? "btn-green" : ""}`}
-                title={activeJamInChannel ? "Join Live Jam" : "Start Jam"}
+                title={activeJamInChannel ? "Join Live Sync" : "Start Sync"}
                 onClick={() => void handleStartOrJoinJam()}
               >
                 <Radio size={14} />{" "}
-                <span className="header-btn-label">{activeJamInChannel ? "Join Live Jam" : "Start Jam"}</span>
+                <span className="header-btn-label">{activeJamInChannel ? "Join Live Sync" : "Start Sync"}</span>
               </button>
               <button
                 type="button"
@@ -4054,7 +4055,7 @@ export function App() {
               <strong>{activeJamInChannel.title}</strong> is live with AI transcription enabled.
             </span>
             <button type="button" className="btn btn-green btn-sm" onClick={() => void handleStartOrJoinJam()}>
-              Join Jam
+              Join Sync
             </button>
           </div>
         )}
@@ -4076,7 +4077,7 @@ export function App() {
             <div className="empty-state">
               <h3>Welcome to {activeChannel?.kind === "dm" ? activeChannel.name : `#${activeChannel?.name ?? "awen"}`}</h3>
               <p>
-                Post a message (Markdown &amp; fenced code supported), drag/paste files, start a LiveKit Jam, or spawn an
+                Post a message (Markdown &amp; fenced code supported), drag/paste files, start a LiveKit Sync, or spawn an
                 AI agent via <code>awen mcp</code>.
               </p>
             </div>

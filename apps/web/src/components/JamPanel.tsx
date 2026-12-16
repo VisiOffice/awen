@@ -309,13 +309,13 @@ export function JamPanel({ api, me, jamSession, transcripts, onLeave, onEnded }:
         <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
           <Radio size={16} color="#22c55e" />
           <div>
-            <div style={{ fontWeight: 700, fontSize: 14 }}>Jam · {jamSession.jam.title}</div>
+            <div style={{ fontWeight: 700, fontSize: 14 }}>Sync · {jamSession.jam.title}</div>
             <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
               LiveKit: {connState} · {participants.length} in room
             </div>
           </div>
         </div>
-        <button type="button" className="icon-btn" onClick={onLeave} title="Leave Jam">
+        <button type="button" className="icon-btn" onClick={onLeave} title="Leave Sync">
           <X size={16} />
         </button>
       </div>
@@ -447,7 +447,7 @@ export function JamPanel({ api, me, jamSession, transcripts, onLeave, onEnded }:
               </button>
             </div>
             <button type="button" className="btn btn-danger btn-sm" onClick={() => void handleEndJam()}>
-              <PhoneOff size={13} /> End Jam
+              <PhoneOff size={13} /> End Sync
             </button>
           </div>
         </div>
@@ -512,7 +512,7 @@ export function JamPanel({ api, me, jamSession, transcripts, onLeave, onEnded }:
                     : `${activeScreen.participantName}'s screen`}
                 </span>
                 <span className="jam-stage-fullscreen-sub">
-                  · Jam: {jamSession.jam.title}
+                  · Sync: {jamSession.jam.title}
                 </span>
               </div>
               <div className="jam-stage-fullscreen-actions">

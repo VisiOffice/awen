@@ -413,7 +413,7 @@ export function SearchModal({
       <div className="modal-card" style={{ maxWidth: 580 }} onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
           <h3 className="modal-title" style={{ display: "flex", alignItems: "center", gap: 8 }}>
-            <Search size={16} /> Search Messages &amp; Jam Transcripts
+            <Search size={16} /> Search Messages &amp; Sync Transcripts
           </h3>
           <button type="button" className="icon-btn" onClick={onClose}>
             <X size={16} />
@@ -423,7 +423,7 @@ export function SearchModal({
           ref={inputRef}
           className="input"
           autoFocus
-          placeholder="Search messages & Jams (e.g. from:@alice in:#general has:file)..."
+          placeholder="Search messages & Syncs (e.g. from:@alice in:#general has:file)..."
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           style={{ marginBottom: 8 }}
@@ -477,7 +477,7 @@ export function SearchModal({
                     {h.label ? ` · ${h.label}` : ""}
                   </span>
                   <span className={`badge ${h.source === "jam_transcript" ? "badge-jam" : "badge-agent"}`}>
-                    {h.source === "jam_transcript" ? "Jam Transcript" : "Message"}
+                    {h.source === "jam_transcript" ? "Sync Transcript" : "Message"}
                   </span>
                 </div>
                 <div style={{ fontSize: 13.5, color: h.snippet ? "var(--text-primary)" : "var(--text-muted)" }}>

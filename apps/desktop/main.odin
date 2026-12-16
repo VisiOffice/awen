@@ -1533,7 +1533,7 @@ init_menus_and_actions :: proc(app: ^Desktop_App) {
 		{name = "awen.toggle_menubar",    label = "Toggle Menu Bar"},
 		{name = "awen.prev_channel",      label = "Previous Channel"},
 		{name = "awen.next_channel",      label = "Next Channel"},
-		{name = "awen.jam",               label = "Start or Join Jam"},
+		{name = "awen.jam",               label = "Start or Join Sync"},
 		{name = "awen.upload",            label = "Attach File"},
 		{name = "awen.open_channel",      label = "Jump to Channel"},
 		{name = "awen.open_dm",           label = "Direct Message"},

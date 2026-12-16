@@ -7,7 +7,7 @@ import "core:os"
 import "core:strings"
 
 // Built-in MCP (Model Context Protocol) JSON-RPC 2.0 server over stdio.
-// Lets Claude Code, Codex, Goose, and other MCP hosts natively read/write Awen channels and Jam transcripts.
+// Lets Claude Code, Codex, Goose, and other MCP hosts natively read/write Awen channels and Sync transcripts.
 
 run_mcp_server :: proc(client: Client) {
 	reader: bufio.Reader
@@ -109,9 +109,9 @@ handle_mcp_line :: proc(client: Client, line: string) -> string {
 				`{"name":"awen_list_channels","description":"List accessible channels in an Awen workspace","inputSchema":{"type":"object","properties":{"workspace_id":{"type":"string"}},"required":["workspace_id"]}},`,
 				`{"name":"awen_read_messages","description":"Read recent messages or thread replies in a channel","inputSchema":{"type":"object","properties":{"channel_id":{"type":"string"},"thread_root_id":{"type":"string"},"limit":{"type":"integer"}},"required":["channel_id"]}},`,
 				`{"name":"awen_send_message","description":"Post a message or thread reply to an Awen channel","inputSchema":{"type":"object","properties":{"channel_id":{"type":"string"},"body":{"type":"string"},"thread_root_id":{"type":"string"}},"required":["channel_id","body"]}},`,
-				`{"name":"awen_search","description":"Search messages and live Jam call transcripts in a workspace","inputSchema":{"type":"object","properties":{"workspace_id":{"type":"string"},"query":{"type":"string"},"channel_id":{"type":"string"}},"required":["workspace_id","query"]}},`,
-				`{"name":"awen_start_jam","description":"Start or join an active LiveKit Jam call in a channel","inputSchema":{"type":"object","properties":{"channel_id":{"type":"string"},"title":{"type":"string"}},"required":["channel_id"]}},`,
-				`{"name":"awen_get_jam_transcripts","description":"Read live spoken transcript segments from an Awen Jam","inputSchema":{"type":"object","properties":{"jam_id":{"type":"string"}},"required":["jam_id"]}}`,
+				`{"name":"awen_search","description":"Search messages and live Sync call transcripts in a workspace","inputSchema":{"type":"object","properties":{"workspace_id":{"type":"string"},"query":{"type":"string"},"channel_id":{"type":"string"}},"required":["workspace_id","query"]}},`,
+				`{"name":"awen_start_jam","description":"Start or join an active LiveKit Sync call in a channel","inputSchema":{"type":"object","properties":{"channel_id":{"type":"string"},"title":{"type":"string"}},"required":["channel_id"]}},`,
+				`{"name":"awen_get_jam_transcripts","description":"Read live spoken transcript segments from an Awen Sync","inputSchema":{"type":"object","properties":{"jam_id":{"type":"string"}},"required":["jam_id"]}}`,
 				`]}}`,
 			},
 			context.temp_allocator,

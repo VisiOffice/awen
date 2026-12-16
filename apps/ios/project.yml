@@ -32,8 +32,8 @@ targets:
           - CFBundleTypeRole: Editor
             CFBundleURLName: app.visioffice.awen
             CFBundleURLSchemes: [awen]
-        NSMicrophoneUsageDescription: Awen uses your microphone for live audio Jams.
-        NSCameraUsageDescription: Awen uses your camera for live video Jams.
+        NSMicrophoneUsageDescription: Awen uses your microphone for live Syncs.
+        NSCameraUsageDescription: Awen uses your camera for live video Syncs.
         UIBackgroundModes: [audio, remote-notification]
         UILaunchScreen:
           UIColorName: LaunchBackground

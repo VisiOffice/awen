@@ -3,7 +3,7 @@
 Production deployment uses `deploy/docker-compose.prod.yml` with:
 - `awen` (Odin server + compiled Vite/React SPA, listening on `127.0.0.1:${AWEN_BIND_PORT:-8080}`, pulled from the multi-arch GHCR image `ghcr.io/visioffice/awen:latest` for `linux/amd64` and `linux/arm64` — or built from source with `--build`)
 - `postgres` (PostgreSQL 17 with embedded migrations applied on startup)
-- `livekit` (LiveKit SFU for Jams, signaling on `127.0.0.1:${AWEN_LIVEKIT_BIND_PORT:-7880}`, WebRTC on TCP `7881` + UDP `50000-50050`)
+- `livekit` (LiveKit SFU for Syncs, signaling on `127.0.0.1:${AWEN_LIVEKIT_BIND_PORT:-7880}`, WebRTC on TCP `7881` + UDP `50000-50050`)
 - Cloudflare R2 for presigned attachment uploads (`AWEN_S3_REGION=auto`)
 - Optional `caddy` service (`--profile caddy`) for standalone boxes without an existing reverse proxy
 
@@ -114,7 +114,7 @@ docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env.prod --p
 
 1. `curl -fsS https://chat.visioffice.app/v1/health` (and `/up`) → `{"ok":true,"service":"awen",...,"auth_mode":"oidc"}`.
 2. `curl -fsS https://chat.visioffice.app/api/auth/session` → `{"authenticated":false,"auth_mode":"oidc",...}`.
-3. Open `https://chat.visioffice.app` in a browser → click Sign in → verify redirect through `accounts.visioffice.app`, callback to `/auth/callback`, organisation sync via `GET /api/apps/organisations`, WebSocket connection, file upload to R2, and a LiveKit Jam.
+3. Open `https://chat.visioffice.app` in a browser → click Sign in → verify redirect through `accounts.visioffice.app`, callback to `/auth/callback`, organisation sync via `GET /api/apps/organisations`, WebSocket connection, file upload to R2, and a LiveKit Sync.
 4. Sign out from `accounts.visioffice.app` (or another suite app) → verify `POST /auth/backchannel-logout` revokes the Awen session and closes the WebSocket.
 
 ## 6. Automated Backups & Restore

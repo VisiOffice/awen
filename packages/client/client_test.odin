@@ -36,9 +36,13 @@ test_native_auth_urls_and_slash_commands :: proc(t: ^testing.T) {
 	testing.expect_value(t, parsed.command, "topic")
 	testing.expect_value(t, parsed.args, "Release prep for v0.18")
 
-	matches := match_slash_autocomplete("/ja")
+	matches := match_slash_autocomplete("/sy")
 	testing.expect_value(t, len(matches), 1)
-	testing.expect_value(t, matches[0].name, "jam")
+	testing.expect_value(t, matches[0].name, "sync")
+
+	alias_matches := match_slash_autocomplete("/ja")
+	testing.expect_value(t, len(alias_matches), 1)
+	testing.expect_value(t, alias_matches[0].name, "sync")
 
 	all_matches := match_slash_autocomplete("/")
 	testing.expect_value(t, len(all_matches), len(SLASH_COMMANDS))

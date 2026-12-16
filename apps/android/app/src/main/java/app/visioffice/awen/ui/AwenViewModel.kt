@@ -908,7 +908,7 @@ class AwenViewModel(app: Application) : AndroidViewModel(app) {
         val ch = _state.value.activeChannel ?: return
         viewModelScope.launch {
             runCatching {
-                val res = client.startOrJoinJam(ch.id, title.ifBlank { "${ch.name} Jam" })
+                val res = client.startOrJoinJam(ch.id, title.ifBlank { "${ch.name} Sync" })
                 val trs = runCatching { client.listJamTranscripts(res.jam.id) }.getOrDefault(emptyList())
                 _state.update {
                     it.copy(

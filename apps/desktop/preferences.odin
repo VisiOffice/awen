@@ -713,7 +713,7 @@ reset_all_channel_notif_exceptions :: proc(app: ^Desktop_App) -> int {
 
 // Master desktop notification decision engine.
 // Enforces global mute, DND, quiet hours schedule, channel overrides, default rule,
-// thread replies toggle, new Jams toggle, CSV keywords, preview privacy, and flash attention.
+// thread replies toggle, new Syncs toggle, CSV keywords, preview privacy, and flash attention.
 should_notify_desktop :: proc(
 	app: ^Desktop_App,
 	ch_id: string,
@@ -780,7 +780,7 @@ should_notify_desktop :: proc(
 		return false, false, ""
 	}
 
-	// 6. Rule matching (Jams, Thread replies, Channel override, Default rule, Keywords).
+	// 6. Rule matching (Syncs, Thread replies, Channel override, Default rule, Keywords).
 	kw_match := !is_jam && message_matches_keywords(msg_body, p.notif_keywords)
 	effective_mention := is_mention || kw_match
 	triggered := false
@@ -821,16 +821,16 @@ should_notify_desktop :: proc(
 	// 7. Message preview privacy redaction.
 	if p.notif_include_preview {
 		if is_jam && msg_body == "" {
-			preview_text = strings.clone("Started a new Jam", allocator)
+			preview_text = strings.clone("Started a new Sync", allocator)
 		} else {
 			preview_text = strings.clone(msg_body, allocator)
 		}
 	} else {
 		if is_jam {
 			if ch_lbl != "" {
-				preview_text = fmt.aprintf("New Jam started in #%s", ch_lbl, allocator = allocator)
+				preview_text = fmt.aprintf("New Sync started in #%s", ch_lbl, allocator = allocator)
 			} else {
-				preview_text = strings.clone("New Jam started", allocator)
+				preview_text = strings.clone("New Sync started", allocator)
 			}
 		} else if is_dm {
 			if author_name != "" {
@@ -2164,7 +2164,7 @@ build_prefs_tab_notifications :: proc(app: ^Desktop_App, c: ^Builder_Cursor, cx,
 	cy += 42
 
 	if app.prefs.notif_subtab == .General {
-		// 1. Default Notification Rule (3-way radio + Thread replies + New Jams)
+		// 1. Default Notification Rule (3-way radio + Thread replies + New Syncs)
 		add_label(app, c, ID_PREFS_NOTIF_HDR, "prefs.notif_hdr", "DEFAULT NOTIFICATION RULE", {cx, cy, cw, 16}, {
 			box = .None, color = t.text_muted, font_size = 11, align = .Left, valign = .Middle, inset = 0,
 		})
@@ -2186,7 +2186,7 @@ build_prefs_tab_notifications :: proc(app: ^Desktop_App, c: ^Builder_Cursor, cx,
 		cy = emit_prefs_toggle_row_compact(
 			app, c,
 			ID_PREFS_NOTIF_JAM_BG, ID_PREFS_NOTIF_JAM_LBL, ID_PREFS_NOTIF_JAM_TOGGLE,
-			"prefs.notif_jams", "New Jams (when a Jam starts in a channel)",
+			"prefs.notif_jams", "New Syncs (when a Sync starts in a channel)",
 			cx, cy, cw, p.notif_new_jams,
 		)
 		cy += 4

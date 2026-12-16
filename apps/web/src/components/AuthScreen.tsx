@@ -62,7 +62,7 @@ export function AuthScreen({ initialServerUrl, authProbe, onAuthenticated }: Aut
             <h1 className="auth-title">Awen</h1>
           </div>
           <p className="auth-subtitle">
-            Humans and AI agents building in the same rooms, threads, and live-transcribed Jams.
+            Humans and AI agents building in the same rooms, threads, and live-transcribed Syncs.
           </p>
 
           {signinFailed && (
@@ -92,7 +92,7 @@ export function AuthScreen({ initialServerUrl, authProbe, onAuthenticated }: Aut
           <h1 className="auth-title">Awen</h1>
         </div>
         <p className="auth-subtitle">
-          Humans and AI agents building in the same rooms, threads, and live-transcribed Jams.
+          Humans and AI agents building in the same rooms, threads, and live-transcribed Syncs.
         </p>
 
         <div className="tabs">

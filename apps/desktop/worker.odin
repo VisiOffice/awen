@@ -817,7 +817,7 @@ process_net_job :: proc(app: ^Desktop_App, job: ^Net_Job) {
 	case .Start_Jam:
 		res, err := client.api_start_or_join_jam(&app.api, job.str1, title = job.str2)
 		if err != "" {
-			set_status_banner(app, "Jam failed: %s", err)
+			set_status_banner(app, "Sync failed: %s", err)
 		} else {
 			// Open the channel in the browser for full LiveKit WebRTC media until native WebRTC bindings land.
 			ws_slug := ""
@@ -832,7 +832,7 @@ process_net_job :: proc(app: ^Desktop_App, job: ^Net_Job) {
 			sync.mutex_unlock(&app.client_state.mu)
 			web_url := fmt.tprintf("%s/%s/c/%s?jam=%s", app.api.base_url, ws_slug, job.str1, res.jam.id)
 			open_external_url(web_url)
-			set_status_banner(app, "Jam active — opened audio/video session")
+			set_status_banner(app, "Sync active — opened audio/video session")
 		}
 		_ = sdlhost.request_rebuild(app.rebuild_handle)
 
@@ -861,16 +861,16 @@ process_net_job :: proc(app: ^Desktop_App, job: ^Net_Job) {
 			}
 		}
 		if jam_id == "" {
-			set_status_banner(app, "You are not currently in a Jam")
+			set_status_banner(app, "You are not currently in a Sync")
 		} else {
 			_, err := client.api_leave_jam(&app.api, jam_id, context.temp_allocator)
 			sync.mutex_lock(&app.client_state.mu)
 			delete_key(&app.client_state.active_jam_by_channel, jam_ch_id)
 			sync.mutex_unlock(&app.client_state.mu)
 			if err != "" {
-				set_status_banner(app, "Left Jam locally (server: %s)", err)
+				set_status_banner(app, "Left Sync locally (server: %s)", err)
 			} else {
-				set_status_banner(app, "Left active Jam")
+				set_status_banner(app, "Left active Sync")
 			}
 		}
 		_ = sdlhost.request_rebuild(app.rebuild_handle)
