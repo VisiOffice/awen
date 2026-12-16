@@ -61,6 +61,9 @@ MAX_MSG_BODY_BUF            :: 2048
 MAX_PENDING_ATTACHMENTS     :: 4
 MAX_CACHED_IMAGES           :: 32
 MAX_MSG_ATTACHMENTS_PER_ROW :: 2
+// #34 Search, Schedule, Forward & Drafts
+MAX_SCHEDULED_ITEMS         :: 20
+MAX_FORWARD_DESTS           :: 32
 
 // Curated common workplace reaction emojis for the anchored emoji picker popover (#29).
 EMOJI_PICKER_LIST := [EMOJI_PICKER_COUNT]string{
@@ -184,6 +187,7 @@ ID_EMOJI_ITEM_BASE   :: dagda.Object_Id(230) // 230..270
 // File attachment upload & pending strip IDs (300..349).
 ID_COMPOSER_ATTACH      :: dagda.Object_Id(300)
 ID_COMPOSER_ATTACH_ICON :: dagda.Object_Id(302)
+ID_COMPOSER_SCHED_ICON  :: dagda.Object_Id(303)
 ID_PENDING_ATT_BAR   :: dagda.Object_Id(301)
 ID_PENDING_ATT_BASE  :: dagda.Object_Id(310) // 310..319 (up to 4 pending chips: label + remove button)
 
@@ -310,6 +314,42 @@ ID_INLINE_LINK_BASE    :: dagda.Object_Id(5_000) // 5000..5255 clickable links/m
 ID_MSG_ACTION_BASE     :: dagda.Object_Id(10_000)
 ID_MSG_EDIT_BASE       :: dagda.Object_Id(12_000)
 ID_MSG_DEL_BASE        :: dagda.Object_Id(12_200)
+// #34 Search, Schedule, Forward & Drafts (reserved 3_400..3_699 and 12_400..12_699)
+ID_COMPOSER_SCHEDULE     :: dagda.Object_Id(3_400)
+ID_SEARCH_CHIP_IN        :: dagda.Object_Id(3_410)
+ID_SEARCH_CHIP_FROM      :: dagda.Object_Id(3_411)
+ID_SEARCH_CHIP_FILE      :: dagda.Object_Id(3_412)
+ID_SEARCH_CHIP_LINK      :: dagda.Object_Id(3_413)
+ID_SEARCH_CHIP_CLEAR     :: dagda.Object_Id(3_414)
+ID_SCHED_FORM_CARD       :: dagda.Object_Id(3_420)
+ID_SCHED_FORM_TITLE      :: dagda.Object_Id(3_421)
+ID_SCHED_TARGET_LBL      :: dagda.Object_Id(3_422)
+ID_SCHED_BODY_LBL        :: dagda.Object_Id(3_423)
+ID_SCHED_BODY_FLD        :: dagda.Object_Id(3_424)
+ID_SCHED_WHEN_LBL        :: dagda.Object_Id(3_425)
+ID_SCHED_PRESET_30M      :: dagda.Object_Id(3_426)
+ID_SCHED_PRESET_2H       :: dagda.Object_Id(3_427)
+ID_SCHED_PRESET_TOM9     :: dagda.Object_Id(3_428)
+ID_SCHED_MINS_LBL        :: dagda.Object_Id(3_429)
+ID_SCHED_MINS_FLD        :: dagda.Object_Id(3_430)
+ID_SCHED_SUBMIT_BTN      :: dagda.Object_Id(3_431)
+ID_SCHED_LIST_HDR        :: dagda.Object_Id(3_432)
+ID_SCHED_EMPTY_LBL       :: dagda.Object_Id(3_433)
+ID_SCHED_ITEM_CARD_BASE  :: dagda.Object_Id(3_440) // 3_440..3_459
+ID_SCHED_ITEM_META_BASE  :: dagda.Object_Id(3_460) // 3_460..3_479
+ID_SCHED_ITEM_BODY_BASE  :: dagda.Object_Id(3_480) // 3_480..3_499
+ID_SCHED_ITEM_CANCEL_BASE :: dagda.Object_Id(3_500) // 3_500..3_519
+ID_FWD_PREVIEW_CARD      :: dagda.Object_Id(3_550)
+ID_FWD_PREVIEW_BAR       :: dagda.Object_Id(3_551)
+ID_FWD_PREVIEW_META      :: dagda.Object_Id(3_552)
+ID_FWD_PREVIEW_BODY      :: dagda.Object_Id(3_553)
+ID_FWD_NOTE_LBL          :: dagda.Object_Id(3_554)
+ID_FWD_NOTE_FLD          :: dagda.Object_Id(3_555)
+ID_FWD_DEST_HDR          :: dagda.Object_Id(3_556)
+ID_FWD_EMPTY_LBL         :: dagda.Object_Id(3_557)
+ID_FWD_DEST_BTN_BASE     :: dagda.Object_Id(3_570) // 3_570..3_601
+ID_MSG_FWD_BASE          :: dagda.Object_Id(12_400) // 12_400..12_447
+ID_MSG_LINK_BASE         :: dagda.Object_Id(12_500) // 12_500..12_547
 ID_RX_PILL_BASE        :: dagda.Object_Id(14_000)
 ID_THREAD_PILL_BASE    :: dagda.Object_Id(15_000)
 ID_MSG_CARD_BASE       :: dagda.Object_Id(20_000)
@@ -333,6 +373,17 @@ Right_Panel_Mode :: enum {
 	// #33 Status & Reminders
 	Status,
 	Reminders,
+	// #34 Search, Schedule, Forward & Drafts
+	Scheduled,
+	Forward,
+}
+
+// #34 Search, Schedule, Forward & Drafts
+Schedule_Preset :: enum {
+	In_30m,
+	In_2h,
+	Tomorrow_9am,
+	Custom_Minutes,
 }
 
 // #36 Admin Tabs & Custom Emoji
@@ -409,6 +460,11 @@ Net_Job_Kind :: enum {
 	Delete_Custom_Emoji,
 	// #35 Formatting, Block Markdown & Hotkeys
 	Mark_All_Read,
+	// #34 Search, Schedule, Forward & Drafts
+	Load_Scheduled_List,
+	Schedule_Message,
+	Cancel_Scheduled_Message,
+	Forward_Message,
 }
 
 Net_Job :: struct {
@@ -467,6 +523,9 @@ Msg_Row_Buf :: struct {
 	react_btn_id:   dagda.Object_Id,
 	edit_btn_id:    dagda.Object_Id,
 	del_btn_id:     dagda.Object_Id,
+	// #34 Search, Schedule, Forward & Drafts
+	fwd_btn_id:     dagda.Object_Id,
+	link_btn_id:    dagda.Object_Id,
 	rx_pills:       [MAX_RX_PILLS_PER_MSG]Msg_Rx_Pill_Buf,
 	rx_pill_count:  int,
 	thread_btn_id:  dagda.Object_Id,
@@ -722,6 +781,49 @@ Desktop_App :: struct {
 	ch_det:                    Channel_Details_State,
 	// #33 Status & Reminders
 	sr:                        Status_Reminders_State,
+	// #34 Search, Schedule, Forward & Drafts
+	search_chip_in_buf:        [48]u8,
+	scheduled_messages:        [dynamic]protocol.Scheduled_Message,
+	scheduled_mu:              sync.Mutex,
+	sched_body_text:           string,
+	sched_body_buf:            [1024]u8,
+	sched_mins_text:           string,
+	sched_mins_buf:            [16]u8,
+	sched_preset:              Schedule_Preset,
+	sched_submitting:          bool,
+	sched_target_buf:          [96]u8,
+	sched_list_hdr_buf:        [48]u8,
+	sched_item_ids:            [MAX_SCHEDULED_ITEMS]string,
+	sched_item_meta_bufs:      [MAX_SCHEDULED_ITEMS][96]u8,
+	sched_item_body_bufs:      [MAX_SCHEDULED_ITEMS][128]u8,
+	sched_item_count:          int,
+	fwd_msg_id:                string,
+	fwd_msg_id_buf:            [128]u8,
+	fwd_source_ch_id:          string,
+	fwd_source_ch_id_buf:      [128]u8,
+	fwd_source_ch_label:       string,
+	fwd_source_ch_label_buf:   [96]u8,
+	fwd_author_name:           string,
+	fwd_author_name_buf:       [96]u8,
+	fwd_body:                  string,
+	fwd_body_buf:              [1024]u8,
+	fwd_att_summary:           string,
+	fwd_att_summary_buf:       [256]u8,
+	fwd_preview_meta_buf:      [160]u8,
+	fwd_preview_body_buf:      [320]u8,
+	fwd_note_text:             string,
+	fwd_note_buf:              [512]u8,
+	fwd_dest_ch_ids:           [MAX_FORWARD_DESTS]string,
+	fwd_dest_labels:           [MAX_FORWARD_DESTS][128]u8,
+	fwd_dest_count:            int,
+	drafts_by_channel:         map[string]string,
+	drafts_by_thread:          map[string]string,
+	draft_active_ch_id:        string,
+	draft_active_ch_buf:       [128]u8,
+	draft_active_thread_id:    string,
+	draft_active_thread_buf:   [128]u8,
+	drafts_persist_disabled:   bool,
+	drafts_path_override:      string,
 
 	// Sidebar channel lookup (slot index -> channel ID).
 	sidebar_ch_ids:         [MAX_SIDEBAR_CHANNELS]string,
@@ -802,14 +904,14 @@ Desktop_App :: struct {
 	graphics:          [MAX_GRAPHICS]sdlhost.Graphic,
 	label_styles:      [MAX_LABEL_STYLES]dagda.Label_Style_Entry,
 	button_styles:     [MAX_BUTTON_STYLES]dagda.Button_Style_Entry,
-	// #36 (+1) + #32 (+2) + #33 (+3) editable fields
-	editable_targets:  [17]dagda.Object_Id,
+	// #36 (+1) + #32 (+2) + #33 (+3) + #34 (+3) editable fields
+	editable_targets:  [20]dagda.Object_Id,
 	multiline_targets: [2]dagda.Object_Id,
 	wrap_targets:      [MAX_WRAP]dagda.Object_Id,
 	selectable_targets:[MAX_SELECTABLE]dagda.Object_Id,
-	field_styles:      [17]dagda.Field_Style,
+	field_styles:      [20]dagda.Field_Style,
 	masked_fields:     [1]dagda.Masked_Field,
-	placeholders:      [17]sdlhost.Text_Placeholder,
+	placeholders:      [20]sdlhost.Text_Placeholder,
 	text_links:        [MAX_TEXT_LINKS]dagda.Text_Link,
 	styled_texts:      [MAX_STYLED_TEXTS]dagda.Styled_Text_Entry,
 	popovers:          [4]dagda.Popover,
@@ -830,9 +932,9 @@ Desktop_App :: struct {
 	tray_unread_rgba:  [TRAY_ICON_SZ * TRAY_ICON_SZ * 4]u8,
 	url_schemes:       [1]string,
 	menus_hidden:      bool,
-	// #36 (+3) + #32 (+1) + #33 (+2) + #35 (+11) palette actions
-	actions:           [45]dagda.Named_Action,
-	palette_info:      [45]sdlhost.Palette_Action_Info,
+	// #36 (+3) + #32 (+1) + #33 (+2) + #35 (+11) + #34 (+1) palette actions
+	actions:           [46]dagda.Named_Action,
+	palette_info:      [46]sdlhost.Palette_Action_Info,
 	key_contexts:      [2]sdlhost.Key_Context,
 	palette_modes:     [3]sdlhost.Palette_Mode,
 	palette_rows:      [MAX_PALETTE_ROWS]sdlhost.Palette_Row,

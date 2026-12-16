@@ -311,7 +311,8 @@ vlist_measure_row :: proc(data: rawptr, row_index: int, id: dagda.Object_Id) -> 
 	row_w := max(main_w - 32, 220)
 	content_w := max(row_w - 60 - 16, 160)
 	is_own := app.client_state.me.id != "" && item.msg.author_id == app.client_state.me.id
-	measure_w := item.grouped ? max(row_w - 60 - (is_own ? 266 : 190), 140) : content_w
+	// #34 Search, Schedule, Forward & Drafts
+	measure_w := item.grouped ? max(row_w - 60 - message_actions_reserve(row_w, is_own), 140) : content_w
 
 	// #35 Formatting, Block Markdown & Hotkeys
 	vis_h: f32 = 0
@@ -499,6 +500,9 @@ build_right_panel :: proc(app: ^Desktop_App, c: ^Builder_Cursor, x, y, w, h: f32
 	// #33 Status & Reminders
 	case .Status:          title = "Status & Do Not Disturb"
 	case .Reminders:       title = "Reminders"
+	// #34 Search, Schedule, Forward & Drafts
+	case .Scheduled:       title = "Scheduled Messages"
+	case .Forward:         title = "Forward Message"
 	}
 	title_s := fmt.bprintf(app.right_title_buf[:], "%s", title)
 	add_label(app, c, ID_RIGHT_TITLE, "panel.title", title_s, {x + 16, y + 13, w - 60, 32}, {
@@ -534,6 +538,15 @@ build_right_panel :: proc(app: ^Desktop_App, c: ^Builder_Cursor, x, y, w, h: f32
 		build_reminders_panel(app, c, x, y, w, h)
 		return
 	}
+	// #34 Search, Schedule, Forward & Drafts
+	if app.right_panel == .Scheduled {
+		build_scheduled_panel(app, c, x, y, w, h)
+		return
+	}
+	if app.right_panel == .Forward {
+		build_forward_panel(app, c, x, y, w, h)
+		return
+	}
 
 	cur_y := y + HEADER_H + 12
 	app.right_item_count = 0
@@ -543,7 +556,9 @@ build_right_panel :: proc(app: ^Desktop_App, c: ^Builder_Cursor, x, y, w, h: f32
 		add_button(app, c, ID_SEARCH_GO, "search.go", "Find", {x + w - 66, cur_y, 52, 36}, {
 			fill = t.accent, hover = t.accent_hover, border = t.accent, text = {255, 255, 255, 255}, corner_radius = 7, font_size = 13,
 		})
-		cur_y += 48
+		cur_y += 44
+		// #34 Search, Schedule, Forward & Drafts
+		cur_y = build_search_filter_chips(app, c, x, cur_y, w)
 
 		sync.mutex_lock(&app.search_mu)
 		for hit in app.search_hits {
@@ -749,7 +764,7 @@ build_right_panel :: proc(app: ^Desktop_App, c: ^Builder_Cursor, x, y, w, h: f32
 			cur_y += 54
 			app.right_item_count += 1
 		}
-	case .None, .Thread, .Search, .Admin, .New_Channel, .New_DM, .Channel_Details, .Status, .Reminders:
+	case .None, .Thread, .Search, .Admin, .New_Channel, .New_DM, .Channel_Details, .Status, .Reminders, .Scheduled, .Forward:
 	}
 }
 
@@ -1053,15 +1068,17 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 			lbl: string
 			btn_inset: f32 = 12
 			mute_sfx := " · muted" if muted else ""
+			// #34 Search, Schedule, Forward & Drafts
+			draft_mark := "  ✎" if (!is_active && has_channel_draft(app, ch.id)) else ""
 			if is_dm {
-				lbl = fmt.bprintf(app.sidebar_ch_labels[slot][:], "%s%s", ch.name, mute_sfx)
+				lbl = fmt.bprintf(app.sidebar_ch_labels[slot][:], "%s%s%s", ch.name, mute_sfx, draft_mark)
 				btn_inset = 38
 			} else if is_private {
-				lbl = fmt.bprintf(app.sidebar_ch_labels[slot][:], "%s%s", ch.name, mute_sfx)
+				lbl = fmt.bprintf(app.sidebar_ch_labels[slot][:], "%s%s%s", ch.name, mute_sfx, draft_mark)
 				btn_inset = 32
 			} else {
 				star_p := "★ " if is_starred else ""
-				lbl = fmt.bprintf(app.sidebar_ch_labels[slot][:], "%s#  %s%s", star_p, ch.name, mute_sfx)
+				lbl = fmt.bprintf(app.sidebar_ch_labels[slot][:], "%s#  %s%s%s", star_p, ch.name, mute_sfx, draft_mark)
 			}
 
 			add_button(app, c, ID_SIDEBAR_CH_BASE + dagda.Object_Id(slot), "sidebar.channel", lbl, {side_x + 10, sy^, side_w - 20, 30}, {
@@ -1283,6 +1300,13 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 			app.composer_caret = 0
 		}
 	}
+	// #34 Search, Schedule, Forward & Drafts: auto-save/restore unsent channel & thread drafts.
+	{
+		sync.mutex_lock(&app.client_state.mu)
+		active_th := strings.clone(app.client_state.active_thread_root_id, context.temp_allocator)
+		sync.mutex_unlock(&app.client_state.mu)
+		sync_drafts_for_active_context(app, has_active ? active_ch.id : "", active_th)
+	}
 
 	add_rect(app, &c, ID_BG_HEADER, "header.bg", {main_x, top_y, main_w, HEADER_H}, t.bg_header)
 	add_rect(app, &c, ID_DIVIDER_HEADER, "header.divider", {main_x, top_y + HEADER_H - 1, main_w, 1}, t.border)
@@ -1439,6 +1463,9 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 		rb.react_btn_id = ID_MSG_ACTION_BASE + dagda.Object_Id(i * 4 + 3)
 		rb.edit_btn_id = is_own ? (ID_MSG_EDIT_BASE + dagda.Object_Id(i)) : 0
 		rb.del_btn_id = is_own ? (ID_MSG_DEL_BASE + dagda.Object_Id(i)) : 0
+		// #34 Search, Schedule, Forward & Drafts
+		rb.fwd_btn_id = ID_MSG_FWD_BASE + dagda.Object_Id(i)
+		rb.link_btn_id = ID_MSG_LINK_BASE + dagda.Object_Id(i)
 
 		msg_y := y
 		msg_h := h
@@ -1525,11 +1552,27 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 			}
 
 			// Bold author name + dynamically positioned timestamp right next to it.
-			actions_reserve: f32 = is_own ? 264 : 188
+			// #34 Search, Schedule, Forward & Drafts
+			actions_reserve := message_actions_reserve(row_w, is_own)
 			header_right := row_w - actions_reserve
-			author_s := fmt.bprintf(rb.author_buf[:], "%s", item.author)
-			bold_w := math.ceil(sdlhost.measure_text(author_s, 14).width * 1.12) + 8
-			author_w := min(bold_w, max(header_right - content_x - 56, 64))
+			max_author_w := max(header_right - content_x - 46, 52)
+			author_disp := item.author
+			bold_w := math.ceil(sdlhost.measure_text(author_disp, 14).width * 1.12) + 8
+			if bold_w > max_author_w && len(author_disp) > 4 {
+				cut := max(int(max_author_w / 8.5), 4)
+				for cut > 3 {
+					cand := truncate_preview(author_disp, cut, context.temp_allocator)
+					cw := math.ceil(sdlhost.measure_text(cand, 14).width * 1.12) + 8
+					if cw <= max_author_w || cut <= 4 {
+						author_disp = cand
+						bold_w = cw
+						break
+					}
+					cut -= 1
+				}
+			}
+			author_s := fmt.bprintf(rb.author_buf[:], "%s", author_disp)
+			author_w := min(bold_w, max_author_w)
 			add_label(app, &c, author_id, "message.author", author_s, {content_x - 16, msg_y + 7, author_w + 32, 24}, {
 				box = .None, color = t.text_primary, font_size = 14, align = .Left, valign = .Middle, inset = 0,
 			}, rich = true)
@@ -1554,47 +1597,79 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 			}
 		}
 
-		// Quiet borderless message action pills at top-right.
+		// Quiet borderless message action pills at top-right (#34 includes compact Fwd & Link).
 		act_y := msg_y + (item.grouped ? f32(3) : f32(8))
+		tight_acts := row_w < 500
+		act_fs: f32 = tight_acts ? 10 : 11
 		ax := row_w - 10
-		ax -= 30
+
+		react_w: f32 = tight_acts ? 24 : 26
+		ax -= react_w + 2
 		react_open := app.emoji_picker_open && app.emoji_picker_msg_id == item.msg.id
 		if react_open {
 			emoji_anchor_id = rb.react_btn_id
 		}
 		react_bg := react_open ? t.accent_soft : row_bg
-		add_button(app, &c, rb.react_btn_id, "message.react", "😀", {ax, act_y, 28, 22}, {
-			fill = react_bg, hover = t.bg_hover, border = react_open ? t.accent : react_bg, text = t.text_secondary, corner_radius = 6, font_size = 13,
+		add_button(app, &c, rb.react_btn_id, "message.react", "😀", {ax, act_y, react_w, 22}, {
+			fill = react_bg, hover = t.bg_hover, border = react_open ? t.accent : react_bg, text = t.text_secondary, corner_radius = 6, font_size = tight_acts ? 12 : 13,
 		})
 		append_scroll_child(app, &child_n, rb.react_btn_id)
-		ax -= 46
+
+		// #34 Search, Schedule, Forward & Drafts: Link & Fwd actions
+		link_w: f32 = tight_acts ? 28 : 34
+		ax -= link_w + 2
+		add_button(app, &c, rb.link_btn_id, "message.link", "Link", {ax, act_y, link_w, 22}, {
+			fill = row_bg, hover = t.bg_hover, border = row_bg, text = t.text_muted, corner_radius = 6, font_size = act_fs,
+		})
+		append_scroll_child(app, &child_n, rb.link_btn_id)
+
+		fwd_w: f32 = tight_acts ? 28 : 34
+		ax -= fwd_w + 2
+		fwd_active := app.right_panel == .Forward && app.fwd_msg_id == item.msg.id
+		fwd_bg := fwd_active ? t.accent_soft : row_bg
+		add_button(app, &c, rb.fwd_btn_id, "message.forward", "Fwd", {ax, act_y, fwd_w, 22}, {
+			fill = fwd_bg, hover = t.bg_hover, border = fwd_bg, text = fwd_active ? t.accent_hover : t.text_muted, corner_radius = 6, font_size = act_fs,
+		})
+		append_scroll_child(app, &child_n, rb.fwd_btn_id)
+
+		save_w: f32 = tight_acts ? 32 : 42
+		ax -= save_w + 2
 		save_bg := item.is_saved ? t.accent_soft : row_bg
-		add_button(app, &c, rb.save_btn_id, "message.save", item.is_saved ? "Saved" : "Save", {ax, act_y, 44, 22}, {
-			fill = save_bg, hover = t.bg_hover, border = save_bg, text = item.is_saved ? t.accent_hover : t.text_muted, corner_radius = 6, font_size = 11,
+		save_lbl := ("Saved" if !tight_acts else "Sav") if item.is_saved else "Save"
+		add_button(app, &c, rb.save_btn_id, "message.save", save_lbl, {ax, act_y, save_w, 22}, {
+			fill = save_bg, hover = t.bg_hover, border = save_bg, text = item.is_saved ? t.accent_hover : t.text_muted, corner_radius = 6, font_size = act_fs,
 		})
 		append_scroll_child(app, &child_n, rb.save_btn_id)
-		ax -= 44
+
+		pin_w: f32 = tight_acts ? 26 : 42
+		ax -= pin_w + 2
 		pin_bg := item.is_pinned ? t.accent_soft : row_bg
-		add_button(app, &c, rb.pin_btn_id, "message.pin", item.is_pinned ? "Pinned" : "Pin", {ax, act_y, 42, 22}, {
-			fill = pin_bg, hover = t.bg_hover, border = pin_bg, text = item.is_pinned ? t.amber_star : t.text_muted, corner_radius = 6, font_size = 11,
+		pin_lbl := ("Pinned" if !tight_acts else "Pin") if item.is_pinned else "Pin"
+		add_button(app, &c, rb.pin_btn_id, "message.pin", pin_lbl, {ax, act_y, pin_w, 22}, {
+			fill = pin_bg, hover = t.bg_hover, border = pin_bg, text = item.is_pinned ? t.amber_star : t.text_muted, corner_radius = 6, font_size = act_fs,
 		})
 		append_scroll_child(app, &child_n, rb.pin_btn_id)
-		ax -= 52
-		add_button(app, &c, rb.reply_btn_id, "message.reply", "Thread", {ax, act_y, 50, 22}, {
-			fill = row_bg, hover = t.bg_hover, border = row_bg, text = t.text_muted, corner_radius = 6, font_size = 11,
+
+		rep_w: f32 = tight_acts ? 28 : 48
+		ax -= rep_w + 2
+		add_button(app, &c, rb.reply_btn_id, "message.reply", tight_acts ? "Rep" : "Thread", {ax, act_y, rep_w, 22}, {
+			fill = row_bg, hover = t.bg_hover, border = row_bg, text = t.text_muted, corner_radius = 6, font_size = act_fs,
 		})
 		append_scroll_child(app, &child_n, rb.reply_btn_id)
+
 		if is_own {
-			ax -= 36
-			add_button(app, &c, rb.del_btn_id, "message.delete", "Del", {ax, act_y, 34, 22}, {
-				fill = row_bg, hover = t.bg_hover, border = row_bg, text = t.text_muted, corner_radius = 6, font_size = 11,
+			del_w: f32 = tight_acts ? 24 : 30
+			ax -= del_w + 2
+			add_button(app, &c, rb.del_btn_id, "message.delete", "Del", {ax, act_y, del_w, 22}, {
+				fill = row_bg, hover = t.bg_hover, border = row_bg, text = t.text_muted, corner_radius = 6, font_size = act_fs,
 			})
 			append_scroll_child(app, &child_n, rb.del_btn_id)
-			ax -= 40
+			edit_w: f32 = tight_acts ? 24 : 34
+			ax -= edit_w + 2
 			is_this_editing := is_editing && app.editing_msg_id == item.msg.id
 			edit_bg := is_this_editing ? t.accent_soft : row_bg
-			add_button(app, &c, rb.edit_btn_id, "message.edit", "Edit", {ax, act_y, 38, 22}, {
-				fill = edit_bg, hover = t.bg_hover, border = edit_bg, text = is_this_editing ? t.accent_hover : t.text_muted, corner_radius = 6, font_size = 11,
+			add_button(app, &c, rb.edit_btn_id, "message.edit", tight_acts ? "Ed" : "Edit", {ax, act_y, edit_w, 22}, {
+				fill = edit_bg, hover = t.bg_hover, border = edit_bg, text = is_this_editing ? t.accent_hover : t.text_muted, corner_radius = 6, font_size = act_fs,
 			})
 			append_scroll_child(app, &child_n, rb.edit_btn_id)
 		}
@@ -1610,7 +1685,8 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 		hdr_h: f32 = item.grouped ? 4 : 32
 		pad_b: f32 = next_is_grouped ? 4 : (item.grouped ? 8 : 14)
 		// For grouped rows, leave room for the right-aligned action pills on line 1.
-		body_w := item.grouped ? max(row_w - content_x - (is_own ? 266 : 190), 140) : content_w
+		// #34 Search, Schedule, Forward & Drafts
+		body_w := item.grouped ? max(row_w - content_x - message_actions_reserve(row_w, is_own), 140) : content_w
 		vis_h := has_body ? max(msg_h - hdr_h - att_h - unfurl_h - footer_h - pad_b, 24) : f32(0)
 
 		cur_sub_y := msg_y + hdr_h
@@ -1741,6 +1817,9 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 		app.row_bufs[i].channel_id = ""
 		app.row_bufs[i].edit_btn_id = 0
 		app.row_bufs[i].del_btn_id = 0
+		// #34 Search, Schedule, Forward & Drafts
+		app.row_bufs[i].fwd_btn_id = 0
+		app.row_bufs[i].link_btn_id = 0
 		app.row_bufs[i].rx_pill_count = 0
 		app.row_bufs[i].thread_btn_id = 0
 	}
@@ -1802,7 +1881,22 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 		fill = t.bg_surface, hover = t.bg_hover, border = t.border, text = t.text_primary, corner_radius = 8, font_size = 16,
 	})
 	add_svg_icon(app, &c, ID_COMPOSER_ATTACH_ICON, "composer.attach_icon", IMG_ICON_PLUS, {main_x + 29, comp_y + 28, 16, 16}, t.text_secondary)
-	add_el(app, &c, {info = {id = ID_COMPOSER_FIELD, role = "composer.input"}, kind = .Label, text = app.composer_text, bounds = {main_x + 66, comp_y + 14, main_w - 166, 44}})
+	// #34 Search, Schedule, Forward & Drafts: subtle Schedule ("⏰") button beside Send
+	add_el(app, &c, {info = {id = ID_COMPOSER_FIELD, role = "composer.input"}, kind = .Label, text = app.composer_text, bounds = {main_x + 66, comp_y + 14, max(main_w - 216, 120), 44}})
+	sched_open := app.right_panel == .Scheduled
+	add_button(app, &c, ID_COMPOSER_SCHEDULE, "composer.schedule", "", {main_x + main_w - 142, comp_y + 14, 44, 44}, {
+		fill          = sched_open ? t.accent_soft : t.bg_surface,
+		hover         = t.bg_hover,
+		border        = sched_open ? t.accent : t.border,
+		text          = sched_open ? t.accent_hover : t.text_secondary,
+		corner_radius = 8,
+		font_size     = 15,
+	})
+	add_svg_icon(app, &c, ID_COMPOSER_SCHED_ICON, "composer.schedule_icon", IMG_ICON_CLOCK, {main_x + main_w - 128, comp_y + 28, 16, 16}, sched_open ? t.accent_hover : t.text_secondary)
+	if tip_n < MAX_TOOLTIPS {
+		app.tooltips[tip_n] = {id = ID_COMPOSER_SCHEDULE, text = "Schedule message for later"}
+		tip_n += 1
+	}
 	send_lbl := is_editing ? "Save" : "Send"
 	add_button(app, &c, ID_COMPOSER_SEND, "composer.send", send_lbl, {main_x + main_w - 90, comp_y + 14, 74, 44}, {
 		fill = t.accent, hover = t.accent_hover, border = t.accent, text = {255, 255, 255, 255}, corner_radius = 8, font_size = 13,

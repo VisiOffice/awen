@@ -154,12 +154,14 @@ cancel_editing_message :: proc(app: ^Desktop_App, focus_composer := true) -> boo
 	}
 	app.editing_msg_id = ""
 	app.editing_channel_id = ""
-	app.composer_text = copy_into(app.composer_buf[:], "")
-	app.composer_caret = 0
-	app.composer_anchor = 0
+	// #34 Search, Schedule, Forward & Drafts: restore any saved draft after canceling edit
+	restored := get_channel_draft(app, active_channel_id(app))
+	app.composer_text = copy_into(app.composer_buf[:], restored)
+	app.composer_caret = len(app.composer_text)
+	app.composer_anchor = app.composer_caret
 	app.composer_dismiss = -1
 	if focus_composer {
-		_ = sdlhost.request_text_selection(ID_COMPOSER_FIELD, 0, 0)
+		_ = sdlhost.request_text_selection(ID_COMPOSER_FIELD, app.composer_caret, app.composer_caret)
 	}
 	return true
 }
@@ -234,8 +236,10 @@ submit_composer :: proc(app: ^Desktop_App) -> bool {
 		enqueue_job(app, {kind = .Edit_Message, str1 = cid, str2 = mid, str3 = text})
 		app.editing_msg_id = ""
 		app.editing_channel_id = ""
-		app.composer_text = copy_into(app.composer_buf[:], "")
-		app.composer_caret = 0
+		// #34 Search, Schedule, Forward & Drafts: restore any saved draft after finishing edit
+		restored := get_channel_draft(app, cid)
+		app.composer_text = copy_into(app.composer_buf[:], restored)
+		app.composer_caret = len(app.composer_text)
 		app.composer_dismiss = -1
 		return true
 	}
@@ -256,6 +260,8 @@ submit_composer :: proc(app: ^Desktop_App) -> bool {
 
 	if cid != "" {
 		client.state_clear_unread_divider(&app.client_state, cid)
+		// #34 Search, Schedule, Forward & Drafts: clear channel draft on send
+		set_channel_draft(app, cid, "")
 	}
 	app.last_typing_sent_ok = false
 	app.composer_text = copy_into(app.composer_buf[:], "")
@@ -285,6 +291,8 @@ submit_thread_reply :: proc(app: ^Desktop_App) -> bool {
 		str3 = text,
 		flag = app.thread_broadcast,
 	})
+	// #34 Search, Schedule, Forward & Drafts: clear thread draft on send
+	set_thread_draft(app, root_id, "")
 	app.thread_text = copy_into(app.thread_buf[:], "")
 	app.thread_broadcast = false
 	return true
@@ -568,6 +576,17 @@ on_handle :: proc(ud: rawptr, id: dagda.Object_Id, action: dagda.Action) -> bool
 		return true
 	}
 
+	// #34 Search, Schedule, Forward & Drafts: search chips, scheduled panel, forward panel
+	if handle_search_chip_click(app, id) {
+		return true
+	}
+	if handle_scheduled_panel_click(app, id) {
+		return true
+	}
+	if handle_forward_panel_click(app, id) {
+		return true
+	}
+
 	// Entity / Workspace Rail buttons.
 	if id >= ID_RAIL_WS_BASE && id < ID_RAIL_WS_BASE + dagda.Object_Id(app.rail_ws_count) {
 		slot := int(id - ID_RAIL_WS_BASE)
@@ -772,6 +791,13 @@ on_handle :: proc(ud: rawptr, id: dagda.Object_Id, action: dagda.Action) -> bool
 			}
 			return true
 		}
+		// #34 Search, Schedule, Forward & Drafts: Fwd & Link per-row actions
+		if rb.fwd_btn_id != 0 && id == rb.fwd_btn_id {
+			return open_forward_panel(app, rb.channel_id, rb.msg_id)
+		}
+		if rb.link_btn_id != 0 && id == rb.link_btn_id {
+			return copy_message_link(app, rb.channel_id, rb.msg_id)
+		}
 		for k in 0 ..< rb.rx_pill_count {
 			pill := &rb.rx_pills[k]
 			if id == pill.btn_id && pill.emoji_len > 0 {
@@ -825,6 +851,14 @@ on_action :: proc(ud: rawptr, inv: sdlhost.Action_Invocation) -> bool {
 	case "awen.later":
 		app.right_panel = app.right_panel == .Later ? .None : .Later
 		if app.right_panel == .Later { enqueue_job(app, {kind = .Load_Bookmarks_List}) }
+		return true
+	// #34 Search, Schedule, Forward & Drafts
+	case "awen.scheduled":
+		if app.right_panel == .Scheduled {
+			app.right_panel = .None
+		} else {
+			open_scheduled_panel(app)
+		}
 		return true
 	case "awen.admin":
 		if app.right_panel == .Admin {
@@ -1087,6 +1121,26 @@ on_text_before_commit :: proc(ud: rawptr, prop: sdlhost.Text_Edit_Proposal) -> s
 	if dec, handled := status_reminders_before_commit(app, prop); handled {
 		return dec
 	}
+	// #34 Search, Schedule, Forward & Drafts
+	if prop.field_id == ID_SEARCH_FIELD && prop.source == .Return {
+		app.search_text = copy_into(app.search_buf[:], prop.current_text)
+		q := strings.trim_space(app.search_text)
+		if q != "" {
+			enqueue_job(app, {kind = .Run_Search, str1 = q})
+		}
+		return {kind = .Refuse}
+	}
+	if prop.field_id == ID_SCHED_BODY_FLD && prop.source == .Return {
+		app.sched_body_text = copy_into(app.sched_body_buf[:], prop.current_text)
+		_ = submit_schedule_message(app)
+		return {kind = .Refuse}
+	}
+	if prop.field_id == ID_SCHED_MINS_FLD && prop.source == .Return {
+		app.sched_mins_text = copy_into(app.sched_mins_buf[:], prop.current_text)
+		app.sched_preset = .Custom_Minutes
+		_ = submit_schedule_message(app)
+		return {kind = .Refuse}
+	}
 	return {kind = .Accept}
 }
 
@@ -1104,6 +1158,12 @@ on_text_commit :: proc(ud: rawptr, id: dagda.Object_Id, new_text: string) -> boo
 		return true
 	case ID_COMPOSER_FIELD:
 		app.composer_text = copy_into(app.composer_buf[:], new_text)
+		// #34 Search, Schedule, Forward & Drafts: persist channel draft as user types
+		if app.editing_msg_id == "" {
+			if cid := active_channel_id(app); cid != "" {
+				set_channel_draft(app, cid, app.composer_text)
+			}
+		}
 		trimmed := strings.trim_space(app.composer_text)
 		if sync.atomic_load(&app.ws_started) && len(trimmed) > 0 && !strings.has_prefix(trimmed, "/") {
 			cid := active_channel_id(app)
@@ -1120,6 +1180,13 @@ on_text_commit :: proc(ud: rawptr, id: dagda.Object_Id, new_text: string) -> boo
 		return true
 	case ID_THREAD_FIELD:
 		app.thread_text = copy_into(app.thread_buf[:], new_text)
+		// #34 Search, Schedule, Forward & Drafts: persist thread draft as user types
+		sync.mutex_lock(&app.client_state.mu)
+		root_id := strings.clone(app.client_state.active_thread_root_id, context.temp_allocator)
+		sync.mutex_unlock(&app.client_state.mu)
+		if root_id != "" {
+			set_thread_draft(app, root_id, app.thread_text)
+		}
 		return true
 	case ID_SEARCH_FIELD:
 		app.search_text = copy_into(app.search_buf[:], new_text)
@@ -1145,6 +1212,17 @@ on_text_commit :: proc(ud: rawptr, id: dagda.Object_Id, new_text: string) -> boo
 	// #36 Admin Tabs & Custom Emoji
 	case ID_CEMOJI_SLUG_FLD:
 		app.admin_ext.emoji_slug_text = copy_into(app.admin_ext.emoji_slug_buf[:], new_text)
+		return true
+	// #34 Search, Schedule, Forward & Drafts
+	case ID_SCHED_BODY_FLD:
+		app.sched_body_text = copy_into(app.sched_body_buf[:], new_text)
+		return true
+	case ID_SCHED_MINS_FLD:
+		app.sched_mins_text = copy_into(app.sched_mins_buf[:], new_text)
+		app.sched_preset = .Custom_Minutes
+		return true
+	case ID_FWD_NOTE_FLD:
+		app.fwd_note_text = copy_into(app.fwd_note_buf[:], new_text)
 		return true
 	}
 	// #32 Channel Details
@@ -1449,6 +1527,8 @@ init_menus_and_actions :: proc(app: ^Desktop_App) {
 		{name = "awen.prev_unread_channel", label = "Previous Unread Channel"},
 		{name = "awen.next_unread_channel", label = "Next Unread Channel"},
 		{name = "awen.mark_all_read",       label = "Mark All Channels Read"},
+		// #34 Search, Schedule, Forward & Drafts
+		{name = "awen.scheduled",           label = "Scheduled Messages"},
 	}
 	app.palette_info = {
 		{name = "awen.search",            category = "Navigation"},
@@ -1500,6 +1580,8 @@ init_menus_and_actions :: proc(app: ^Desktop_App) {
 		{name = "awen.prev_unread_channel", category = "Navigation"},
 		{name = "awen.next_unread_channel", category = "Navigation"},
 		{name = "awen.mark_all_read",       category = "Navigation"},
+		// #34 Search, Schedule, Forward & Drafts
+		{name = "awen.scheduled",           category = "Messages"},
 	}
 	app.key_contexts = {
 		{id = ID_COMPOSER_FIELD, name = "composer"},
@@ -1564,8 +1646,15 @@ main :: proc() {
 	// #36 Admin Tabs & Custom Emoji
 	admin_ext_init(app)
 	app.next_image_id = 100
+	// #34 Search, Schedule, Forward & Drafts
+	init_schedule_forward_drafts(app)
+	app.drafts_persist_disabled = len(opts.snap_path) > 0 || len(opts.tree_path) > 0 || len(opts.final_frame_dir) > 0
+	if !app.drafts_persist_disabled {
+		_ = load_drafts_from_disk(app)
+	}
 	defer {
 		admin_ext_destroy(app)
+		destroy_schedule_forward_drafts(app)
 		destroy_attachment_state(app)
 		delete(app.jobs)
 		delete(app.search_hits)
@@ -1649,6 +1738,10 @@ main :: proc() {
 		ID_STATUS_EMOJI_FLD,
 		ID_STATUS_TEXT_FLD,
 		ID_REM_TEXT_FLD,
+		// #34 Search, Schedule, Forward & Drafts
+		ID_SCHED_BODY_FLD,
+		ID_SCHED_MINS_FLD,
+		ID_FWD_NOTE_FLD,
 	}
 	app.multiline_targets = {ID_COMPOSER_FIELD, ID_THREAD_FIELD}
 	app.field_styles = {
@@ -1672,6 +1765,10 @@ main :: proc() {
 		{id = ID_STATUS_EMOJI_FLD,  font_size = 14},
 		{id = ID_STATUS_TEXT_FLD,   font_size = 13},
 		{id = ID_REM_TEXT_FLD,      font_size = 13},
+		// #34 Search, Schedule, Forward & Drafts
+		{id = ID_SCHED_BODY_FLD,    font_size = 13},
+		{id = ID_SCHED_MINS_FLD,    font_size = 13},
+		{id = ID_FWD_NOTE_FLD,      font_size = 13},
 	}
 	app.placeholders = {
 		{id = ID_SIGNIN_SERVER_FLD, text = "https://chat.visioffice.app"},
@@ -1694,6 +1791,10 @@ main :: proc() {
 		{id = ID_STATUS_EMOJI_FLD,  text = "😀"},
 		{id = ID_STATUS_TEXT_FLD,   text = "In a meeting, Deep focus…"},
 		{id = ID_REM_TEXT_FLD,      text = "Follow up on deploy…"},
+		// #34 Search, Schedule, Forward & Drafts
+		{id = ID_SCHED_BODY_FLD,    text = "Message to schedule…"},
+		{id = ID_SCHED_MINS_FLD,    text = "30"},
+		{id = ID_FWD_NOTE_FLD,      text = "Add a note (optional)…"},
 	}
 	app.url_schemes = {URL_SCHEME}
 
