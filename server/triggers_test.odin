@@ -1,6 +1,7 @@
 #+test
 package server
 
+import "base:runtime"
 import "core:encoding/json"
 import "core:fmt"
 import "core:net"
@@ -1144,4 +1145,449 @@ test_trigger_postgres_persistence_and_restart_redelivery :: proc(t: ^testing.T) 
 		_, has := del.trigger.?
 		testing.expect(t, !has)
 	}
+}
+
+@(test)
+test_trigger_paused_agent_expired_claim_no_busyspin :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	srv := new(Server)
+	defer free(srv)
+	testing.expect_value(
+		t,
+		server_init(srv, Config{host = "127.0.0.1", port = 0, trigger_claim_timeout_secs = 2}),
+		"",
+	)
+	server_start_async(srv)
+	defer server_stop(srv)
+	port := srv.bound_port
+
+	st, body, ok := test_http_call(port, "POST", "/v1/auth/bootstrap", "", `{"slug":"pause-spin","handle":"alice"}`)
+	testing.expect(t, ok && st == 201)
+	boot: Bootstrap_Result
+	testing.expect(t, json.unmarshal(transmute([]byte)body, &boot, allocator = context.temp_allocator) == nil)
+
+	st, body, ok = test_http_call(
+		port,
+		"POST",
+		fmt.tprintf("/v1/workspaces/%s/agents", boot.workspace.id),
+		boot.token,
+		`{"handle":"scout"}`,
+	)
+	testing.expect(t, ok && st == 201)
+	scout: Agent_Result
+	testing.expect(t, json.unmarshal(transmute([]byte)body, &scout, allocator = context.temp_allocator) == nil)
+
+	st, _, ok = test_http_call(
+		port,
+		"POST",
+		fmt.tprintf("/v1/channels/%s/members", boot.channel.id),
+		boot.token,
+		fmt.tprintf(`{{"actor_id":"%s","role":"member"}}`, scout.actor.id),
+	)
+	testing.expect(t, ok && st == 200)
+
+	// Create and claim a trigger, then backdate claimed_at so the claim is already expired.
+	st, _, ok = test_http_call(
+		port,
+		"POST",
+		fmt.tprintf("/v1/channels/%s/messages", boot.channel.id),
+		boot.token,
+		`{"body":"@scout expired claim test"}`,
+	)
+	testing.expect(t, ok && st == 201)
+
+	del: protocol.Agent_Trigger_Delivery
+	st, del = trigger_poll(t, port, scout.token, 0)
+	testing.expect_value(t, st, 200)
+	tr_claimed, has_claimed := del.trigger.?
+	testing.expect(t, has_claimed)
+	expired_claimed_at := protocol.now_unix() - 60
+	{
+		sync.mutex_lock(&srv.store.mu)
+		tr := srv.store.agent_triggers[tr_claimed.id]
+		tr.claimed_at = expired_claimed_at
+		srv.store.agent_triggers[tr_claimed.id] = tr
+		sync.mutex_unlock(&srv.store.mu)
+	}
+
+	// While enabled, store_next_claim_expiry reports the expired claim timestamp.
+	testing.expect_value(t, store_next_claim_expiry(&srv.store, scout.actor.id, 2), expired_claimed_at + 2)
+
+	// Pause the agent: store_next_claim_expiry MUST return 0 so long-poll never busy-spins.
+	st, _, ok = test_http_call(
+		port,
+		"PATCH",
+		fmt.tprintf("/v1/agents/%s/profile", scout.actor.id),
+		boot.token,
+		`{"enabled":false}`,
+	)
+	testing.expect(t, ok && st == 200)
+	testing.expect_value(t, store_next_claim_expiry(&srv.store, scout.actor.id, 2), i64(0))
+
+	// Immediate poll while paused returns null cleanly.
+	st, del = trigger_poll(t, port, scout.token, 0)
+	testing.expect_value(t, st, 200)
+	_, has_paused := del.trigger.?
+	testing.expect(t, !has_paused, "paused agent must not claim expired triggers")
+
+	// Long-poll while paused with expired claim sleeps cleanly and wakes up immediately when re-enabled.
+	Poll_Arg :: struct {
+		port:    int,
+		token:   string,
+		alloc:   runtime.Allocator,
+		status:  int,
+		body:    string,
+		ok:      bool,
+		elapsed: time.Duration,
+	}
+	poll_arg := new(Poll_Arg)
+	defer free(poll_arg)
+	poll_arg.port = port
+	poll_arg.token = strings.clone(scout.token)
+	poll_arg.alloc = context.allocator
+	defer delete(poll_arg.token)
+
+	poll_thr := thread.create_and_start_with_poly_data(poll_arg, proc(a: ^Poll_Arg) {
+		defer free_all(context.temp_allocator)
+		start := time.now()
+		st, b, ok := test_http_call(a.port, "GET", "/v1/agents/me/triggers?wait=4", a.token, "")
+		a.elapsed = time.since(start)
+		a.status = st
+		a.body = strings.clone(b, a.alloc)
+		a.ok = ok
+	})
+
+	// Give long-poll time to sleep on cond_wait; verify store isn't busy-spun and requests remain fast.
+	time.sleep(150 * time.Millisecond)
+	st, _, ok = test_http_call(port, "GET", fmt.tprintf("/v1/workspaces/%s/channels", boot.workspace.id), boot.token, "")
+	testing.expect(t, ok && st == 200)
+
+	// Re-enable the agent: sleeping long-poll wakes immediately and redelivers the expired claim.
+	st, _, ok = test_http_call(
+		port,
+		"PATCH",
+		fmt.tprintf("/v1/agents/%s/profile", scout.actor.id),
+		boot.token,
+		`{"enabled":true}`,
+	)
+	testing.expect(t, ok && st == 200)
+
+	thread.join(poll_thr)
+	thread.destroy(poll_thr)
+	defer delete(poll_arg.body)
+
+	testing.expect(t, poll_arg.ok)
+	testing.expect_value(t, poll_arg.status, 200)
+	testing.expect(t, poll_arg.elapsed < 2 * time.Second, "re-enabling paused agent should wake sleeping long-poll")
+	woke_del: protocol.Agent_Trigger_Delivery
+	testing.expect(t, json.unmarshal(transmute([]byte)poll_arg.body, &woke_del, allocator = context.temp_allocator) == nil)
+	woke_tr, has_woke := woke_del.trigger.?
+	testing.expect(t, has_woke, "expired claim should be redelivered once agent is re-enabled")
+	testing.expect_value(t, woke_tr.id, tr_claimed.id)
+}
+
+@(test)
+test_trigger_top_level_channel_hop_limit_and_human_reset :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	srv := new(Server)
+	defer free(srv)
+	testing.expect_value(t, server_init(srv, Config{host = "127.0.0.1", port = 0}), "")
+	server_start_async(srv)
+	defer server_stop(srv)
+	port := srv.bound_port
+
+	st, body, ok := test_http_call(port, "POST", "/v1/auth/bootstrap", "", `{"slug":"tophop-co","handle":"alice"}`)
+	testing.expect(t, ok && st == 201)
+	boot: Bootstrap_Result
+	testing.expect(t, json.unmarshal(transmute([]byte)body, &boot, allocator = context.temp_allocator) == nil)
+
+	st, body, ok = test_http_call(port, "POST", fmt.tprintf("/v1/workspaces/%s/agents", boot.workspace.id), boot.token, `{"handle":"scout"}`)
+	testing.expect(t, ok && st == 201)
+	scout: Agent_Result
+	testing.expect(t, json.unmarshal(transmute([]byte)body, &scout, allocator = context.temp_allocator) == nil)
+
+	st, body, ok = test_http_call(port, "POST", fmt.tprintf("/v1/workspaces/%s/agents", boot.workspace.id), boot.token, `{"handle":"builder"}`)
+	testing.expect(t, ok && st == 201)
+	builder: Agent_Result
+	testing.expect(t, json.unmarshal(transmute([]byte)body, &builder, allocator = context.temp_allocator) == nil)
+
+	for ag_id in ([]string{scout.actor.id, builder.actor.id}) {
+		st, _, ok = test_http_call(
+			port,
+			"POST",
+			fmt.tprintf("/v1/channels/%s/members", boot.channel.id),
+			boot.token,
+			fmt.tprintf(`{{"actor_id":"%s","role":"member"}}`, ag_id),
+		)
+		testing.expect(t, ok && st == 200)
+	}
+
+	// 1. Public channel top-level @mention ping-pong hits the 3-hop cap.
+	st, body, ok = test_http_call(
+		port,
+		"POST",
+		fmt.tprintf("/v1/channels/%s/messages", boot.channel.id),
+		boot.token,
+		`{"body":"@scout coordinate top-level with builder"}`,
+	)
+	testing.expect(t, ok && st == 201)
+	root_msg: protocol.Message
+	testing.expect(t, json.unmarshal(transmute([]byte)body, &root_msg, allocator = context.temp_allocator) == nil)
+
+	del: protocol.Agent_Trigger_Delivery
+	st, del = trigger_poll(t, port, scout.token, 0)
+	testing.expect_value(t, st, 200)
+	t0, ok0 := del.trigger.?
+	testing.expect(t, ok0)
+	testing.expect_value(t, t0.hop_count, i32(0))
+	st, _ = trigger_ack(t, port, scout.token, t0.id, "done")
+	testing.expect_value(t, st, 200)
+
+	// Hop 1: Scout -> @builder (top-level).
+	st, _, ok = test_http_call(port, "POST", fmt.tprintf("/v1/channels/%s/messages", boot.channel.id), scout.token, `{"body":"@builder top-level hop 1"}`)
+	testing.expect(t, ok && st == 201)
+	st, del = trigger_poll(t, port, builder.token, 0)
+	testing.expect_value(t, st, 200)
+	t1, ok1 := del.trigger.?
+	testing.expect(t, ok1)
+	testing.expect_value(t, t1.hop_count, i32(1))
+	st, _ = trigger_ack(t, port, builder.token, t1.id, "done")
+	testing.expect_value(t, st, 200)
+
+	// Unrelated human reply inside a thread must NOT reset top-level channel hop count.
+	st, _, ok = test_http_call(
+		port,
+		"POST",
+		fmt.tprintf("/v1/channels/%s/messages", boot.channel.id),
+		boot.token,
+		fmt.tprintf(`{{"body":"side note in thread","thread_root_id":"%s"}}`, root_msg.id),
+	)
+	testing.expect(t, ok && st == 201)
+
+	// Hop 2: Builder -> @scout (top-level).
+	st, _, ok = test_http_call(port, "POST", fmt.tprintf("/v1/channels/%s/messages", boot.channel.id), builder.token, `{"body":"@scout top-level hop 2"}`)
+	testing.expect(t, ok && st == 201)
+	st, del = trigger_poll(t, port, scout.token, 0)
+	testing.expect_value(t, st, 200)
+	t2, ok2 := del.trigger.?
+	testing.expect(t, ok2)
+	testing.expect_value(t, t2.hop_count, i32(2))
+	st, _ = trigger_ack(t, port, scout.token, t2.id, "done")
+	testing.expect_value(t, st, 200)
+
+	// Hop 3: Scout -> @builder (top-level, final allowed hop).
+	st, _, ok = test_http_call(port, "POST", fmt.tprintf("/v1/channels/%s/messages", boot.channel.id), scout.token, `{"body":"@builder top-level hop 3"}`)
+	testing.expect(t, ok && st == 201)
+	st, del = trigger_poll(t, port, builder.token, 0)
+	testing.expect_value(t, st, 200)
+	t3, ok3 := del.trigger.?
+	testing.expect(t, ok3)
+	testing.expect_value(t, t3.hop_count, i32(3))
+	st, _ = trigger_ack(t, port, builder.token, t3.id, "done")
+	testing.expect_value(t, st, 200)
+
+	// Hop 4: Builder -> @scout (top-level) MUST BE STOPPED (exceeds max_hops = 3).
+	st, _, ok = test_http_call(port, "POST", fmt.tprintf("/v1/channels/%s/messages", boot.channel.id), builder.token, `{"body":"@scout top-level hop 4 should stop"}`)
+	testing.expect(t, ok && st == 201)
+	st, del = trigger_poll(t, port, scout.token, 0)
+	testing.expect_value(t, st, 200)
+	_, ok4 := del.trigger.?
+	testing.expect(t, !ok4, "top-level channel agent-to-agent @mention chain must stop after 3 hops")
+
+	// Human posts a top-level message -> resets top-level hop count to 0.
+	st, _, ok = test_http_call(port, "POST", fmt.tprintf("/v1/channels/%s/messages", boot.channel.id), boot.token, `{"body":"@scout continue after human reset"}`)
+	testing.expect(t, ok && st == 201)
+	st, del = trigger_poll(t, port, scout.token, 0)
+	testing.expect_value(t, st, 200)
+	t5, ok5 := del.trigger.?
+	testing.expect(t, ok5)
+	testing.expect_value(t, t5.hop_count, i32(0))
+	st, _ = trigger_ack(t, port, scout.token, t5.id, "done")
+	testing.expect_value(t, st, 200)
+
+	st, _, ok = test_http_call(port, "POST", fmt.tprintf("/v1/channels/%s/messages", boot.channel.id), scout.token, `{"body":"@builder back to hop 1"}`)
+	testing.expect(t, ok && st == 201)
+	st, del = trigger_poll(t, port, builder.token, 0)
+	testing.expect_value(t, st, 200)
+	t6, ok6 := del.trigger.?
+	testing.expect(t, ok6)
+	testing.expect_value(t, t6.hop_count, i32(1))
+	st, _ = trigger_ack(t, port, builder.token, t6.id, "done")
+	testing.expect_value(t, st, 200)
+
+	// 2. Private channel agent-initiated top-level @mention chain also stops after 3 hops.
+	st, body, ok = test_http_call(
+		port,
+		"POST",
+		fmt.tprintf("/v1/workspaces/%s/channels", boot.workspace.id),
+		boot.token,
+		`{"name":"ops-private","kind":"private"}`,
+	)
+	testing.expect(t, ok && st == 201)
+	priv_ch: protocol.Channel
+	testing.expect(t, json.unmarshal(transmute([]byte)body, &priv_ch, allocator = context.temp_allocator) == nil)
+
+	for ag_id in ([]string{scout.actor.id, builder.actor.id}) {
+		st, _, ok = test_http_call(
+			port,
+			"POST",
+			fmt.tprintf("/v1/channels/%s/members", priv_ch.id),
+			boot.token,
+			fmt.tprintf(`{{"actor_id":"%s","role":"member"}}`, ag_id),
+		)
+		testing.expect(t, ok && st == 200)
+	}
+
+	// Hop 1..3 in private channel succeed; Hop 4 is blocked.
+	st, _, ok = test_http_call(port, "POST", fmt.tprintf("/v1/channels/%s/messages", priv_ch.id), scout.token, `{"body":"@builder priv hop 1"}`)
+	testing.expect(t, ok && st == 201)
+	st, del = trigger_poll(t, port, builder.token, 0)
+	testing.expect_value(t, st, 200)
+	p1, pok1 := del.trigger.?
+	testing.expect(t, pok1)
+	testing.expect_value(t, p1.hop_count, i32(1))
+	st, _ = trigger_ack(t, port, builder.token, p1.id, "done")
+	testing.expect_value(t, st, 200)
+
+	st, _, ok = test_http_call(port, "POST", fmt.tprintf("/v1/channels/%s/messages", priv_ch.id), builder.token, `{"body":"@scout priv hop 2"}`)
+	testing.expect(t, ok && st == 201)
+	st, del = trigger_poll(t, port, scout.token, 0)
+	testing.expect_value(t, st, 200)
+	p2, pok2 := del.trigger.?
+	testing.expect(t, pok2)
+	testing.expect_value(t, p2.hop_count, i32(2))
+	st, _ = trigger_ack(t, port, scout.token, p2.id, "done")
+	testing.expect_value(t, st, 200)
+
+	st, _, ok = test_http_call(port, "POST", fmt.tprintf("/v1/channels/%s/messages", priv_ch.id), scout.token, `{"body":"@builder priv hop 3"}`)
+	testing.expect(t, ok && st == 201)
+	st, del = trigger_poll(t, port, builder.token, 0)
+	testing.expect_value(t, st, 200)
+	p3, pok3 := del.trigger.?
+	testing.expect(t, pok3)
+	testing.expect_value(t, p3.hop_count, i32(3))
+	st, _ = trigger_ack(t, port, builder.token, p3.id, "done")
+	testing.expect_value(t, st, 200)
+
+	st, _, ok = test_http_call(port, "POST", fmt.tprintf("/v1/channels/%s/messages", priv_ch.id), builder.token, `{"body":"@scout priv hop 4 blocked"}`)
+	testing.expect(t, ok && st == 201)
+	st, del = trigger_poll(t, port, scout.token, 0)
+	testing.expect_value(t, st, 200)
+	_, pok4 := del.trigger.?
+	testing.expect(t, !pok4, "private channel top-level agent ping-pong must stop after 3 hops")
+}
+
+@(test)
+test_trigger_soft_deleted_message_dropped_and_skipped :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	srv := new(Server)
+	defer free(srv)
+	testing.expect_value(t, server_init(srv, Config{host = "127.0.0.1", port = 0}), "")
+	server_start_async(srv)
+	defer server_stop(srv)
+	port := srv.bound_port
+
+	st, body, ok := test_http_call(port, "POST", "/v1/auth/bootstrap", "", `{"slug":"softdel-co","handle":"alice"}`)
+	testing.expect(t, ok && st == 201)
+	boot: Bootstrap_Result
+	testing.expect(t, json.unmarshal(transmute([]byte)body, &boot, allocator = context.temp_allocator) == nil)
+
+	st, body, ok = test_http_call(port, "POST", fmt.tprintf("/v1/workspaces/%s/agents", boot.workspace.id), boot.token, `{"handle":"scout"}`)
+	testing.expect(t, ok && st == 201)
+	scout: Agent_Result
+	testing.expect(t, json.unmarshal(transmute([]byte)body, &scout, allocator = context.temp_allocator) == nil)
+
+	st, _, ok = test_http_call(
+		port,
+		"POST",
+		fmt.tprintf("/v1/channels/%s/members", boot.channel.id),
+		boot.token,
+		fmt.tprintf(`{{"actor_id":"%s","role":"member"}}`, scout.actor.id),
+	)
+	testing.expect(t, ok && st == 200)
+
+	// Post two mentions: M1 (to be soft-deleted) and M2 (remains live).
+	st, body, ok = test_http_call(
+		port,
+		"POST",
+		fmt.tprintf("/v1/channels/%s/messages", boot.channel.id),
+		boot.token,
+		`{"body":"@scout TOP_SECRET_DELETED_PAYLOAD"}`,
+	)
+	testing.expect(t, ok && st == 201)
+	m1: protocol.Message
+	testing.expect(t, json.unmarshal(transmute([]byte)body, &m1, allocator = context.temp_allocator) == nil)
+
+	st, body, ok = test_http_call(
+		port,
+		"POST",
+		fmt.tprintf("/v1/channels/%s/messages", boot.channel.id),
+		boot.token,
+		`{"body":"@scout safe live task"}`,
+	)
+	testing.expect(t, ok && st == 201)
+	m2: protocol.Message
+	testing.expect(t, json.unmarshal(transmute([]byte)body, &m2, allocator = context.temp_allocator) == nil)
+
+	// Soft-delete M1 before Scout polls.
+	st, _, ok = test_http_call(port, "DELETE", fmt.tprintf("/v1/messages/%s", m1.id), boot.token, "")
+	testing.expect(t, ok && st == 200)
+
+	// Poll: M1's trigger must be dropped and skipped; M2's trigger is delivered without leaking M1's body.
+	raw_body: string
+	st, raw_body, ok = test_http_call(port, "GET", "/v1/agents/me/triggers?wait=0", scout.token, "")
+	testing.expect(t, ok && st == 200)
+	testing.expect(t, !strings.contains(raw_body, "TOP_SECRET_DELETED_PAYLOAD"), "soft-deleted message body must never be leaked")
+	del: protocol.Agent_Trigger_Delivery
+	testing.expect(t, json.unmarshal(transmute([]byte)raw_body, &del, allocator = context.temp_allocator) == nil)
+	tr, has_tr := del.trigger.?
+	testing.expect(t, has_tr, "live follow-up trigger should be claimed after skipping deleted trigger")
+	testing.expect_value(t, tr.message_id, m2.id)
+	ctx, has_ctx := del.ctx.?
+	testing.expect(t, has_ctx)
+	ctx_msg, has_cm := ctx.message.?
+	testing.expect(t, has_cm)
+	testing.expect_value(t, ctx_msg.body, "@scout safe live task")
+	st, _ = trigger_ack(t, port, scout.token, tr.id, "done")
+	testing.expect_value(t, st, 200)
+
+	// Verify M1's trigger is marked dropped in the store.
+	dropped_m1 := false
+	{
+		sync.mutex_lock(&srv.store.mu)
+		for _, item in srv.store.agent_triggers {
+			if item.message_id == m1.id {
+				testing.expect_value(t, item.state, "dropped")
+				dropped_m1 = true
+			}
+		}
+		sync.mutex_unlock(&srv.store.mu)
+	}
+	testing.expect(t, dropped_m1, "trigger for soft-deleted message must be marked dropped")
+
+	// Also verify when the ONLY pending trigger references a soft-deleted message, poll returns null cleanly.
+	st, body, ok = test_http_call(
+		port,
+		"POST",
+		fmt.tprintf("/v1/channels/%s/messages", boot.channel.id),
+		boot.token,
+		`{"body":"@scout SECOND_DELETED_SECRET"}`,
+	)
+	testing.expect(t, ok && st == 201)
+	m3: protocol.Message
+	testing.expect(t, json.unmarshal(transmute([]byte)body, &m3, allocator = context.temp_allocator) == nil)
+
+	st, _, ok = test_http_call(port, "DELETE", fmt.tprintf("/v1/messages/%s", m3.id), boot.token, "")
+	testing.expect(t, ok && st == 200)
+
+	st, raw_body, ok = test_http_call(port, "GET", "/v1/agents/me/triggers?wait=0", scout.token, "")
+	testing.expect(t, ok && st == 200)
+	testing.expect(t, !strings.contains(raw_body, "SECOND_DELETED_SECRET"), "deleted message body must not leak")
+	del3: protocol.Agent_Trigger_Delivery
+	testing.expect(t, json.unmarshal(transmute([]byte)raw_body, &del3, allocator = context.temp_allocator) == nil)
+	_, has_tr3 := del3.trigger.?
+	testing.expect(t, !has_tr3, "deleted sole trigger must be dropped and poll must return null")
 }
