@@ -470,7 +470,7 @@ struct AgentEditSheetView: View {
                 } header: {
                     Text("Model & Budget")
                 } footer: {
-                    Text("Use a provider-prefixed model name such as anthropic/claude-sonnet-4-6, openai/gpt-4o, or google/gemini-2.5-pro.")
+                    Text("Use a provider-prefixed model name such as anthropic/claude-opus-5-5. Leave blank for the workspace default.")
                 }
 
                 Section {

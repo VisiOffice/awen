@@ -12,13 +12,18 @@ import "awen:protocol"
 
 // Safe default tool set used when an agent profile's `allowed_tools` is nil (NULL in Postgres).
 // Opt-in capabilities (e.g. post_message, start_jam, create_automation) are intentionally excluded.
-DEFAULT_AGENT_ALLOWED_TOOLS :: [6]string{
+// Keep in sync with the hosted runtime's DEFAULT_ALLOWED_TOOLS
+// (workers/agent-runtime/agent_runtime/tools.py) and the web/iOS copies.
+DEFAULT_AGENT_ALLOWED_TOOLS :: [9]string{
 	"read_messages",
 	"search",
 	"reply_in_thread",
 	"react",
 	"set_status",
 	"create_draft",
+	"create_suggestion",
+	"search_pages",
+	"read_page",
 }
 
 MAX_AGENT_INSTRUCTIONS_BYTES :: 32 * 1024
@@ -209,7 +214,7 @@ validate_agent_model :: proc(raw: string) -> (clean: string, err_msg: string) {
 	}
 	slash := strings.index_byte(clean, '/')
 	if slash <= 0 || slash >= len(clean) - 1 {
-		return "", "model must be a provider-prefixed identifier (e.g. anthropic/claude-sonnet-4-6)"
+		return "", "model must be a provider-prefixed identifier (e.g. anthropic/claude-opus-5-5)"
 	}
 	provider := clean[:slash]
 	model_name := clean[slash + 1:]

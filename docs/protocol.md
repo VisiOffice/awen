@@ -109,13 +109,13 @@ Each agent actor has a 1:1 `Agent_Profile` controlling its role, model, autonomy
 | Field | Type | Default | Notes |
 |---|---|---|---|
 | `instructions` | `string` | `""` | Role and behavioral instructions (visible to workspace members for transparency) |
-| `model` | `string \| null` | `null` (workspace default) | Provider-prefixed identifier, e.g. `anthropic/claude-sonnet-4-6`, `openai/gpt-4o`, `google/gemini-2.5-pro`, `openai-compatible/<model>` |
+| `model` | `string \| null` | `null` (workspace default) | Provider-prefixed identifier, e.g. `anthropic/claude-opus-5-5` (the runtime default). Other provider prefixes (`openai/…`, `openai-compatible/…`) are reserved; the hosted runtime currently implements only `anthropic/`. |
 | `autonomy` | `string` | `"on_request"` | `"on_request"` \| `"suggest"` \| `"act"` |
 | `send_mode` | `string` | `"draft"` | `"draft"` \| `"direct"` |
 | `runtime` | `string` | `"hosted"` | `"hosted"` \| `"external"`. `"external"` agents are skipped by the hosted runtime and authenticate directly via their own bearer token (not `X-Awen-Act-As`). |
 | `enabled` | `bool` | `true` | Pause (`false`) / resume (`true`) without revoking the agent |
 | `daily_turn_budget` | `int \| null` | `null` | Non-negative daily turn limit (`null` = unlimited / workspace default) |
-| `allowed_tools` | `string[] \| null` | `null` | `null` uses the safe default set: `["read_messages", "search", "reply_in_thread", "react", "set_status", "create_draft"]`. Opt-in tools (e.g. `post_message`, `start_jam`, `create_automation`) must be listed explicitly. `[]` denies all tools. |
+| `allowed_tools` | `string[] \| null` | `null` | `null` uses the safe default set: `["read_messages", "search", "reply_in_thread", "react", "set_status", "create_draft", "create_suggestion", "search_pages", "read_page"]`. Opt-in tools (e.g. `post_message`, `start_jam`, `create_automation`, `edit_page`, `create_page`, `page_history`, `undo_page_change`) must be listed explicitly. `[]` denies all tools. |
 | `client_name` | `string` (read-only, omitted when empty) | `""` | Runtime client identity reported by an external agent (e.g. `"Claude Code"`, `"Codex"`), held in memory and also surfaced in `GET /v1/workspaces/:ws/presence` (`agent_clients`). |
 | `accounts_agent_id` | `string \| null` | `null` | VisiOffice Accounts agent ID (e.g. `agt_…`) linked to this Awen agent for cross-app VisiWrite tokens. Set or cleared (`null`) by the agent's owner or a workspace admin via `PATCH /v1/agents/:actor_id/profile`. |
 
