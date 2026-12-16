@@ -9,8 +9,17 @@ struct ChannelTimelineView: View {
     @State private var pendingAttachments: [Attachment] = []
     @State private var showCustomSchedulePicker = false
     @State private var customScheduleDate = Date().addingTimeInterval(3600)
+    @State private var isNearBottom = true
 
     private let quickEmojis = ["👍", "🚀", "🔥", "👀", "✅"]
+
+    private var visiblePendingDrafts: [AgentDraft] {
+        guard let cid = store.activeChannelId else { return [] }
+        return store.pendingDrafts(
+            in: cid,
+            excludingThreadRootId: store.openThreadRoot?.id
+        )
+    }
 
     var body: some View {
         @Bindable var bindableStore = store
@@ -86,23 +95,25 @@ struct ChannelTimelineView: View {
                                 .id(msg.id)
                         }
 
-                        if let cid = store.activeChannelId {
-                            let drafts = store.pendingDrafts(
-                                in: cid,
-                                excludingThreadRootId: store.openThreadRoot?.id
-                            )
-                            ForEach(drafts) { draft in
-                                AgentDraftCardView(
-                                    draft: draft,
-                                    showThreadLink: true,
-                                    onOpenThread: { rootId in
-                                        if let root = store.activeMessages.first(where: { $0.id == rootId }) {
-                                            store.openThreadRoot = root
-                                        }
+                        ForEach(visiblePendingDrafts) { draft in
+                            AgentDraftCardView(
+                                draft: draft,
+                                showThreadLink: true,
+                                onOpenThread: { rootId in
+                                    if let root = store.activeMessages.first(where: { $0.id == rootId }) {
+                                        store.openThreadRoot = root
                                     }
-                                )
-                                .id("draft-\(draft.id)")
-                            }
+                                }
+                            )
+                            .id("draft-\(draft.id)")
+                        }
+
+                        if !store.activeMessages.isEmpty || !visiblePendingDrafts.isEmpty {
+                            Color.clear
+                                .frame(height: 1)
+                                .id("timeline-bottom")
+                                .onAppear { isNearBottom = true }
+                                .onDisappear { isNearBottom = false }
                         }
 
                         if let ch = store.activeChannel,
@@ -130,10 +141,20 @@ struct ChannelTimelineView: View {
                         }
                     }
                 }
+                .onChange(of: store.activeChannelId) { _, _ in
+                    isNearBottom = true
+                }
                 .onChange(of: store.activeMessages.last?.id) { _, lastId in
                     if store.highlightedMessageID == nil, let lastId {
                         withAnimation {
                             proxy.scrollTo(lastId, anchor: .bottom)
+                        }
+                    }
+                }
+                .onChange(of: visiblePendingDrafts.last?.id) { _, lastDraftId in
+                    if store.highlightedMessageID == nil, isNearBottom, let lastDraftId {
+                        withAnimation {
+                            proxy.scrollTo("draft-\(lastDraftId)", anchor: .bottom)
                         }
                     }
                 }

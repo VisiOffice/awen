@@ -8,7 +8,7 @@ struct AgentProfileSheetView: View {
     @Environment(\.dismiss) private var dismiss
     let agent: Actor
 
-    @State private var isLoadingProfile = false
+    @State private var isLoadingProfile = true
     @State private var loadError: String?
     @State private var isTogglingPause = false
     @State private var showEditSheet = false
@@ -253,6 +253,7 @@ struct AgentProfileSheetView: View {
                         } label: {
                             Label("Edit Profile & Tools", systemImage: "slider.horizontal.3")
                         }
+                        .disabled(isLoadingProfile && profile == nil)
 
                         Button {
                             Task { await togglePause() }
@@ -300,6 +301,7 @@ struct AgentProfileSheetView: View {
                         Button("Edit") {
                             showEditSheet = true
                         }
+                        .disabled(isLoadingProfile && profile == nil)
                     }
                 }
                 ToolbarItem(placement: .confirmationAction) {
@@ -727,6 +729,7 @@ struct AgentAutomationsView: View {
         .navigationBarTitleDisplayMode(.inline)
         #endif
         .toolbar {
+            #if os(iOS)
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
                     showCreateSheet = true
@@ -735,6 +738,16 @@ struct AgentAutomationsView: View {
                 }
                 .accessibilityLabel("New Automation")
             }
+            #else
+            ToolbarItem(placement: .automatic) {
+                Button {
+                    showCreateSheet = true
+                } label: {
+                    Image(systemName: "plus")
+                }
+                .accessibilityLabel("New Automation")
+            }
+            #endif
         }
         .task {
             await load()
@@ -1105,9 +1118,13 @@ struct AgentAutomationFormSheet: View {
     private func addAgentToChannel(_ channel: Channel) async {
         isAddingMembership = true
         defer { isAddingMembership = false }
-        await store.addChannelMember(channelId: channel.id, actorId: agent.id)
-        errorText = nil
-        store.showNotice("Added \(agent.displayName) to #\(channel.name).")
+        let ok = await store.addChannelMember(channelId: channel.id, actorId: agent.id)
+        if ok {
+            errorText = nil
+            store.showNotice("Added \(agent.displayName) to #\(channel.name).")
+        } else {
+            errorText = store.errorMessage ?? "Couldn't add agent to channel."
+        }
     }
 
     private func save() async {

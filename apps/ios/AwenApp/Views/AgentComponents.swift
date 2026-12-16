@@ -193,7 +193,7 @@ struct AgentDraftCardView: View {
                         Button {
                             let trimmed = editedBody.trimmingCharacters(in: .whitespacesAndNewlines)
                             guard !trimmed.isEmpty else { return }
-                            Task { await performSend(editedBody: trimmed) }
+                            Task { await performSend(editedBody: trimmed == draft.body ? nil : trimmed) }
                         } label: {
                             if busyAction == .send {
                                 ProgressView()

@@ -64,6 +64,7 @@ final class AppStore {
     var threadRepliesByRoot: [String: [Message]] = [:]
     var inspectedAgent: Actor?
     @ObservationIgnored private var agentStatusExpiryTasks: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored private var agentProfilePrefetchTask: Task<Void, Never>?
     @ObservationIgnored private var seenThreadReplyIds: Set<String> = []
     var starredChannelIDs: Set<String> = []
     var notifPrefsByChannel: [String: ChannelNotifLevel] = [:]
@@ -228,10 +229,11 @@ final class AppStore {
     }
 
     func isAgentPaused(_ actorId: String) -> Bool {
-        if let profile = agentProfilesById[actorId] {
-            return !profile.enabled
-        }
-        return pausedAgentIDs.contains(actorId)
+        pausedAgentIDs.contains(actorId) || (agentProfilesById[actorId]?.enabled == false)
+    }
+
+    private func isAgentSuppressed(_ actorId: String) -> Bool {
+        isAgentPaused(actorId) || actorsById[actorId]?.isRevoked == true
     }
 
     func canManageAgent(_ agent: Actor) -> Bool {
@@ -244,7 +246,7 @@ final class AppStore {
     }
 
     var canResolveDrafts: Bool {
-        me?.isAgent != true
+        me.map { !$0.isAgent } ?? false
     }
 
     func pendingDrafts(in channelId: String, threadRootId: String? = nil, excludingThreadRootId: String? = nil) -> [AgentDraft] {
@@ -265,6 +267,7 @@ final class AppStore {
                 st.channelId == channelId
                     && !st.isIdle
                     && !st.isExpired(nowUnix: now)
+                    && !isAgentSuppressed(st.actorId)
                     && st.normalizedThreadRootId == threadRootId
             }
             .sorted {
@@ -274,6 +277,7 @@ final class AppStore {
     }
 
     func isAgentWorking(_ actorId: String) -> Bool {
+        guard !isAgentSuppressed(actorId) else { return false }
         let now = Int64(Date().timeIntervalSince1970)
         return agentStatusesByKey.values.contains { st in
             st.actorId == actorId && !st.isIdle && !st.isExpired(nowUnix: now)
@@ -506,6 +510,8 @@ final class AppStore {
         channelPins = []
         channelMembers = []
         channelFiles = []
+        agentProfilePrefetchTask?.cancel()
+        agentProfilePrefetchTask = nil
         pausedAgentIDs = []
         agentProfilesById = [:]
         draftsByChannel = [:]
@@ -562,10 +568,11 @@ final class AppStore {
             var online = Set(presence?.onlineActorIds ?? [])
             online.insert(meRes.actor.id)
             self.onlineActorIDs = online
-            self.pausedAgentIDs = Set(presence?.pausedAgentIds ?? [])
+            syncPausedAgents(Set(presence?.pausedAgentIds ?? []))
 
-            Task { [weak self] in
-                await self?.prefetchAgentProfiles(for: loadedActors)
+            agentProfilePrefetchTask?.cancel()
+            agentProfilePrefetchTask = Task { [weak self] in
+                await self?.prefetchAgentProfiles(for: loadedActors, workspaceId: wsId)
             }
 
             self.starredChannelIDs = Set(stars ?? [])
@@ -1345,17 +1352,22 @@ final class AppStore {
 
     // MARK: - Agents (Profiles, Drafts, Live Status, Automations)
 
-    func prefetchAgentProfiles(for actorList: [Actor]) async {
+    func prefetchAgentProfiles(for actorList: [Actor], workspaceId: String? = nil) async {
         guard let client else { return }
+        let expectedWsId = workspaceId ?? activeWorkspace?.id
         let activeAgents = actorList.filter { $0.isAgent && !$0.isRevoked }.prefix(25)
         await withTaskGroup(of: AgentProfile?.self) { group in
             for agent in activeAgents {
                 group.addTask {
-                    try? await client.getAgentProfile(actorId: agent.id)
+                    guard !Task.isCancelled else { return nil }
+                    return try? await client.getAgentProfile(actorId: agent.id)
                 }
             }
             for await profile in group {
-                if let profile {
+                guard !Task.isCancelled else { break }
+                if let profile,
+                   profile.workspaceId == activeWorkspace?.id,
+                   expectedWsId == nil || profile.workspaceId == expectedWsId {
                     applyAgentProfileUpdate(profile)
                 }
             }
@@ -1427,6 +1439,41 @@ final class AppStore {
         return try await client.runAutomationNow(automationId: id)
     }
 
+    private func syncPausedAgents(_ nextPaused: Set<String>) {
+        pausedAgentIDs = nextPaused
+        for (actorId, profile) in agentProfilesById {
+            let shouldBeEnabled = !nextPaused.contains(actorId)
+            if profile.enabled != shouldBeEnabled {
+                agentProfilesById[actorId] = AgentProfile(
+                    actorId: profile.actorId,
+                    workspaceId: profile.workspaceId,
+                    instructions: profile.instructions,
+                    model: profile.model,
+                    autonomy: profile.autonomy,
+                    sendMode: profile.sendMode,
+                    runtime: profile.runtime,
+                    enabled: shouldBeEnabled,
+                    dailyTurnBudget: profile.dailyTurnBudget,
+                    allowedTools: profile.allowedTools,
+                    createdAt: profile.createdAt,
+                    updatedAt: profile.updatedAt
+                )
+            }
+        }
+        purgeSuppressedAgentStatuses()
+    }
+
+    private func purgeSuppressedAgentStatuses() {
+        let keys = agentStatusesByKey.values
+            .filter { isAgentSuppressed($0.actorId) }
+            .map(\.statusKey)
+        for key in keys {
+            agentStatusExpiryTasks[key]?.cancel()
+            agentStatusExpiryTasks.removeValue(forKey: key)
+            agentStatusesByKey.removeValue(forKey: key)
+        }
+    }
+
     private func applyAgentProfileUpdate(_ profile: AgentProfile) {
         agentProfilesById[profile.actorId] = profile
         if profile.enabled {
@@ -1463,7 +1510,7 @@ final class AppStore {
         agentStatusExpiryTasks.removeValue(forKey: key)
 
         let now = Int64(Date().timeIntervalSince1970)
-        if status.isIdle || status.isExpired(nowUnix: now) {
+        if status.isIdle || status.isExpired(nowUnix: now) || isAgentSuppressed(status.actorId) {
             agentStatusesByKey.removeValue(forKey: key)
             return
         }
@@ -1471,13 +1518,13 @@ final class AppStore {
         agentStatusesByKey[key] = status
         let ttlSeconds: Int64
         if let exp = status.expiresAt, exp > now {
-            ttlSeconds = max(1, exp - now)
+            ttlSeconds = min(max(1, exp - now), 3600)
         } else {
             ttlSeconds = 60
         }
         let updatedAt = status.updatedAt
         agentStatusExpiryTasks[key] = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: UInt64(ttlSeconds) * 1_000_000_000)
+            try? await Task.sleep(for: .seconds(Int(ttlSeconds)))
             guard !Task.isCancelled else { return }
             if self?.agentStatusesByKey[key]?.updatedAt == updatedAt {
                 self?.agentStatusesByKey.removeValue(forKey: key)
@@ -1593,6 +1640,8 @@ final class AppStore {
         activeJamByChannel = [:]
         joinedJam = nil
         onlineActorIDs = []
+        agentProfilePrefetchTask?.cancel()
+        agentProfilePrefetchTask = nil
         pausedAgentIDs = []
         agentProfilesById = [:]
         draftsByChannel = [:]
@@ -1668,11 +1717,12 @@ final class AppStore {
             }
             if let wsId = frame.workspaceId ?? activeWorkspace?.id, let client {
                 Task {
-                    if let res = try? await client.getPresence(workspaceId: wsId) {
+                    if let res = try? await client.getPresence(workspaceId: wsId),
+                       activeWorkspace?.id == wsId {
                         var next = Set(res.onlineActorIds)
                         if let aid = frame.actorId ?? me?.id { next.insert(aid) }
                         onlineActorIDs = next
-                        pausedAgentIDs = Set(res.pausedAgentIds)
+                        syncPausedAgents(Set(res.pausedAgentIds))
                     }
                 }
             }

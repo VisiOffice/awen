@@ -267,11 +267,7 @@ struct ChannelAddPeopleSheet: View {
                                     Text(actor.displayName)
                                         .foregroundStyle(.primary)
                                     if actor.isAgent {
-                                        Text("AI")
-                                            .font(.caption2.bold())
-                                            .padding(.horizontal, 5)
-                                            .padding(.vertical, 1)
-                                            .background(Color.indigo.opacity(0.3), in: Capsule())
+                                        AgentAIBadge()
                                     }
                                     Spacer()
                                     if addingIds.contains(actor.id) {
