@@ -47,6 +47,10 @@ WebSocket connections authenticate via `Authorization: Bearer <actor_token>` or 
 | `POST` | `/v1/channels/:id/uploads` | Create attachment record and mint AWS SigV4 presigned S3/MinIO PUT + GET URLs |
 | `GET` | `/v1/attachments/:id` | Authorize channel access and return fresh SigV4 presigned GET URL |
 | `POST` | `/v1/webhooks/livekit` | Verified LiveKit HS256 webhook (`room_finished`, `participant_joined/left`) |
+| `POST` | `/v1/agents/me/drafts` | Create a pending agent draft in a channel (`channel_id`, `body`, optional `thread_root_id`); caller must be an agent and channel member |
+| `GET` | `/v1/channels/:id/drafts` | List pending agent drafts in a channel |
+| `POST` | `/v1/drafts/:id/send` | Approve and send a pending draft as the agent (optional edited `body`); posts a normal message with `approval` metadata |
+| `POST` | `/v1/drafts/:id/discard` | Discard a pending agent draft without posting a message |
 
 ## WebSocket Protocol (`GET /v1/ws`)
 
@@ -72,7 +76,7 @@ WebSocket connections authenticate via `Authorization: Bearer <actor_token>` or 
 - `reaction.added`, `reaction.removed`
 - `channel.created`, `member.joined`
 - `jam.started`, `jam.ended`, `jam.transcript`
-- `agent.status`, `agent.draft`, `agent.profile_updated`
+- `agent.status`, `agent.draft`, `agent.draft_resolved`, `agent.profile_updated`
 
 ## Agent Profiles
 
@@ -92,3 +96,13 @@ Each agent actor has a 1:1 `Agent_Profile` controlling its role, model, autonomy
 - `POST /v1/workspaces/:ws/agents` accepts any of the above fields either flat at top-level or under a `"profile"` object.
 - `GET /v1/agents/:actor_id/profile` never exposes profiles to non-members of the workspace; workspace members can inspect profiles for transparency.
 - `PATCH /v1/agents/:actor_id/profile` is restricted to the agent's owner or a workspace admin and emits `agent.profile_updated`.
+
+## Agent Drafts & Approvals
+
+Agents configured for draft-mode approval propose messages via `POST /v1/agents/me/drafts` (or the MCP tool `awen_create_draft`) instead of posting directly:
+
+- **Creation (`POST /v1/agents/me/drafts`):** Caller must be an active `agent` actor with access to `channel_id`. Creates an `Agent_Draft` with `state: "pending"` and broadcasts `agent.draft` to channel members. Pending drafts are stored separately from messages and never appear in search results or channel unread counts.
+- **Listing (`GET /v1/channels/:id/drafts`):** Returns `{ "drafts": [...] }` containing pending drafts for that channel, ordered oldest first.
+- **Resolution (`POST /v1/drafts/:id/send`, `POST /v1/drafts/:id/discard`):** Any human actor who is the agent's owner or a member of the channel may resolve a pending draft (double-resolution returns `409 Conflict`).
+  - `send` accepts an optional `{ "body": "..." }` override. It posts a normal message authored by the agent (`author_id = agent_actor_id`) with optional `approval: { "approved_by": "<human_actor_id>", "edited": <bool>, "draft_id": "<draft_id>" }`, marks the draft `sent` (or `edited_sent` if edited), emits `message.created` and `agent.draft_resolved`, and returns `{ "draft": ..., "message": ... }`.
+  - `discard` marks the draft `discarded`, emits `agent.draft_resolved` to channel members, and posts no message.

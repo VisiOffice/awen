@@ -111,7 +111,8 @@ handle_mcp_line :: proc(client: Client, line: string) -> string {
 				`{"name":"awen_send_message","description":"Post a message or thread reply to an Awen channel","inputSchema":{"type":"object","properties":{"channel_id":{"type":"string"},"body":{"type":"string"},"thread_root_id":{"type":"string"}},"required":["channel_id","body"]}},`,
 				`{"name":"awen_search","description":"Search messages and live Jam call transcripts in a workspace","inputSchema":{"type":"object","properties":{"workspace_id":{"type":"string"},"query":{"type":"string"},"channel_id":{"type":"string"}},"required":["workspace_id","query"]}},`,
 				`{"name":"awen_start_jam","description":"Start or join an active LiveKit Jam call in a channel","inputSchema":{"type":"object","properties":{"channel_id":{"type":"string"},"title":{"type":"string"}},"required":["channel_id"]}},`,
-				`{"name":"awen_get_jam_transcripts","description":"Read live spoken transcript segments from an Awen Jam","inputSchema":{"type":"object","properties":{"jam_id":{"type":"string"}},"required":["jam_id"]}}`,
+				`{"name":"awen_get_jam_transcripts","description":"Read live spoken transcript segments from an Awen Jam","inputSchema":{"type":"object","properties":{"jam_id":{"type":"string"}},"required":["jam_id"]}},`,
+				`{"name":"awen_create_draft","description":"Create a pending agent draft in a channel for human approval before sending","inputSchema":{"type":"object","properties":{"channel_id":{"type":"string"},"body":{"type":"string"},"thread_root_id":{"type":"string"}},"required":["channel_id","body"]}}`,
 				`]}}`,
 			},
 			context.temp_allocator,
@@ -221,6 +222,22 @@ execute_mcp_tool :: proc(client: Client, tool_name: string, args: json.Object) -
 	case "awen_get_jam_transcripts":
 		jid := arg_str(args, "jam_id")
 		status, body, err = client_request(client, "GET", fmt.tprintf("/v1/jams/%s/transcripts", jid))
+
+	case "awen_create_draft":
+		Payload :: struct {
+			channel_id:     string `json:"channel_id"`,
+			body:           string `json:"body"`,
+			thread_root_id: string `json:"thread_root_id,omitempty"`,
+		}
+		pb, _ := json.marshal(
+			Payload{
+				channel_id     = arg_str(args, "channel_id"),
+				body           = arg_str(args, "body"),
+				thread_root_id = arg_str(args, "thread_root_id"),
+			},
+			allocator = context.temp_allocator,
+		)
+		status, body, err = client_request(client, "POST", "/v1/agents/me/drafts", string(pb))
 
 	case:
 		return strings.concatenate({`{"error":"unknown tool: `, tool_name, `"}`}, context.temp_allocator), true

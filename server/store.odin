@@ -90,6 +90,7 @@ Store :: struct {
 	custom_emoji:          map[string]protocol.Custom_Emoji, // key: "<workspace_id>:<shortcode>"
 	reminders:             map[string]protocol.Reminder,
 	scheduled_messages:    map[string]protocol.Scheduled_Message,
+	agent_drafts:          map[string]protocol.Agent_Draft,
 	audit_logs:            [dynamic]protocol.Audit_Log_Entry,
 	agent_profiles:        map[string]protocol.Agent_Profile, // key: agent actor_id
 	events:                [dynamic]protocol.Event,
@@ -126,6 +127,7 @@ store_init :: proc(s: ^Store, database_url := "") -> (err_msg: string) {
 	s.custom_emoji = make(map[string]protocol.Custom_Emoji)
 	s.reminders = make(map[string]protocol.Reminder)
 	s.scheduled_messages = make(map[string]protocol.Scheduled_Message)
+	s.agent_drafts = make(map[string]protocol.Agent_Draft)
 	s.audit_logs = make([dynamic]protocol.Audit_Log_Entry)
 	s.agent_profiles = make(map[string]protocol.Agent_Profile)
 	s.events = make([dynamic]protocol.Event)
@@ -187,6 +189,7 @@ store_destroy :: proc(s: ^Store) {
 	delete(s.custom_emoji)
 	delete(s.reminders)
 	delete(s.scheduled_messages)
+	delete(s.agent_drafts)
 	delete(s.audit_logs)
 	destroy_agent_profiles(s)
 	delete(s.events)
