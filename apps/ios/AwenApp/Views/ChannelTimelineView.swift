@@ -88,6 +88,8 @@ struct ChannelTimelineView: View {
                     }
                     .padding(14)
                 }
+                // Bottom-anchor like Slack/Discord: a short channel sits just above the composer.
+                .defaultScrollAnchor(.bottom)
                 .onChange(of: store.highlightedMessageID) { _, targetId in
                     if let targetId {
                         withAnimation {

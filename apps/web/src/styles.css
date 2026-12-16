@@ -903,6 +903,13 @@ button {
   gap: 12px;
 }
 
+/* Bottom-anchor like Slack/Discord: in a short channel the messages sit just
+   above the composer. An auto margin (not justify-content: flex-end) keeps
+   overflowing history scrollable. */
+.messages-scroll > :first-child {
+  margin-top: auto;
+}
+
 .empty-state {
   margin: auto;
   text-align: center;

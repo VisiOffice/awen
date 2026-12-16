@@ -548,7 +548,8 @@ fun WorkspaceScreen(vm: AwenViewModel, state: AwenUiState) {
                 LazyColumn(
                     state = listState,
                     modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    // Bottom-anchor like Slack/Discord: a short channel sits just above the composer.
+                    verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.Bottom),
                     contentPadding = PaddingValues(vertical = 10.dp),
                 ) {
                     if (state.hasMoreMessages) {
