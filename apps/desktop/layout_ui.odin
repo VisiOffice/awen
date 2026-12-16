@@ -1787,14 +1787,18 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 			app.emoji_picker_content[k + 1] = eid
 			app.emoji_picker_items[k] = eid
 		}
+		content_n := 1 + EMOJI_PICKER_COUNT
+		item_n := EMOJI_PICKER_COUNT
+		// #36 Admin Tabs & Custom Emoji: append workspace custom emoji to reaction picker
+		pop_h += append_custom_emoji_to_reaction_picker(app, &c, pad, pad + hdr_h + f32(rows) * cell_h, pop_w, &content_n, &item_n)
 		app.popovers[1] = {
 			info      = {id = ID_EMOJI_POP, role = "message.emoji_picker"},
 			anchor    = .Element,
 			anchor_id = emoji_anchor_id,
 			side      = .Below,
 			size      = {pop_w, pop_h},
-			content   = app.emoji_picker_content[:],
-			items     = app.emoji_picker_items[:],
+			content   = app.emoji_picker_content[:content_n],
+			items     = app.emoji_picker_items[:item_n],
 		}
 	} else {
 		if app.emoji_picker_open && emoji_anchor_id == 0 {

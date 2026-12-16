@@ -778,3 +778,113 @@ test_admin_rest_helpers_and_accounts_console_url :: proc(t: ^testing.T) {
 	testing.expect_value(t, ws.name, "RegAtlas HQ")
 	testing.expect(t, sync.atomic_load(&ms.got_rename))
 }
+
+// #36 Admin Tabs & Custom Emoji
+@(private = "file")
+Mock_Admin_Ext_HTTP :: struct {
+	listen_sock: net.TCP_Socket,
+	bound_port:  int,
+	thr:         ^thread.Thread,
+	got_arch:    bool,
+	got_unarch:  bool,
+	got_audit:   bool,
+	got_emj_add: bool,
+	got_emj_del: bool,
+}
+
+@(private = "file")
+mock_admin_ext_http_loop :: proc(ms: ^Mock_Admin_Ext_HTTP) {
+	for {
+		sock, _, err := net.accept_tcp(ms.listen_sock)
+		if err != nil {
+			break
+		}
+		buf: [4096]byte
+		n, rerr := net.recv_tcp(sock, buf[:])
+		if rerr == nil && n > 0 {
+			req := string(buf[:n])
+			status := "200 OK"
+			body := `{}`
+			if strings.has_prefix(req, "GET /v1/workspaces/ws1/channels?include_archived=true") {
+				sync.atomic_store(&ms.got_arch, true)
+				body = `{"channels":[{"id":"ch1","workspace_id":"ws1","kind":"public","name":"general","archived_at":0},{"id":"ch2","workspace_id":"ws1","kind":"public","name":"old-a","archived_at":1000},{"id":"ch3","workspace_id":"ws1","kind":"private","name":"old-b","archived_at":2000}]}`
+			} else if strings.has_prefix(req, "PATCH /v1/channels/ch2") {
+				sync.atomic_store(&ms.got_unarch, true)
+				body = `{"id":"ch2","workspace_id":"ws1","kind":"public","name":"old-a","archived_at":0}`
+			} else if strings.has_prefix(req, "GET /v1/workspaces/ws1/audit-logs?limit=50") {
+				sync.atomic_store(&ms.got_audit, true)
+				body = `{"audit_logs":[{"id":"aud1","workspace_id":"ws1","actor_id":"u1","action":"channel.archived","target_id":"ch2","detail":"Archived #old-a","created_at":1700000000}]}`
+			} else if strings.has_prefix(req, "POST /v1/workspaces/ws1/emoji") {
+				sync.atomic_store(&ms.got_emj_add, true)
+				status = "201 Created"
+				body = `{"emoji":{"id":"emj1","workspace_id":"ws1","shortcode":"ship_it","image_url":"data:image/png;base64,AA==","created_by":"u1","created_at":1700000000}}`
+			} else if strings.has_prefix(req, "DELETE /v1/workspaces/ws1/emoji/ship_it") {
+				sync.atomic_store(&ms.got_emj_del, true)
+				body = `{"ok":true,"id":"emj1","workspace_id":"ws1","shortcode":"ship_it"}`
+			}
+			resp := fmt.tprintf("HTTP/1.1 %s\r\nContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", status, len(body), body)
+			_ = protocol.send_all(sock, transmute([]byte)resp)
+		}
+		net.close(sock)
+		free_all(context.temp_allocator)
+	}
+}
+
+@(test)
+test_admin_archived_audit_and_custom_emoji_rest :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	ms := new(Mock_Admin_Ext_HTTP)
+	defer free(ms)
+	lsock, lerr := net.listen_tcp(net.Endpoint{address = net.IP4_Loopback, port = 0})
+	testing.expect(t, lerr == nil)
+	ms.listen_sock = lsock
+	bep, _ := net.bound_endpoint(lsock)
+	ms.bound_port = bep.port
+	ms.thr = thread.create_and_start_with_poly_data(ms, mock_admin_ext_http_loop)
+	defer {
+		_ = net.shutdown(ms.listen_sock, .Both)
+		net.close(ms.listen_sock)
+		thread.join(ms.thr)
+		thread.destroy(ms.thr)
+	}
+
+	api := api_client_init(fmt.tprintf("http://127.0.0.1:%d", ms.bound_port), "tok_ext_test", "ws1")
+	defer api_client_destroy(&api)
+
+	arch, aerr := api_list_archived_channels(&api, "ws1", allocator = context.temp_allocator)
+	testing.expect_value(t, aerr, "")
+	testing.expect_value(t, len(arch), 2)
+	testing.expect_value(t, arch[0].id, "ch3") // newest archived first
+	testing.expect_value(t, arch[1].id, "ch2")
+	testing.expect(t, sync.atomic_load(&ms.got_arch))
+
+	restored, uerr := api_unarchive_channel(&api, "ch2", allocator = context.temp_allocator)
+	testing.expect_value(t, uerr, "")
+	testing.expect_value(t, restored.id, "ch2")
+	testing.expect_value(t, restored.archived_at, i64(0))
+	testing.expect(t, sync.atomic_load(&ms.got_unarch))
+
+	logs, llog_err := api_list_audit_logs(&api, "ws1", limit = 50, allocator = context.temp_allocator)
+	testing.expect_value(t, llog_err, "")
+	testing.expect_value(t, len(logs), 1)
+	testing.expect_value(t, logs[0].action, "channel.archived")
+	testing.expect(t, sync.atomic_load(&ms.got_audit))
+
+	created, cerr := api_create_custom_emoji_data_url(&api, "ws1", "ship_it", "data:image/png;base64,AA==", allocator = context.temp_allocator)
+	testing.expect_value(t, cerr, "")
+	testing.expect_value(t, created.emoji.shortcode, "ship_it")
+	testing.expect(t, sync.atomic_load(&ms.got_emj_add))
+
+	derr := api_delete_custom_emoji(&api, "ws1", "ship_it")
+	testing.expect_value(t, derr, "")
+	testing.expect(t, sync.atomic_load(&ms.got_emj_del))
+
+	// WS channel.updated with archived_at == 0 restores an unarchived channel back into Client_State.
+	st: Client_State
+	state_init(&st)
+	defer state_destroy(&st)
+	state_apply_ws_frame(&st, `{"op":"event","event":{"type":"channel.updated","payload_json":"{\"id\":\"ch2\",\"workspace_id\":\"ws1\",\"kind\":\"public\",\"name\":\"old-a\",\"archived_at\":0}"}}`)
+	testing.expect_value(t, len(st.channels), 1)
+	testing.expect_value(t, st.channels[0].id, "ch2")
+}

@@ -2,6 +2,7 @@ package client
 
 import "core:encoding/json"
 import "core:fmt"
+import "core:slice"
 import "core:strings"
 
 import "awen:httpclient"
@@ -579,4 +580,162 @@ api_rename_workspace :: proc(
 		return {}, "failed to decode workspace response"
 	}
 	return ws, ""
+}
+
+// #36 Admin Tabs & Custom Emoji
+api_list_archived_channels :: proc(
+	c: ^API_Client,
+	workspace_id: string,
+	allocator := context.allocator,
+) -> (
+	channels: []protocol.Channel,
+	err: string,
+) {
+	url := fmt.tprintf("%s/v1/workspaces/%s/channels?include_archived=true", c.base_url, workspace_id)
+	resp := httpclient.get(url, api_headers(c, workspace_override = workspace_id), 10, context.temp_allocator)
+	if resp.err != "" || resp.status != 200 {
+		return nil, api_error_message(resp, context.temp_allocator)
+	}
+	Wrap :: struct {
+		channels: []protocol.Channel `json:"channels"`,
+	}
+	w: Wrap
+	if uerr := json.unmarshal(transmute([]byte)resp.body, &w, allocator = allocator); uerr != nil {
+		return nil, "failed to decode archived channels"
+	}
+	kept := 0
+	for ch in w.channels {
+		if ch.archived_at > 0 {
+			w.channels[kept] = ch
+			kept += 1
+		}
+	}
+	out := w.channels[:kept]
+	slice.sort_by(out, proc(a, b: protocol.Channel) -> bool {
+		return a.archived_at > b.archived_at
+	})
+	return out, ""
+}
+
+api_unarchive_channel :: proc(
+	c: ^API_Client,
+	channel_id: string,
+	allocator := context.allocator,
+) -> (
+	ch: protocol.Channel,
+	err: string,
+) {
+	return api_update_channel(c, channel_id, archived = false, allocator = allocator)
+}
+
+api_list_audit_logs :: proc(
+	c: ^API_Client,
+	workspace_id: string,
+	limit := 50,
+	allocator := context.allocator,
+) -> (
+	entries: []protocol.Audit_Log_Entry,
+	err: string,
+) {
+	lim := limit if limit > 0 else 50
+	url := fmt.tprintf("%s/v1/workspaces/%s/audit-logs?limit=%d", c.base_url, workspace_id, lim)
+	resp := httpclient.get(url, api_headers(c, workspace_override = workspace_id), 10, context.temp_allocator)
+	if resp.err != "" || resp.status != 200 {
+		return nil, api_error_message(resp, context.temp_allocator)
+	}
+	Wrap :: struct {
+		audit_logs: []protocol.Audit_Log_Entry `json:"audit_logs"`,
+	}
+	w: Wrap
+	if uerr := json.unmarshal(transmute([]byte)resp.body, &w, allocator = allocator); uerr != nil {
+		return nil, "failed to decode audit logs"
+	}
+	return w.audit_logs, ""
+}
+
+Create_Emoji_Response :: struct {
+	emoji:      protocol.Custom_Emoji `json:"emoji"`,
+	upload_url: string                `json:"upload_url,omitempty"`,
+}
+
+api_create_custom_emoji_data_url :: proc(
+	c: ^API_Client,
+	workspace_id, shortcode, image_url: string,
+	allocator := context.allocator,
+) -> (
+	res: Create_Emoji_Response,
+	err: string,
+) {
+	Body :: struct {
+		shortcode: string `json:"shortcode"`,
+		image_url: string `json:"image_url"`,
+	}
+	payload, _ := json.marshal(Body{shortcode = shortcode, image_url = image_url}, allocator = context.temp_allocator)
+	url := fmt.tprintf("%s/v1/workspaces/%s/emoji", c.base_url, workspace_id)
+	resp := httpclient.post(url, string(payload), api_headers(c, workspace_override = workspace_id, has_body = true), 15, context.temp_allocator)
+	if resp.err != "" || (resp.status != 200 && resp.status != 201) {
+		return {}, api_error_message(resp, context.temp_allocator)
+	}
+	if uerr := json.unmarshal(transmute([]byte)resp.body, &res, allocator = allocator); uerr != nil {
+		return {}, "failed to decode custom emoji response"
+	}
+	return res, ""
+}
+
+api_create_custom_emoji_upload :: proc(
+	c: ^API_Client,
+	workspace_id, shortcode, filename, mime_type: string,
+	data: []byte,
+	allocator := context.allocator,
+) -> (
+	ce: protocol.Custom_Emoji,
+	err: string,
+) {
+	Body :: struct {
+		shortcode: string `json:"shortcode"`,
+		filename:  string `json:"filename"`,
+		mime_type: string `json:"mime_type"`,
+		byte_size: i64    `json:"byte_size"`,
+	}
+	payload, _ := json.marshal(
+		Body{shortcode = shortcode, filename = filename, mime_type = mime_type, byte_size = i64(len(data))},
+		allocator = context.temp_allocator,
+	)
+	url := fmt.tprintf("%s/v1/workspaces/%s/emoji", c.base_url, workspace_id)
+	resp := httpclient.post(url, string(payload), api_headers(c, workspace_override = workspace_id, has_body = true), 15, context.temp_allocator)
+	if resp.err != "" || (resp.status != 200 && resp.status != 201) {
+		return {}, api_error_message(resp, context.temp_allocator)
+	}
+	res: Create_Emoji_Response
+	if uerr := json.unmarshal(transmute([]byte)resp.body, &res, allocator = allocator); uerr != nil {
+		return {}, "failed to decode custom emoji upload response"
+	}
+	if res.upload_url != "" {
+		put_resp := httpclient.put_bytes(
+			res.upload_url,
+			data,
+			{fmt.tprintf("Content-Type: %s", mime_type)},
+			30,
+			context.temp_allocator,
+		)
+		if put_resp.err != "" || put_resp.status < 200 || put_resp.status >= 300 {
+			_ = api_delete_custom_emoji(c, workspace_id, res.emoji.shortcode)
+			return {}, api_error_message(put_resp, context.temp_allocator)
+		}
+	}
+	return res.emoji, ""
+}
+
+api_delete_custom_emoji :: proc(c: ^API_Client, workspace_id, shortcode: string) -> string {
+	url := fmt.tprintf(
+		"%s/v1/workspaces/%s/emoji/%s",
+		c.base_url,
+		workspace_id,
+		protocol.form_url_encode(shortcode, context.temp_allocator),
+	)
+	resp := httpclient.del(url, api_headers(c, workspace_override = workspace_id), 10, context.temp_allocator)
+	if resp.err != "" || resp.status != 200 {
+		return api_error_message(resp, context.temp_allocator)
+	}
+	return ""
 }

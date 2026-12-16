@@ -707,13 +707,21 @@ state_apply_ws_frame :: proc(st: ^Client_State, raw_json: string) {
 					}
 				}
 			} else {
+				// #36 Admin Tabs & Custom Emoji: restore unarchived channels into sidebar if absent
+				found := false
 				for &existing in st.channels {
 					if existing.id == ch.id {
 						existing.name = ch.name
 						existing.topic = ch.topic
+						existing.archived_at = 0
 						bump_version_locked(st)
+						found = true
 						break
 					}
+				}
+				if !found && ch.id != "" {
+					append(&st.channels, ch)
+					bump_version_locked(st)
 				}
 			}
 		}

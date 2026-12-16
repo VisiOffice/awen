@@ -231,7 +231,57 @@ format_and_parse_message_body :: proc(
 			continue
 		}
 
+		// #36 Admin Tabs & Custom Emoji: highlight registered :slug: custom emoji tokens
+		if text[p] == ':' && (p == 0 || text[p - 1] == ' ' || text[p - 1] == '\n' || text[p - 1] == '(') {
+			j := p + 1
+			for j < m && j - (p + 1) < 32 {
+				ch := text[j]
+				if (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_' || ch == '-' {
+					j += 1
+				} else {
+					break
+				}
+			}
+			if j < m && text[j] == ':' && j - (p + 1) >= 2 {
+				after := j + 1
+				if after == m || text[after] == ' ' || text[after] == '\n' || text[after] == '.' || text[after] == ',' || text[after] == '!' || text[after] == '?' || text[after] == ')' || text[after] == ']' {
+					slug := text[p + 1:j]
+					if cemoji_exists(app, slug) && row_buf.span_count < MAX_SPANS_PER_MSG {
+						overlaps := false
+						for si in 0 ..< row_buf.span_count {
+							sp := row_buf.spans[si]
+							if p < sp.end && after > sp.start {
+								overlaps = true
+								break
+							}
+						}
+						if !overlaps {
+							row_buf.spans[row_buf.span_count] = {
+								start = p,
+								end   = after,
+								style = {color = t.accent_hover, bold = true, background = t.accent_soft},
+							}
+							row_buf.span_count += 1
+						}
+					}
+					p = after
+					continue
+				}
+			}
+		}
+
 		p += 1
+	}
+
+	// Keep style spans sorted by start byte offset for Dagda rich text rendering.
+	for si := 1; si < row_buf.span_count; si += 1 {
+		key := row_buf.spans[si]
+		sj := si - 1
+		for sj >= 0 && row_buf.spans[sj].start > key.start {
+			row_buf.spans[sj + 1] = row_buf.spans[sj]
+			sj -= 1
+		}
+		row_buf.spans[sj + 1] = key
 	}
 
 	return text
@@ -291,6 +341,14 @@ detect_composer_token :: proc(text: string, caret: int) -> (kind: Autocomplete_K
 		case '#':
 			if i == 0 || text[i - 1] == ' ' || text[i - 1] == '\n' {
 				return .Channel, i, text[i + 1:c]
+			}
+			return .None, -1, ""
+		// #36 Admin Tabs & Custom Emoji: :slug: autocomplete trigger
+		case ':':
+			if i == 0 || text[i - 1] == ' ' || text[i - 1] == '\n' {
+				if c - (i + 1) >= 1 && strings.index_byte(text[i + 1:c], ':') < 0 {
+					return .Emoji, i, text[i + 1:c]
+				}
 			}
 			return .None, -1, ""
 		}
@@ -361,5 +419,19 @@ refresh_composer_autocomplete :: proc(app: ^Desktop_App) {
 			}
 		}
 		sync.mutex_unlock(&app.client_state.mu)
+	// #36 Admin Tabs & Custom Emoji: :slug: autocomplete
+	case .Emoji:
+		items := cemoji_collect_sorted(app, context.temp_allocator)
+		for ce in items {
+			if app.ac_count >= MAX_POPOVER_ITEMS {
+				break
+			}
+			ls := strings.to_lower(ce.shortcode, context.temp_allocator)
+			if q == "" || strings.contains(ls, q) {
+				_ = fmt.bprintf(app.ac_labels[app.ac_count][:], ":%s:  [custom]", ce.shortcode)
+				_ = fmt.bprintf(app.ac_inserts[app.ac_count][:], ":%s: ", ce.shortcode)
+				app.ac_count += 1
+			}
+		}
 	}
 }

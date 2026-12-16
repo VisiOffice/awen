@@ -328,8 +328,12 @@ Right_Panel_Mode :: enum {
 	New_DM,
 }
 
+// #36 Admin Tabs & Custom Emoji
 Admin_Tab :: enum {
 	Agents,
+	Archived,
+	Audit,
+	Emoji,
 	Settings,
 }
 
@@ -338,6 +342,7 @@ Autocomplete_Kind :: enum {
 	Slash,
 	Mention,
 	Channel,
+	Emoji,
 }
 
 Net_Job_Kind :: enum {
@@ -381,6 +386,12 @@ Net_Job_Kind :: enum {
 	Fetch_Image,
 	Open_Attachment,
 	Sign_Out,
+	// #36 Admin Tabs & Custom Emoji
+	Load_Archived_Channels,
+	Unarchive_Channel,
+	Load_Audit_Logs,
+	Upload_Custom_Emoji,
+	Delete_Custom_Emoji,
 }
 
 Net_Job :: struct {
@@ -686,6 +697,9 @@ Desktop_App :: struct {
 	new_dm_sel_buf:            [64]u8,
 	new_dm_start_buf:          [48]u8,
 
+	// #36 Admin Tabs & Custom Emoji
+	admin_ext:                 Admin_Ext_State,
+
 	// Sidebar channel lookup (slot index -> channel ID).
 	sidebar_ch_ids:         [MAX_SIDEBAR_CHANNELS]string,
 	sidebar_ch_labels:      [MAX_SIDEBAR_CHANNELS][96]u8,
@@ -711,12 +725,12 @@ Desktop_App :: struct {
 	ac_inserts:        [MAX_POPOVER_ITEMS][96]u8,
 	ac_content:        [MAX_POPOVER_ITEMS]dagda.Object_Id,
 
-	// Emoji reaction picker popover state (#29).
+	// Emoji reaction picker popover state (#29, #36 Admin Tabs & Custom Emoji).
 	emoji_picker_open:    bool,
 	emoji_picker_msg_id:  string,
 	emoji_picker_msg_buf: [128]u8,
-	emoji_picker_content: [EMOJI_PICKER_COUNT + 1]dagda.Object_Id,
-	emoji_picker_items:   [EMOJI_PICKER_COUNT]dagda.Object_Id,
+	emoji_picker_content: [EMOJI_PICKER_COUNT + 2 + MAX_PICKER_CUSTOM_EMOJI]dagda.Object_Id,
+	emoji_picker_items:   [EMOJI_PICKER_COUNT + MAX_PICKER_CUSTOM_EMOJI]dagda.Object_Id,
 
 	// Inline link targets for the current frame.
 	inline_targets:    [MAX_TEXT_LINKS]Inline_Link_Target,
@@ -765,13 +779,14 @@ Desktop_App :: struct {
 	graphics:          [MAX_GRAPHICS]sdlhost.Graphic,
 	label_styles:      [MAX_LABEL_STYLES]dagda.Label_Style_Entry,
 	button_styles:     [MAX_BUTTON_STYLES]dagda.Button_Style_Entry,
-	editable_targets:  [11]dagda.Object_Id,
+	// #36 Admin Tabs & Custom Emoji: +1 editable field (ID_CEMOJI_SLUG_FLD)
+	editable_targets:  [12]dagda.Object_Id,
 	multiline_targets: [2]dagda.Object_Id,
 	wrap_targets:      [MAX_WRAP]dagda.Object_Id,
 	selectable_targets:[MAX_SELECTABLE]dagda.Object_Id,
-	field_styles:      [11]dagda.Field_Style,
+	field_styles:      [12]dagda.Field_Style,
 	masked_fields:     [1]dagda.Masked_Field,
-	placeholders:      [11]sdlhost.Text_Placeholder,
+	placeholders:      [12]sdlhost.Text_Placeholder,
 	text_links:        [MAX_TEXT_LINKS]dagda.Text_Link,
 	styled_texts:      [MAX_STYLED_TEXTS]dagda.Styled_Text_Entry,
 	popovers:          [3]dagda.Popover,
@@ -792,8 +807,9 @@ Desktop_App :: struct {
 	tray_unread_rgba:  [TRAY_ICON_SZ * TRAY_ICON_SZ * 4]u8,
 	url_schemes:       [1]string,
 	menus_hidden:      bool,
-	actions:           [28]dagda.Named_Action,
-	palette_info:      [28]sdlhost.Palette_Action_Info,
+	// #36 Admin Tabs & Custom Emoji: +3 Command Palette actions
+	actions:           [31]dagda.Named_Action,
+	palette_info:      [31]sdlhost.Palette_Action_Info,
 	key_contexts:      [1]sdlhost.Key_Context,
 	palette_modes:     [3]sdlhost.Palette_Mode,
 	palette_rows:      [MAX_PALETTE_ROWS]sdlhost.Palette_Row,

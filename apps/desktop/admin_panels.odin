@@ -122,6 +122,10 @@ open_admin_panel :: proc(app: ^Desktop_App, tab: Admin_Tab = .Agents) {
 	if tab == .Settings {
 		sync_ws_rename_field(app, force = true)
 	}
+	// #36 Admin Tabs & Custom Emoji
+	if tab == .Archived || tab == .Audit {
+		request_admin_tab_data(app, tab)
+	}
 }
 
 open_new_channel_panel :: proc(app: ^Desktop_App) {
@@ -419,33 +423,24 @@ build_admin_panel :: proc(app: ^Desktop_App, c: ^Builder_Cursor, x, y, w, h: f32
 	renaming := app.ws_renaming
 	sync.mutex_unlock(&app.job_mu)
 
-	// Segmented Tab Bar: [ Agents ] [ Settings ]
-	tab_bar_h: f32 = 34
-	add_rect(app, c, ID_ADMIN_TAB_BAR, "admin.tab_bar", {x + pad, cur_y, iw, tab_bar_h}, t.bg_surface, t.border, 1, 8)
-	tab_w := math.floor((iw - 8) / 2)
-	agents_tab_lbl := fmt.bprintf(app.admin_tab_agents_buf[:], "Agents (%d)", active_agents) if active_agents > 0 else "Agents"
-	ag_sel := app.admin_tab == .Agents
-	st_sel := app.admin_tab == .Settings
-
-	add_button(app, c, ID_ADMIN_TAB_AGENTS, "admin.tab_agents", agents_tab_lbl, {x + pad + 3, cur_y + 3, tab_w, tab_bar_h - 6}, {
-		fill          = ag_sel ? t.bg_active : t.bg_surface,
-		hover         = t.bg_hover,
-		border        = ag_sel ? t.accent : t.bg_surface,
-		text          = ag_sel ? t.text_primary : t.text_secondary,
-		corner_radius = 6,
-		font_size     = 12,
-	})
-	add_button(app, c, ID_ADMIN_TAB_SETTINGS, "admin.tab_settings", "Settings", {x + pad + 5 + tab_w, cur_y + 3, iw - 8 - tab_w, tab_bar_h - 6}, {
-		fill          = st_sel ? t.bg_active : t.bg_surface,
-		hover         = t.bg_hover,
-		border        = st_sel ? t.accent : t.bg_surface,
-		text          = st_sel ? t.text_primary : t.text_secondary,
-		corner_radius = 6,
-		font_size     = 12,
-	})
-	cur_y += tab_bar_h + 12
+	// #36 Admin Tabs & Custom Emoji: 5-tab segmented bar (Agents | Archived | Audit | Emoji | Settings)
+	_ = active_agents
+	cur_y = build_admin_tab_bar(app, c, x + pad, cur_y, iw)
 
 	app.admin_agent_count = 0
+
+	if app.admin_tab == .Archived {
+		build_admin_archived_tab(app, c, x + pad, cur_y, iw, y + h - 12, is_admin)
+		return
+	}
+	if app.admin_tab == .Audit {
+		build_admin_audit_tab(app, c, x + pad, cur_y, iw, y + h - 12, is_admin)
+		return
+	}
+	if app.admin_tab == .Emoji {
+		build_admin_emoji_tab(app, c, x + pad, cur_y, iw, y + h - 12, me, has_me, is_admin)
+		return
+	}
 
 	if app.admin_tab == .Agents {
 		cpad: f32 = 12

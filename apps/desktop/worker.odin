@@ -315,6 +315,8 @@ process_net_job :: proc(app: ^Desktop_App, job: ^Net_Job) {
 		if job.str1 != "" {
 			clear_all_pending_attachments(app)
 			clear_minted_agent_token(app)
+			// #36 Admin Tabs & Custom Emoji
+			admin_ext_reset_for_workspace(app)
 			connect_and_load_workspace(app, app.api.base_url, app.api.token, job.str1, save_creds = false, is_switch = true)
 		}
 
@@ -1032,6 +1034,8 @@ process_net_job :: proc(app: ^Desktop_App, job: ^Net_Job) {
 	case .Sign_Out:
 		clear_all_pending_attachments(app)
 		clear_minted_agent_token(app)
+		// #36 Admin Tabs & Custom Emoji
+		admin_ext_reset_for_workspace(app)
 		stop_ws_if_running(app)
 		_ = sdlhost.credential_delete(CRED_SERVICE, CRED_ACCOUNT)
 		client.api_client_destroy(&app.api)
@@ -1041,5 +1045,17 @@ process_net_job :: proc(app: ^Desktop_App, job: ^Net_Job) {
 		sync.mutex_unlock(&app.job_mu)
 		set_status_banner(app, "Signed out")
 		_ = sdlhost.request_rebuild(app.rebuild_handle)
+
+	// #36 Admin Tabs & Custom Emoji
+	case .Load_Archived_Channels:
+		worker_load_archived_channels(app)
+	case .Unarchive_Channel:
+		worker_unarchive_channel(app, job.str1, job.str2)
+	case .Load_Audit_Logs:
+		worker_load_audit_logs(app)
+	case .Upload_Custom_Emoji:
+		worker_upload_custom_emoji(app, job.str1, job.str2)
+	case .Delete_Custom_Emoji:
+		worker_delete_custom_emoji(app, job.str1)
 	}
 }

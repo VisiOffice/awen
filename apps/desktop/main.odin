@@ -756,6 +756,10 @@ on_handle :: proc(ud: rawptr, id: dagda.Object_Id, action: dagda.Action) -> bool
 	if handle_attachment_click(app, id) {
 		return true
 	}
+	// #36 Admin Tabs & Custom Emoji
+	if handle_admin_ext_click(app, id) {
+		return true
+	}
 
 	return false
 }
@@ -793,6 +797,16 @@ on_action :: proc(ud: rawptr, inv: sdlhost.Action_Invocation) -> bool {
 		return true
 	case "awen.invite_people":
 		open_people_and_invites(app)
+		return true
+	// #36 Admin Tabs & Custom Emoji
+	case "awen.archived_channels":
+		open_admin_panel(app, .Archived)
+		return true
+	case "awen.audit_log":
+		open_admin_panel(app, .Audit)
+		return true
+	case "awen.custom_emoji":
+		open_admin_panel(app, .Emoji)
 		return true
 	case "awen.toggle_sidebar":
 		app.sidebar_hidden = !app.sidebar_hidden
@@ -976,6 +990,12 @@ on_text_before_commit :: proc(ud: rawptr, prop: sdlhost.Text_Edit_Proposal) -> s
 		}
 		return {kind = .Refuse}
 	}
+	// #36 Admin Tabs & Custom Emoji
+	if prop.field_id == ID_CEMOJI_SLUG_FLD && prop.source == .Return {
+		app.admin_ext.emoji_slug_text = copy_into(app.admin_ext.emoji_slug_buf[:], prop.current_text)
+		_ = submit_upload_custom_emoji(app)
+		return {kind = .Refuse}
+	}
 	return {kind = .Accept}
 }
 
@@ -1030,6 +1050,10 @@ on_text_commit :: proc(ud: rawptr, id: dagda.Object_Id, new_text: string) -> boo
 		return true
 	case ID_NEW_DM_FILTER_FLD:
 		app.new_dm_filter_text = copy_into(app.new_dm_filter_buf[:], new_text)
+		return true
+	// #36 Admin Tabs & Custom Emoji
+	case ID_CEMOJI_SLUG_FLD:
+		app.admin_ext.emoji_slug_text = copy_into(app.admin_ext.emoji_slug_buf[:], new_text)
 		return true
 	}
 	return false
@@ -1095,10 +1119,19 @@ on_popover :: proc(ud: rawptr, ev: sdlhost.Popover_Event) -> bool {
 			app.emoji_picker_msg_id = ""
 			return true
 		case .Accept:
-			idx := int(ev.item_id - ID_EMOJI_ITEM_BASE)
 			msg_id := app.emoji_picker_msg_id
 			app.emoji_picker_open = false
 			app.emoji_picker_msg_id = ""
+			// #36 Admin Tabs & Custom Emoji: support workspace custom emoji reactions
+			if ev.item_id >= ID_CEMOJI_RX_BASE && ev.item_id < ID_CEMOJI_RX_BASE + dagda.Object_Id(app.admin_ext.rx_custom_count) {
+				cidx := int(ev.item_id - ID_CEMOJI_RX_BASE)
+				slug := string(app.admin_ext.rx_custom_slugs[cidx][:app.admin_ext.rx_custom_lens[cidx]])
+				if slug != "" && msg_id != "" {
+					toggle_message_reaction(app, msg_id, fmt.tprintf(":%s:", slug))
+				}
+				return true
+			}
+			idx := int(ev.item_id - ID_EMOJI_ITEM_BASE)
 			if idx >= 0 && idx < len(EMOJI_PICKER_LIST) && msg_id != "" {
 				toggle_message_reaction(app, msg_id, EMOJI_PICKER_LIST[idx])
 			}
@@ -1286,6 +1319,10 @@ init_menus_and_actions :: proc(app: ^Desktop_App) {
 		{name = "awen.new_channel",       label = "Create Channel"},
 		{name = "awen.new_dm",            label = "New Direct Message"},
 		{name = "awen.invite_people",     label = "Manage People & Invites"},
+		// #36 Admin Tabs & Custom Emoji
+		{name = "awen.archived_channels", label = "Archived Channels"},
+		{name = "awen.audit_log",         label = "Workspace Audit Log"},
+		{name = "awen.custom_emoji",      label = "Custom Workspace Emoji"},
 	}
 	app.palette_info = {
 		{name = "awen.search",            category = "Navigation"},
@@ -1316,6 +1353,10 @@ init_menus_and_actions :: proc(app: ^Desktop_App) {
 		{name = "awen.new_channel",       category = "Workspace"},
 		{name = "awen.new_dm",            category = "Navigation"},
 		{name = "awen.invite_people",     category = "Workspace"},
+		// #36 Admin Tabs & Custom Emoji
+		{name = "awen.archived_channels", category = "Workspace"},
+		{name = "awen.audit_log",         category = "Workspace"},
+		{name = "awen.custom_emoji",      category = "Workspace"},
 	}
 	app.key_contexts = {
 		{id = ID_COMPOSER_FIELD, name = "composer"},
@@ -1375,8 +1416,11 @@ main :: proc() {
 	app.timeline_id_to_idx = make(map[dagda.Object_Id]int)
 	app.timeline_row_had_footer = make(map[dagda.Object_Id]bool)
 	app.pending_attachments = make([dynamic]Pending_Attachment)
+	// #36 Admin Tabs & Custom Emoji
+	admin_ext_init(app)
 	app.next_image_id = 100
 	defer {
+		admin_ext_destroy(app)
 		destroy_attachment_state(app)
 		delete(app.jobs)
 		delete(app.search_hits)
@@ -1451,6 +1495,8 @@ main :: proc() {
 		ID_NEW_CH_NAME_FLD,
 		ID_NEW_CH_TOPIC_FLD,
 		ID_NEW_DM_FILTER_FLD,
+		// #36 Admin Tabs & Custom Emoji
+		ID_CEMOJI_SLUG_FLD,
 	}
 	app.multiline_targets = {ID_COMPOSER_FIELD, ID_THREAD_FIELD}
 	app.field_styles = {
@@ -1465,6 +1511,7 @@ main :: proc() {
 		{id = ID_NEW_CH_NAME_FLD,   font_size = 13},
 		{id = ID_NEW_CH_TOPIC_FLD,  font_size = 13},
 		{id = ID_NEW_DM_FILTER_FLD, font_size = 13},
+		{id = ID_CEMOJI_SLUG_FLD,   font_size = 13},
 	}
 	app.placeholders = {
 		{id = ID_SIGNIN_SERVER_FLD, text = "https://chat.visioffice.app"},
@@ -1478,6 +1525,7 @@ main :: proc() {
 		{id = ID_NEW_CH_NAME_FLD,   text = "engineering"},
 		{id = ID_NEW_CH_TOPIC_FLD,  text = "What happens in this room?"},
 		{id = ID_NEW_DM_FILTER_FLD, text = "Search people or AI agents…"},
+		{id = ID_CEMOJI_SLUG_FLD,   text = "ship_it"},
 	}
 	app.url_schemes = {URL_SCHEME}
 
