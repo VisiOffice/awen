@@ -61,6 +61,7 @@ WebSocket connections authenticate via `Authorization: Bearer <actor_token>` or 
 | `POST` | `/v1/automations/:id/run` | Trigger an automation immediately (`agent.automation_due` with `manual: true` + `automation_run` trigger) |
 | `GET` | `/v1/agents/me/triggers` | Long-poll (`?wait=N`, 0–60s) to claim the next pending trigger and its context (agent actors only) |
 | `POST` | `/v1/agents/me/triggers/:id/ack` | Acknowledge a claimed trigger (`{"result": "done" \| "failed"}`; agent actors only) |
+| `GET` | `/v1/runtime/agents` | Runtime-only (`Authorization: Bearer <AWEN_RUNTIME_SECRET>`): list active, hosted, enabled agents (`?workspace_id=`) |
 
 ## WebSocket Protocol (`GET /v1/ws`)
 
@@ -192,3 +193,26 @@ Awen maintains a single durable trigger inbox (`agent_triggers`) shared by both 
 - **Redelivery:** Claimed triggers not acknowledged within `AWEN_TRIGGER_CLAIM_TIMEOUT_SECS` (default `120`s) transition back to `pending` so crashed runtimes do not lose work.
 - **WebSocket wake-up (`agent.trigger`):** Non-dropped triggers are pushed over WebSocket exclusively to `agent_actor_id`'s connected sessions as `{"op":"event","event":{"type":"agent.trigger","actor_id":"agt_...",...}}`.
 - **CLI:** `awen agent listen [--wait <secs>] [--once] [--ack-done]` streams trigger deliveries as JSON lines; `awen agent ack <trigger_id> [done|failed]` acknowledges a trigger.
+
+## Hosted Agent Runtime & Service Impersonation
+
+Because `awen-server` only stores hashed actor tokens, the hosted runtime worker (`workers/agent-runtime/`) authenticates via service impersonation rather than plaintext agent tokens:
+
+- **Runtime secret (`AWEN_RUNTIME_SECRET`):** V1 configures a single server-wide secret on `awen-server` and `workers/agent-runtime`, deriving workspace scope from the target agent actor (and validating `X-Awen-Workspace` if sent). Per-workspace rotatable secrets are planned as a follow-up. Secrets are compared in constant time.
+- **Discovery (`GET /v1/runtime/agents[?workspace_id=...]`):** Authenticated strictly with `Authorization: Bearer <AWEN_RUNTIME_SECRET>` (normal actor/device tokens receive `403`). Returns `{ "agents": [{ "actor": ..., "profile": ... }] }` for active agents with `runtime == "hosted"` and `enabled == true`.
+- **Impersonation (`X-Awen-Act-As: <agent_actor_id>`):** Requests carrying `Authorization: Bearer <AWEN_RUNTIME_SECRET>` + `X-Awen-Act-As: <agent_actor_id>` run as that agent actor ONLY when the target exists, has `kind == "agent"`, `status == "active"` (with active owner), `profile.runtime == "hosted"`, and `profile.enabled == true` (otherwise `403`). Normal actor/device tokens and browser sessions are never permitted to send `X-Awen-Act-As` (`403`).
+- **Audit trail:** Impersonated message posts, draft creations, and reactions are recorded in `audit_logs` under the agent's `actor_id` with `"via hosted runtime"` in `detail`.
+
+### Running the agent runtime
+
+1. Build and start `awen-server` with `AWEN_RUNTIME_SECRET` set:
+   ```bash
+   AWEN_RUNTIME_SECRET="your-strong-secret" ./build/awen-server
+   ```
+2. Install and run `workers/agent-runtime/` (Python 3.10+, requires `AWEN_URL`, `AWEN_RUNTIME_SECRET`, and `ANTHROPIC_API_KEY` for `anthropic/*` models; defaults to `anthropic/claude-opus-5-5`):
+   ```bash
+   cd workers/agent-runtime
+   python3 -m venv .venv && .venv/bin/pip install -e .
+   AWEN_URL=http://127.0.0.1:8080 AWEN_RUNTIME_SECRET="your-strong-secret" ANTHROPIC_API_KEY="sk-ant-..." .venv/bin/python -m agent_runtime
+   ```
+See [workers/agent-runtime/README.md](../workers/agent-runtime/README.md) for all environment variables and local testing with the zero-cost `fake` provider.
