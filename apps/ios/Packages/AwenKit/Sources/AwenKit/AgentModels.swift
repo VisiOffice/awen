@@ -125,6 +125,7 @@ public struct AgentCronPreset: Identifiable, Hashable, Sendable {
 public enum AgentDefaults {
     public static let defaultAllowedTools: [String] = [
         "read_messages",
+        "read_sync_transcript",
         "search",
         "reply_in_thread",
         "react",
@@ -140,6 +141,12 @@ public enum AgentDefaults {
             id: "read_messages",
             label: "Read messages",
             description: "Read channel history and threads where the agent is a member",
+            defaultSafe: true
+        ),
+        AgentToolOption(
+            id: "read_sync_transcript",
+            label: "Read Sync transcripts",
+            description: "Read spoken transcripts from Syncs in channels where the agent is a member",
             defaultSafe: true
         ),
         AgentToolOption(

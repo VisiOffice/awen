@@ -324,6 +324,14 @@ class AwenClient:
             json_body=payload,
         )
 
+    async def get_jam_transcripts(self, agent_id: str, jam_id: str) -> list[dict[str, Any]]:
+        data = await self._request(
+            "GET",
+            f"/v1/jams/{jam_id}/transcripts",
+            act_as=agent_id,
+        )
+        return list(data.get("transcripts") or [])
+
     async def request_write_token(
         self,
         agent_id: str,

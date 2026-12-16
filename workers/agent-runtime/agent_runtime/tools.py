@@ -22,6 +22,7 @@ logger = logging.getLogger("awen.agent_runtime.tools")
 # Safe default tool set when profile.allowed_tools is None (includes read-only VisiWrite tools).
 DEFAULT_ALLOWED_TOOLS: tuple[str, ...] = (
     "read_messages",
+    "read_sync_transcript",
     "search",
     "reply_in_thread",
     "react",
@@ -59,6 +60,27 @@ ALL_TOOL_SPECS: dict[str, ToolSpec] = {
                 },
             },
             "required": ["channel_id"],
+        },
+    ),
+    "read_sync_transcript": ToolSpec(
+        name="read_sync_transcript",
+        description=(
+            "Read spoken transcript segments from an Awen Sync (live audio/video call) "
+            "in a channel the agent belongs to."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "jam_id": {
+                    "type": "string",
+                    "description": "The Sync ID (e.g. jam_...) whose transcript segments to read.",
+                },
+                "limit": {
+                    "type": "integer",
+                    "description": "Maximum number of most recent final transcript segments to return (1-200, default 100).",
+                },
+            },
+            "required": ["jam_id"],
         },
     ),
     "search": ToolSpec(
@@ -398,6 +420,58 @@ async def execute_tool_call(
                 block=ToolResultBlock(
                     tool_use_id=tool_use.id,
                     content=_json_dumps({"messages": msgs, "has_more": bool(res.get("has_more"))}),
+                )
+            )
+
+        if name == "read_sync_transcript":
+            jam_id = str(inp.get("jam_id") or "").strip()
+            if not jam_id or "/" in jam_id or "\\" in jam_id or ".." in jam_id:
+                return ToolExecutionResult(
+                    block=ToolResultBlock(
+                        tool_use_id=tool_use.id,
+                        content=_json_dumps({"error": "valid jam_id is required"}),
+                        is_error=True,
+                    )
+                )
+            raw_limit = inp.get("limit", 100)
+            limit = int(raw_limit) if isinstance(raw_limit, (int, float)) else 100
+            limit = max(1, min(200, limit))
+            raw_segs = await client.get_jam_transcripts(agent_id, jam_id)
+            final_segs = [s for s in raw_segs if isinstance(s, dict) and s.get("is_final", True)]
+            truncated = len(final_segs) > limit
+            tail = final_segs[-limit:]
+            out_segs: list[dict[str, Any]] = []
+            char_budget = 20_000
+            used_chars = 0
+            for seg in reversed(tail):
+                text = str(seg.get("text") or "").strip()[:1000]
+                entry = {
+                    "id": seg.get("id", ""),
+                    "speaker_actor_id": seg.get("speaker_actor_id", ""),
+                    "speaker_label": seg.get("speaker_label", ""),
+                    "text": text,
+                    "start_ms": seg.get("start_ms", 0),
+                    "end_ms": seg.get("end_ms", 0),
+                    "created_at": seg.get("created_at", 0),
+                }
+                cost = len(text) + 120
+                if out_segs and used_chars + cost > char_budget:
+                    truncated = True
+                    break
+                out_segs.append(entry)
+                used_chars += cost
+            out_segs.reverse()
+            return ToolExecutionResult(
+                block=ToolResultBlock(
+                    tool_use_id=tool_use.id,
+                    content=_json_dumps(
+                        {
+                            "jam_id": jam_id,
+                            "transcripts": out_segs,
+                            "total": len(final_segs),
+                            "truncated": truncated,
+                        }
+                    ),
                 )
             )
 

@@ -14,8 +14,9 @@ import "awen:protocol"
 // Opt-in capabilities (e.g. post_message, start_jam, create_automation) are intentionally excluded.
 // Keep in sync with the hosted runtime's DEFAULT_ALLOWED_TOOLS
 // (workers/agent-runtime/agent_runtime/tools.py) and the web/iOS copies.
-DEFAULT_AGENT_ALLOWED_TOOLS :: [9]string{
+DEFAULT_AGENT_ALLOWED_TOOLS :: [10]string{
 	"read_messages",
+	"read_sync_transcript",
 	"search",
 	"reply_in_thread",
 	"react",
