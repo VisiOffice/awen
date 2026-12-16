@@ -471,27 +471,22 @@ test_p2_active_sidebar_channel_pill_alignment_and_tint :: proc(t: ^testing.T) {
 	canvas := build_canvas(app)
 
 	// Slot 0 is active `# general`; Slot 1 is inactive `# engineering`.
-	bar_el, _, ok_bar := p2_find_el(canvas, ID_ACTIVE_CH_BAR)
+	_, _, ok_bar := p2_find_el(canvas, ID_ACTIVE_CH_BAR)
 	ch0_btn, _, ok_ch0 := p2_find_el(canvas, ID_SIDEBAR_CH_BASE + 0)
 	hash0_el, _, ok_h0 := p2_find_el(canvas, ID_SIDEBAR_LOCK_BASE + 0)
 	ch1_btn, _, ok_ch1 := p2_find_el(canvas, ID_SIDEBAR_CH_BASE + 1)
 	hash1_el, _, ok_h1 := p2_find_el(canvas, ID_SIDEBAR_LOCK_BASE + 1)
-	testing.expect(t, ok_bar && ok_ch0 && ok_h0 && ok_ch1 && ok_h1)
+	testing.expect(t, ok_ch0 && ok_h0 && ok_ch1 && ok_h1)
 
-	// 1. Active left bar tucked cleanly inside rounded pill bounds (inset 1px from left, 6px top/bottom).
-	testing.expect_value(t, bar_el.bounds.x, ch0_btn.bounds.x + 1)
-	testing.expect_value(t, bar_el.bounds.y, ch0_btn.bounds.y + 6)
-	testing.expect_value(t, bar_el.bounds.width, f32(3))
-	testing.expect_value(t, bar_el.bounds.height, f32(18))
-	testing.expect(t, bar_el.bounds.y + bar_el.bounds.height <= ch0_btn.bounds.y + ch0_btn.bounds.height - 6)
+	// 1. The tinted pill alone marks the active channel (no separate left bar), and
+	//    every row pill is 32px tall with a 1px gap to the next.
+	testing.expect(t, !ok_bar, "active channel must not draw a separate left indicator bar")
+	testing.expect_value(t, ch0_btn.bounds.height, f32(32))
+	testing.expect_value(t, ch1_btn.bounds.y - ch0_btn.bounds.y, f32(33))
 
-	g_bar, has_gbar := p2_find_graphic(app, ID_ACTIVE_CH_BAR)
-	testing.expect(t, has_gbar)
-	testing.expect_value(t, g_bar.corner_radius, f32(1.5))
-
-	// 2. Active # hash icon aligned optically with 14px bold label (sy + 9) and tinted bright t.text_primary.
-	testing.expect_value(t, hash0_el.bounds.y, ch0_btn.bounds.y + 9)
-	testing.expect_value(t, hash1_el.bounds.y, ch1_btn.bounds.y + 9)
+	// 2. Active # hash icon centred on the 32px row (sy + 10) and tinted bright t.text_primary.
+	testing.expect_value(t, hash0_el.bounds.y, ch0_btn.bounds.y + 10)
+	testing.expect_value(t, hash1_el.bounds.y, ch1_btn.bounds.y + 10)
 
 	g_h0, has_gh0 := p2_find_graphic(app, ID_SIDEBAR_LOCK_BASE + 0)
 	g_h1, has_gh1 := p2_find_graphic(app, ID_SIDEBAR_LOCK_BASE + 1)
