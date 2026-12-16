@@ -844,7 +844,7 @@ handle_create_agent_request :: proc(
 }
 
 // HTTP handler for /v1/agents/:actor_id/profile (GET, PATCH).
-handle_agents_route :: proc(
+handle_agent_profile_route :: proc(
 	srv: ^Server,
 	req: Http_Request,
 	actor: protocol.Actor,

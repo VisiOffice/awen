@@ -406,7 +406,7 @@ draft_error_status :: proc(serr: string) -> int {
 
 // Handles POST /v1/agents/me/drafts (and POST /v1/agents/:id/drafts when :id matches caller).
 @(private)
-handle_agents_route :: proc(srv: ^Server, req: Http_Request, actor: protocol.Actor, segs: []string) -> Http_Response {
+handle_agent_drafts_route :: proc(srv: ^Server, req: Http_Request, actor: protocol.Actor, segs: []string) -> Http_Response {
 	if len(segs) == 4 && segs[3] == "drafts" && req.method == "POST" {
 		target := segs[2]
 		if target != "me" && target != actor.id {
