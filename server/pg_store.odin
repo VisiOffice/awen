@@ -18,6 +18,7 @@ MIGRATION_0009_SQL :: #load("../schema/migrations/0009_notification_prefs.sql", 
 MIGRATION_0010_SQL :: #load("../schema/migrations/0010_reminders_scheduled.sql", string)
 MIGRATION_0011_SQL :: #load("../schema/migrations/0011_channel_stars.sql", string)
 MIGRATION_0012_SQL :: #load("../schema/migrations/0012_audit_logs.sql", string)
+MIGRATION_0013_SQL :: #load("../schema/migrations/0013_agent_profiles.sql", string)
 
 pg_run_migrations :: proc(conn: ^pq.PGconn) -> string {
 	if err := pq.exec_sql(conn, INITIAL_MIGRATION_SQL); err != "" {
@@ -53,7 +54,10 @@ pg_run_migrations :: proc(conn: ^pq.PGconn) -> string {
 	if err := pq.exec_sql(conn, MIGRATION_0011_SQL); err != "" {
 		return err
 	}
-	return pq.exec_sql(conn, MIGRATION_0012_SQL)
+	if err := pq.exec_sql(conn, MIGRATION_0012_SQL); err != "" {
+		return err
+	}
+	return pq.exec_sql(conn, MIGRATION_0013_SQL)
 }
 
 pg_exec_checked :: proc(conn: ^pq.PGconn, sql: string, params: []pq.Param) -> string {
@@ -766,6 +770,11 @@ store_hydrate_from_pg :: proc(s: ^Store) -> string {
 			}
 			append(&s.audit_logs, entry)
 		}
+	}
+
+	// 10g. Agent profiles
+	if err := hydrate_agent_profiles_from_pg(s); err != "" {
+		return err
 	}
 
 	// 11. Events

@@ -70,6 +70,21 @@ Actor :: struct {
 	created_at:     i64    `json:"created_at"`,
 }
 
+Agent_Profile :: struct {
+	actor_id:          string          `json:"actor_id"`,
+	workspace_id:      string          `json:"workspace_id"`,
+	instructions:      string          `json:"instructions"`,
+	model:             string          `json:"model,omitempty"`,
+	autonomy:          string          `json:"autonomy"`, // "on_request" | "suggest" | "act"
+	send_mode:         string          `json:"send_mode"`, // "draft" | "direct"
+	runtime:           string          `json:"runtime"`, // "hosted" | "external"
+	enabled:           bool            `json:"enabled"`,
+	daily_turn_budget: Maybe(i32)      `json:"daily_turn_budget"`, // nil = unlimited / workspace default
+	allowed_tools:     Maybe([]string) `json:"allowed_tools"`, // nil = safe default set
+	created_at:        i64             `json:"created_at"`,
+	updated_at:        i64             `json:"updated_at"`,
+}
+
 Channel_Notif_Pref :: struct {
 	channel_id: string `json:"channel_id"`,
 	level:      string `json:"level"`, // "all" | "mentions" | "muted"
