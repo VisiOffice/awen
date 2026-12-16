@@ -130,6 +130,9 @@ public enum AgentDefaults {
         "react",
         "set_status",
         "create_draft",
+        "create_suggestion",
+        "search_pages",
+        "read_page",
     ]
 
     public static let toolOptions: [AgentToolOption] = [
@@ -170,6 +173,24 @@ public enum AgentDefaults {
             defaultSafe: true
         ),
         AgentToolOption(
+            id: "create_suggestion",
+            label: "Suggest actions",
+            description: "Offer a suggestion card that a person can accept or dismiss",
+            defaultSafe: true
+        ),
+        AgentToolOption(
+            id: "search_pages",
+            label: "Search pages",
+            description: "Search VisiWrite pages the agent and the person asking can both read",
+            defaultSafe: true
+        ),
+        AgentToolOption(
+            id: "read_page",
+            label: "Read pages",
+            description: "Read a VisiWrite page the agent and the person asking can both read",
+            defaultSafe: true
+        ),
+        AgentToolOption(
             id: "post_message",
             label: "Post messages",
             description: "Post top-level messages directly to channels without approval",
@@ -187,12 +208,36 @@ public enum AgentDefaults {
             description: "Create or modify scheduled recurring automations",
             defaultSafe: false
         ),
+        AgentToolOption(
+            id: "edit_page",
+            label: "Edit pages",
+            description: "Make small, sourced edits to VisiWrite pages",
+            defaultSafe: false
+        ),
+        AgentToolOption(
+            id: "create_page",
+            label: "Create pages",
+            description: "Create new VisiWrite pages, with links to the source messages",
+            defaultSafe: false
+        ),
+        AgentToolOption(
+            id: "page_history",
+            label: "Page history",
+            description: "Read a VisiWrite page's change history",
+            defaultSafe: false
+        ),
+        AgentToolOption(
+            id: "undo_page_change",
+            label: "Undo own page edits",
+            description: "Undo the agent's own changes to a VisiWrite page",
+            defaultSafe: false
+        )
     ]
 
     public static let modelSuggestions: [String] = [
-        "anthropic/claude-sonnet-4-6",
-        "openai/gpt-4o",
-        "google/gemini-2.5-pro",
+        "anthropic/claude-opus-5-5",
+        "anthropic/claude-sonnet-5-5",
+        "anthropic/claude-haiku-5-5",
     ]
 
     public static let cronPresets: [AgentCronPreset] = [

@@ -245,6 +245,10 @@ handle_runtime_route :: proc(srv: ^Server, req: Http_Request, segs: []string) ->
 		return json_response(200, Resp{agents = store_list_runtime_hosted_agents(&srv.store, ws_filter)})
 	}
 
+	if len(segs) == 3 && segs[2] == "write-token" && req.method == "POST" {
+		return handle_runtime_write_token(srv, req)
+	}
+
 	if len(segs) >= 3 && segs[2] == "jams" {
 		return handle_runtime_jams_route(srv, req, segs)
 	}

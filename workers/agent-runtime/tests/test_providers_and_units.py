@@ -56,6 +56,9 @@ def test_parse_model_id_defaults_and_prefixes() -> None:
 
 
 def test_effective_allowed_tools_and_deterministic_order() -> None:
+    assert len(DEFAULT_ALLOWED_TOOLS) == 9
+    assert "search_pages" in DEFAULT_ALLOWED_TOOLS
+    assert "read_page" in DEFAULT_ALLOWED_TOOLS
     assert effective_allowed_tools({"allowed_tools": None}) == frozenset(DEFAULT_ALLOWED_TOOLS)
     assert effective_allowed_tools({}) == frozenset(DEFAULT_ALLOWED_TOOLS)
     assert effective_allowed_tools({"allowed_tools": []}) == frozenset()

@@ -24,6 +24,7 @@ MIGRATION_0015_SQL :: #load("../schema/migrations/0015_agent_drafts.sql", string
 MIGRATION_0016_SQL :: #load("../schema/migrations/0016_agent_automations.sql", string)
 MIGRATION_0017_SQL :: #load("../schema/migrations/0017_agent_triggers.sql", string)
 MIGRATION_0018_SQL :: #load("../schema/migrations/0018_agent_suggestions.sql", string)
+MIGRATION_0019_SQL :: #load("../schema/migrations/0019_accounts_agent_link.sql", string)
 
 pg_run_migrations :: proc(conn: ^pq.PGconn) -> string {
 	if err := pq.exec_sql(conn, INITIAL_MIGRATION_SQL); err != "" {
@@ -77,7 +78,10 @@ pg_run_migrations :: proc(conn: ^pq.PGconn) -> string {
 	if err := pq.exec_sql(conn, MIGRATION_0017_SQL); err != "" {
 		return err
 	}
-	return pq.exec_sql(conn, MIGRATION_0018_SQL)
+	if err := pq.exec_sql(conn, MIGRATION_0018_SQL); err != "" {
+		return err
+	}
+	return pq.exec_sql(conn, MIGRATION_0019_SQL)
 }
 
 pg_exec_checked :: proc(conn: ^pq.PGconn, sql: string, params: []pq.Param) -> string {

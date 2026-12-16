@@ -137,12 +137,14 @@ export function EmojiPicker({
   onSelect,
   onClose,
   align = "right",
+  placement = "below",
   customEmoji = [],
   onOpenManageCustom,
 }: {
   onSelect: (emoji: string) => void;
   onClose: () => void;
   align?: "left" | "right";
+  placement?: "below" | "above";
   customEmoji?: CustomEmoji[];
   onOpenManageCustom?: () => void;
 }) {
@@ -213,7 +215,7 @@ export function EmojiPicker({
   return (
     <div
       ref={rootRef}
-      className={`emoji-picker ${align === "left" ? "align-left" : "align-right"}`}
+      className={`emoji-picker ${align === "left" ? "align-left" : "align-right"} ${placement === "above" ? "place-above" : ""}`}
       onClick={(e) => e.stopPropagation()}
     >
       <div className="emoji-search-wrap">

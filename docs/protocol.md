@@ -72,6 +72,7 @@ WebSocket connections authenticate via `Authorization: Bearer <actor_token>` or 
 | `POST` | `/v1/agents/me/client` | Report external runtime client identity (`{"client_name": "Claude Code"}` or `X-Awen-Client` header; agent actors only) |
 | `DELETE` | `/v1/agents/me/client` | Clear reported external runtime client identity (agent actors only) |
 | `GET` | `/v1/runtime/agents` | Runtime-only (`Authorization: Bearer <AWEN_RUNTIME_SECRET>`): list active, hosted, enabled agents (`?workspace_id=`) |
+| `POST` | `/v1/runtime/write-token` | Runtime-only (`Authorization: Bearer <AWEN_RUNTIME_SECRET>` + `X-Awen-Act-As: <agent_actor_id>`): mint/fetch a cached short-lived VisiWrite token (`{"trigger_id", "scope": "wiki:read" \| "wiki:write"}`) with server-derived `sub` and `ctx` |
 | `GET` | `/v1/runtime/jams` | Runtime-only (`Authorization: Bearer <AWEN_RUNTIME_SECRET>`): list active Syncs (`?workspace_id=`) |
 | `POST` | `/v1/runtime/jams/:id/token` | Runtime-only: mint a hidden, subscribe-only LiveKit JWT (`canPublish: false`, `canSubscribe: true`, `hidden: true`) for the STT bridge |
 | `POST` | `/v1/runtime/jams/:id/transcribing` | Runtime-only: set a Sync's `transcribing` boolean (`{"transcribing": true \| false}`) and broadcast ephemeral `jam.transcribing` |
@@ -111,14 +112,15 @@ Each agent actor has a 1:1 `Agent_Profile` controlling its role, model, autonomy
 | Field | Type | Default | Notes |
 |---|---|---|---|
 | `instructions` | `string` | `""` | Role and behavioral instructions (visible to workspace members for transparency) |
-| `model` | `string \| null` | `null` (workspace default) | Provider-prefixed identifier, e.g. `anthropic/claude-sonnet-4-6`, `openai/gpt-4o`, `google/gemini-2.5-pro`, `openai-compatible/<model>` |
+| `model` | `string \| null` | `null` (workspace default) | Provider-prefixed identifier, e.g. `anthropic/claude-opus-5-5` (the runtime default). Other provider prefixes (`openai/…`, `openai-compatible/…`) are reserved; the hosted runtime currently implements only `anthropic/`. |
 | `autonomy` | `string` | `"on_request"` | `"on_request"` \| `"suggest"` \| `"act"` |
 | `send_mode` | `string` | `"draft"` | `"draft"` \| `"direct"` |
 | `runtime` | `string` | `"hosted"` | `"hosted"` \| `"external"`. `"external"` agents are skipped by the hosted runtime and authenticate directly via their own bearer token (not `X-Awen-Act-As`). |
 | `enabled` | `bool` | `true` | Pause (`false`) / resume (`true`) without revoking the agent |
 | `daily_turn_budget` | `int \| null` | `null` | Non-negative daily turn limit (`null` = unlimited / workspace default) |
-| `allowed_tools` | `string[] \| null` | `null` | `null` uses the safe default set: `["read_messages", "search", "reply_in_thread", "react", "set_status", "create_draft"]`. Opt-in tools (e.g. `post_message`, `start_jam`, `create_automation`) must be listed explicitly. `[]` denies all tools. |
+| `allowed_tools` | `string[] \| null` | `null` | `null` uses the safe default set: `["read_messages", "search", "reply_in_thread", "react", "set_status", "create_draft", "create_suggestion", "search_pages", "read_page"]`. Opt-in tools (e.g. `post_message`, `start_jam`, `create_automation`, `edit_page`, `create_page`, `page_history`, `undo_page_change`) must be listed explicitly. `[]` denies all tools. |
 | `client_name` | `string` (read-only, omitted when empty) | `""` | Runtime client identity reported by an external agent (e.g. `"Claude Code"`, `"Codex"`), held in memory and also surfaced in `GET /v1/workspaces/:ws/presence` (`agent_clients`). |
+| `accounts_agent_id` | `string \| null` | `null` | VisiOffice Accounts agent ID (e.g. `agt_…`) linked to this Awen agent for cross-app VisiWrite tokens. Set or cleared (`null`) by a **workspace admin only** via `POST /v1/workspaces/:ws/agents` or `PATCH /v1/agents/:actor_id/profile` (`403` for non-admin human owners and agents). |
 
 - `POST /v1/workspaces/:ws/agents` accepts any of the above fields either flat at top-level or under a `"profile"` object.
 - `GET /v1/agents/:actor_id/profile` never exposes profiles to non-members of the workspace; workspace members can inspect profiles for transparency.
@@ -260,3 +262,40 @@ Agents configured with effective autonomy `"suggest"` or `"act"` watch channels 
   - **Dismiss (`POST /v1/suggestions/:id/dismiss`):** Human agent owner or channel member only. Marks the suggestion `dismissed`, emits `agent.suggestion_resolved` to channel members, and suppresses further suggestions by that agent in that thread (`409 Conflict`).
 - **Daily noise budget:** Enforced server-side across combined unsolicited posts (`proactive: true` or posted while handling a `channel_activity` trigger), proactive drafts, and suggestions: max `AWEN_PROACTIVE_NOISE_BUDGET` (default `5`) per agent per channel per UTC day (`429 Too Many Requests` once exhausted). Solicited replies (`@mention`, DM, thread reply, automation, or `suggestion_accepted`) are not constrained by the noise budget.
 - **MCP & CLI:** External agents can create suggestions via MCP tool `awen_create_suggestion`. CLI commands: `awen suggestions create|list|accept|dismiss` and `awen agents autonomy list|get|set|clear`.
+
+## Accounts Agent Link & VisiWrite Tokens
+
+Each Awen agent can be linked to an organisation-wide agent identity in VisiOffice Accounts (`agent_profiles.accounts_agent_id`, nullable). The server exchanges Awen's OIDC client credentials (HTTP Basic) at Accounts for short-lived VisiWrite tokens (`<= 300`s) on behalf of the hosted runtime; workers never see Awen's OIDC client secret and cannot pass or widen token context.
+
+- **Linking (`agent_profiles.accounts_agent_id`):** Set or cleared (`null`) by a **workspace admin only** via `PATCH /v1/agents/:actor_id/profile` (or at creation via `POST /v1/workspaces/:ws/agents`, returning `403` for non-admin human owners and agents) and visible in `GET /v1/agents/:actor_id/profile` and `GET /v1/runtime/agents`. Updating a profile or revoking an agent actor (including cascade on owner or org revocation) immediately invalidates cached Write tokens for that agent.
+- **Runtime endpoint (`POST /v1/runtime/write-token`):**
+  - **Auth:** `Authorization: Bearer <AWEN_RUNTIME_SECRET>` + `X-Awen-Act-As: <agent_actor_id>` (active, hosted, enabled agent only; optional `X-Awen-Workspace`).
+  - **Request body:** `{"trigger_id": "trg_...", "scope": "wiki:read" | "wiki:write"}`. Any client-supplied `ctx`, `context`, `sub`, `channels`, `personal`, `mode`, `agent_id`, `organisation_id`, or `audience` field is rejected with `400` (`client_context_forbidden`).
+  - **Workspace, trigger & tool policy checks:**
+    - The agent's workspace must be linked to a VisiOffice organisation (`workspaces.external_org_id` non-empty; else `422 workspace_not_linked_to_accounts`, `admin_notice: true`) and the agent must have a non-null `accounts_agent_id` (`422 agent_not_linked`, `admin_notice: true`).
+    - The trigger must exist in the agent's workspace, belong to the impersonated agent (`403` otherwise), and currently be `claimed` with an unexpired claim (`409` otherwise). The agent must still be an explicit member of the trigger's channel (`403`).
+    - Server-side `profile.allowed_tools` is enforced before minting: `wiki:read` requires at least one of `search_pages`, `read_page`, `page_history`; `wiki:write` requires at least one of `edit_page`, `create_page`, `undo_page_change` (otherwise `403 tool_not_allowed`, `admin_notice: false`, audit logged as `agent.write_token_refused`).
+  - **Response (`200 OK`, `Cache-Control: no-store` on all responses including errors):** `{"token": "<rs256-jwt>", "expires_at": 1765897500}`.
+- **Server-derived `organisation_id`, `sub`, and `context` sent to Accounts (`POST /api/apps/agent-token`):**
+  - Always includes top-level `organisation_id` (`workspaces.external_org_id`) alongside `agent_id`, `audience`, `scope`, and `context` so Accounts can enforce `agent_wrong_org` in both `asked` and `scheduled` modes.
+  - **Asked triggers (`mention`, `dm`, `thread_reply`, `suggestion_accepted`):**
+    - Verifies the asking human member still has access to `trigger_ch` (`403 asker_not_in_channel` if removed from a private channel before claim).
+    - `sub`: asking human member's Accounts subject (`users.subject`).
+    - `context.mode`: `"asked"`.
+    - `context.channels`: sorted non-archived, non-DM channel IDs scoped strictly to what **every reader of `trigger_ch`** is authorized to see (capped to Accounts' 2 KiB context limit while preserving the trigger's channel):
+      - **1:1 DM (`personal: true`, exact members `{agent, asker}`):** all non-archived public and private channels where the agent is an explicit member and the asking member has access.
+      - **Private channel (`trigger_ch.kind == "private"`):** ONLY `trigger_ch.id` itself (if non-archived and both agent and asker are members) plus non-archived **public** channels where the agent is an explicit member. NEVER includes any other private channel.
+      - **Public channel (`trigger_ch.kind == "public"`) or Group DM (`trigger_ch.kind == "group_dm"`):** ONLY non-archived **public** channels where the agent is an explicit member. NEVER includes any private channel.
+    - `context.personal`: `true` **only** when the trigger channel is a 1:1 DM (`kind == "dm"` with exact member set `{agent, asker}`); omitted for channels and group DMs.
+  - **Scheduled triggers (`automation_run`, `channel_activity`):**
+    - `sub`: omitted (no member `sub` on scheduled runs).
+    - `context.mode`: `"scheduled"`.
+    - `context.personal`: omitted (never sent in scheduled mode).
+    - `context.channels`: `[trigger.channel_id]` when the trigger targets a non-archived public or private channel the agent belongs to (otherwise `[]`).
+- **Caching & logging:** Tokens are cached in memory keyed by a SHA-256 digest of `(agent_actor_id, accounts_agent_id, organisation_id, audience, scope, eff_sub, truncated_context_json)` (computed after 2 KiB truncation with `trigger.channel_id` prioritized) until 30 seconds before `exp`. Token values, Basic credentials, and context values are never logged; `audit_logs` records only metadata (`agent.write_token_issued` / `agent.write_token_refused`).
+- **Refusal mapping:** Upstream Accounts refusal codes (`agent_disabled`, `agent_not_found`, `agent_wrong_org`, `agent_not_enabled_for_calling_app`, `agent_not_enabled_for_audience`, `scope_not_allowed`, `sub_not_member`, `member_app_not_allowed`, `app_not_permitted`, `invalid_context`, `invalid_client`) are mapped in one place (`server/accounts_tokens.odin`) to clear HTTP errors containing `{"error", "code", "accounts_error", "admin_notice"}`.
+- **Configuration (env):**
+  - `AWEN_ACCOUNTS_BASE_URL` (optional; defaults to `AWEN_OIDC_ISSUER`)
+  - `AWEN_ACCOUNTS_AGENT_TOKEN_PATH` (default `/api/apps/agent-token`)
+  - `AWEN_ACCOUNTS_WRITE_AUDIENCE` (default `write`)
+  - Reuses `AWEN_OIDC_CLIENT_ID` and `AWEN_OIDC_CLIENT_SECRET` for HTTP Basic auth.
