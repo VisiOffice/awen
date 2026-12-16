@@ -301,6 +301,7 @@ dispatch_api :: proc(srv: ^Server, req: Http_Request) -> Http_Response {
 		return json_error(auth_ctx.err_status, auth_ctx.err_msg)
 	}
 	actor := auth_ctx.actor
+	record_agent_client_from_request(srv, req, actor)
 
 	if req.method == "GET" && req.path == "/v1/me" {
 		Me_Resp :: struct {
@@ -655,8 +656,9 @@ handle_workspaces_route :: proc(srv: ^Server, req: Http_Request, actor: protocol
 				return json_error(403, "forbidden")
 			}
 			Resp :: struct {
-				online_actor_ids: []string `json:"online_actor_ids"`,
-				paused_agent_ids: []string `json:"paused_agent_ids,omitempty"`,
+				online_actor_ids: []string          `json:"online_actor_ids"`,
+				paused_agent_ids: []string          `json:"paused_agent_ids,omitempty"`,
+				agent_clients:    map[string]string `json:"agent_clients,omitempty"`,
 			}
 			paused := make([dynamic]string, context.temp_allocator)
 			{
@@ -668,7 +670,8 @@ handle_workspaces_route :: proc(srv: ^Server, req: Http_Request, actor: protocol
 					}
 				}
 			}
-			return json_response(200, Resp{online_actor_ids = hub_online_actor_ids(&srv.hub, ws_id), paused_agent_ids = paused[:]})
+			clients := agent_client_map_for_workspace(&srv.agent_clients, ws_id, context.temp_allocator)
+			return json_response(200, Resp{online_actor_ids = hub_online_actor_ids(&srv.hub, ws_id), paused_agent_ids = paused[:], agent_clients = clients})
 		}
 
 	case "actors":
@@ -687,6 +690,7 @@ handle_workspaces_route :: proc(srv: ^Server, req: Http_Request, actor: protocol
 				return json_error(403 if strings.has_prefix(err, "forbidden") else 404, err)
 			}
 			hub_disconnect_actors(&srv.hub, revoked)
+			agent_client_clear_actors(&srv.agent_clients, revoked)
 			Resp :: struct {
 				revoked_actor_ids: []string `json:"revoked_actor_ids"`,
 			}
