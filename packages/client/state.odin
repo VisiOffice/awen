@@ -61,6 +61,13 @@ Client_State :: struct {
 	accounts_console_url:       string,
 	ws_status:                  WS_Status,
 	last_error:                 string,
+	// #59 Agents: profiles, paused state, external clients, live status, drafts, suggestions
+	agent_profiles_by_id:       map[string]protocol.Agent_Profile,
+	paused_agent_ids:           map[string]bool,
+	agent_clients_by_id:        map[string]string,
+	agent_statuses_by_channel:  map[string][dynamic]protocol.Agent_Status,
+	drafts_by_channel:          map[string][dynamic]protocol.Agent_Draft,
+	suggestions_by_channel:     map[string][dynamic]protocol.Agent_Suggestion,
 	// Latest incoming notification event for desktop OS toast delivery.
 	notification_seq:             u64,
 	notification_kind:            Client_Notification_Kind,
@@ -98,6 +105,13 @@ state_init :: proc(st: ^Client_State) {
 	st.bookmarks = make([dynamic]protocol.Bookmark_Item)
 	// #33 Status & Reminders
 	st.reminders = make([dynamic]protocol.Reminder)
+	// #59 Agents
+	st.agent_profiles_by_id = make(map[string]protocol.Agent_Profile)
+	st.paused_agent_ids = make(map[string]bool)
+	st.agent_clients_by_id = make(map[string]string)
+	st.agent_statuses_by_channel = make(map[string][dynamic]protocol.Agent_Status)
+	st.drafts_by_channel = make(map[string][dynamic]protocol.Agent_Draft)
+	st.suggestions_by_channel = make(map[string][dynamic]protocol.Agent_Suggestion)
 }
 
 state_destroy :: proc(st: ^Client_State) {
@@ -140,6 +154,22 @@ state_destroy :: proc(st: ^Client_State) {
 	delete(st.bookmarks)
 	// #33 Status & Reminders
 	delete(st.reminders)
+	// #59 Agents
+	delete(st.agent_profiles_by_id)
+	delete(st.paused_agent_ids)
+	delete(st.agent_clients_by_id)
+	for _, list in st.agent_statuses_by_channel {
+		delete(list)
+	}
+	delete(st.agent_statuses_by_channel)
+	for _, list in st.drafts_by_channel {
+		delete(list)
+	}
+	delete(st.drafts_by_channel)
+	for _, list in st.suggestions_by_channel {
+		delete(list)
+	}
+	delete(st.suggestions_by_channel)
 	if st.accounts_console_url != "" {
 		delete(st.accounts_console_url)
 	}
@@ -332,6 +362,22 @@ state_load_workspace_core :: proc(st: ^Client_State, api: ^API_Client, workspace
 	}
 	clear(&st.typing_by_channel)
 	clear(&st.channel_unread_divider_seq)
+	// #59 Agents: clear workspace-scoped agent caches
+	clear(&st.agent_profiles_by_id)
+	clear(&st.paused_agent_ids)
+	clear(&st.agent_clients_by_id)
+	for _, list in st.agent_statuses_by_channel {
+		delete(list)
+	}
+	clear(&st.agent_statuses_by_channel)
+	for _, list in st.drafts_by_channel {
+		delete(list)
+	}
+	clear(&st.drafts_by_channel)
+	for _, list in st.suggestions_by_channel {
+		delete(list)
+	}
+	clear(&st.suggestions_by_channel)
 	st.pending_actors_refresh = false
 	st.pending_channels_refresh = false
 
@@ -345,7 +391,8 @@ state_hydrate_workspace_extras :: proc(st: ^Client_State, api: ^API_Client, ws_i
 	if ws_id == "" {
 		return
 	}
-	online_ids, _ := api_get_presence(api, ws_id)
+	pres_res, _ := api_get_presence_full(api, ws_id)
+	online_ids := pres_res.online_actor_ids
 	starred_ids, _ := api_list_stars(api)
 	notif_prefs, _ := api_get_notification_prefs(api)
 	bookmarks, _ := api_list_bookmarks(api)
@@ -358,6 +405,24 @@ state_hydrate_workspace_extras :: proc(st: ^Client_State, api: ^API_Client, ws_i
 		external_org_id,
 		context.temp_allocator,
 	)
+
+	// #59 Agents: collect active agent actor IDs and prefetch their profiles for role summaries / badges.
+	agent_ids := make([dynamic]string, 0, 8, context.temp_allocator)
+	sync.mutex_lock(&st.mu)
+	if st.active_workspace_id == ws_id {
+		for a in st.actors {
+			if a.kind == "agent" && a.status == "active" {
+				append(&agent_ids, strings.clone(a.id, context.temp_allocator))
+			}
+		}
+	}
+	sync.mutex_unlock(&st.mu)
+	fetched_profiles := make([dynamic]protocol.Agent_Profile, 0, len(agent_ids), context.temp_allocator)
+	for aid in agent_ids {
+		if prof, perr := api_get_agent_profile(api, aid); perr == "" && prof.actor_id != "" {
+			append(&fetched_profiles, prof)
+		}
+	}
 
 	sync.mutex_lock(&st.mu)
 	defer sync.mutex_unlock(&st.mu)
@@ -385,6 +450,21 @@ state_hydrate_workspace_extras :: proc(st: ^Client_State, api: ^API_Client, ws_i
 	}
 	if st.has_me {
 		st.online_actor_ids[st.me.id] = true
+	}
+
+	// #59 Agents: hydrate paused agents, external clients, and prefetched profiles.
+	clear(&st.paused_agent_ids)
+	for pid in pres_res.paused_agent_ids {
+		st.paused_agent_ids[pid] = true
+	}
+	clear(&st.agent_clients_by_id)
+	for aid, cname in pres_res.agent_clients {
+		if aid != "" && cname != "" {
+			st.agent_clients_by_id[aid] = cname
+		}
+	}
+	for prof in fetched_profiles {
+		set_agent_profile_locked(st, prof)
 	}
 
 	clear(&st.starred_channel_ids)
@@ -437,6 +517,10 @@ state_select_channel :: proc(st: ^Client_State, api: ^API_Client, channel_id: st
 	}
 	msgs := page.messages
 	pins, _ := api_list_channel_pins(api, channel_id)
+	// #59 Agents: fetch pending drafts, suggestions, and active live statuses for this channel.
+	drafts, _ := api_list_channel_drafts(api, channel_id)
+	suggestions, _ := api_list_channel_suggestions(api, channel_id)
+	agent_statuses, _ := api_list_channel_agent_statuses(api, channel_id)
 
 	last_seq: i64 = 0
 	sync.mutex_lock(&st.mu)
@@ -512,6 +596,46 @@ state_select_channel :: proc(st: ^Client_State, api: ^API_Client, channel_id: st
 		st.pins_by_channel[channel_id] = plist
 	} else {
 		st.pins_by_channel[strings.clone(channel_id)] = plist
+	}
+
+	// #59 Agents: store pending drafts, pending suggestions, and active live statuses.
+	dlist := make([dynamic]protocol.Agent_Draft, 0, len(drafts))
+	for d in drafts {
+		if d.state == "pending" {
+			append(&dlist, d)
+		}
+	}
+	if old_d, had_d := st.drafts_by_channel[channel_id]; had_d {
+		delete(old_d)
+		st.drafts_by_channel[channel_id] = dlist
+	} else {
+		st.drafts_by_channel[strings.clone(channel_id)] = dlist
+	}
+
+	slist := make([dynamic]protocol.Agent_Suggestion, 0, len(suggestions))
+	for sg in suggestions {
+		if sg.state == "pending" {
+			append(&slist, sg)
+		}
+	}
+	if old_s, had_s := st.suggestions_by_channel[channel_id]; had_s {
+		delete(old_s)
+		st.suggestions_by_channel[channel_id] = slist
+	} else {
+		st.suggestions_by_channel[strings.clone(channel_id)] = slist
+	}
+
+	stlist := make([dynamic]protocol.Agent_Status, 0, len(agent_statuses))
+	for ast in agent_statuses {
+		if ast.state != "" && ast.state != "idle" {
+			append(&stlist, ast)
+		}
+	}
+	if old_st, had_st := st.agent_statuses_by_channel[channel_id]; had_st {
+		delete(old_st)
+		st.agent_statuses_by_channel[channel_id] = stlist
+	} else {
+		st.agent_statuses_by_channel[strings.clone(channel_id)] = stlist
 	}
 
 	for m in msgs {
@@ -603,19 +727,29 @@ state_load_thread :: proc(st: ^Client_State, api: ^API_Client, channel_id, threa
 // Applies a raw JSON WebSocket server frame (`{"op":"event",...}` or `{"op":"ephemeral",...}`) to Client_State.
 state_apply_ws_frame :: proc(st: ^Client_State, raw_json: string) {
 	Ephemeral_Payload :: struct {
-		actor_id:   string `json:"actor_id"`,
-		channel_id: string `json:"channel_id"`,
-		online:     bool   `json:"online"`,
+		actor_id:       string `json:"actor_id"`,
+		channel_id:     string `json:"channel_id"`,
+		thread_root_id: string `json:"thread_root_id"`,
+		online:         bool   `json:"online"`,
+		state:          string `json:"state"`,
+		detail:         string `json:"detail"`,
+		updated_at:     i64    `json:"updated_at"`,
+		expires_at:     i64    `json:"expires_at"`,
+		client_name:    string `json:"client_name"`,
 	}
 	Frame :: struct {
-		op:         string            `json:"op"`,
-		type:       string            `json:"type"`,
-		channel_id: string            `json:"channel_id"`,
-		actor_id:   string            `json:"actor_id"`,
-		online:     bool              `json:"online"`,
-		ts:         i64               `json:"ts"`,
-		payload:    Ephemeral_Payload `json:"payload"`,
-		event:      protocol.Event    `json:"event"`,
+		op:             string            `json:"op"`,
+		type:           string            `json:"type"`,
+		channel_id:     string            `json:"channel_id"`,
+		thread_root_id: string            `json:"thread_root_id"`,
+		actor_id:       string            `json:"actor_id"`,
+		online:         bool              `json:"online"`,
+		state:          string            `json:"state"`,
+		detail:         string            `json:"detail"`,
+		client_name:    string            `json:"client_name"`,
+		ts:             i64               `json:"ts"`,
+		payload:        Ephemeral_Payload `json:"payload"`,
+		event:          protocol.Event    `json:"event"`,
 	}
 	f: Frame
 	if json.unmarshal(transmute([]byte)raw_json, &f, allocator = context.temp_allocator) != nil {
@@ -672,6 +806,53 @@ state_apply_ws_frame :: proc(st: ^Client_State, raw_json: string) {
 					}
 					bump_version_locked(st)
 				}
+				sync.mutex_unlock(&st.mu)
+			}
+
+		// #59 Agents: live ephemeral agent status ("Scout is searching…")
+		case "agent.status":
+			cid := f.payload.channel_id if f.payload.channel_id != "" else f.channel_id
+			aid := f.payload.actor_id if f.payload.actor_id != "" else f.actor_id
+			st_str := f.payload.state if f.payload.state != "" else f.state
+			if cid != "" && aid != "" && st_str != "" {
+				now := protocol.now_unix()
+				th_root := f.payload.thread_root_id if f.payload.thread_root_id != "" else f.thread_root_id
+				det := f.payload.detail if f.payload.detail != "" else f.detail
+				upd := f.payload.updated_at if f.payload.updated_at > 0 else (f.ts if f.ts > 0 else now)
+				exp := f.payload.expires_at if f.payload.expires_at > 0 else (0 if st_str == "idle" else upd + AGENT_STATUS_DEFAULT_TTL_SECONDS)
+				sync.mutex_lock(&st.mu)
+				if upsert_agent_status_locked(st, protocol.Agent_Status{
+					actor_id       = aid,
+					channel_id     = cid,
+					thread_root_id = th_root,
+					state          = st_str,
+					detail         = det,
+					updated_at     = upd,
+					expires_at     = exp,
+				}) {
+					bump_version_locked(st)
+				}
+				sync.mutex_unlock(&st.mu)
+			}
+
+		// #59 Agents: external MCP/CLI runtime identity ("Claude Code", "Codex", etc.)
+		case "agent.client_updated":
+			aid := f.payload.actor_id if f.payload.actor_id != "" else f.actor_id
+			cname := f.payload.client_name if f.payload.client_name != "" else f.client_name
+			if aid != "" {
+				sync.mutex_lock(&st.mu)
+				if cname == "" {
+					delete_key(&st.agent_clients_by_id, aid)
+				} else if aid in st.agent_clients_by_id {
+					st.agent_clients_by_id[aid] = strings.clone(cname)
+				} else {
+					st.agent_clients_by_id[strings.clone(aid)] = strings.clone(cname)
+				}
+				if prof, has := st.agent_profiles_by_id[aid]; has {
+					prof.client_name = strings.clone(cname) if cname != "" else ""
+					st.agent_profiles_by_id[aid] = prof
+				}
+				bump_version_locked(st)
 				sync.mutex_unlock(&st.mu)
 			}
 		}
@@ -1299,6 +1480,56 @@ state_apply_ws_frame :: proc(st: ^Client_State, raw_json: string) {
 		if json.unmarshal(transmute([]byte)evt.payload_json, &jam, allocator = context.temp_allocator) == nil {
 			delete_key(&st.active_jam_by_channel, jam.channel_id)
 			bump_version_locked(st)
+		}
+
+	// #59 Agents: live profile updates, drafts, and proactive suggestions.
+	case "agent.profile_updated":
+		prof: protocol.Agent_Profile
+		if json.unmarshal(transmute([]byte)evt.payload_json, &prof) == nil && prof.actor_id != "" {
+			set_agent_profile_locked(st, prof)
+			known := false
+			for a in st.actors {
+				if a.id == prof.actor_id {
+					known = true
+					break
+				}
+			}
+			if !known {
+				st.pending_actors_refresh = true
+			}
+			bump_version_locked(st)
+		}
+
+	case "agent.draft":
+		draft: protocol.Agent_Draft
+		if json.unmarshal(transmute([]byte)evt.payload_json, &draft) == nil && draft.id != "" && draft.channel_id != "" {
+			if upsert_channel_draft_locked(st, draft) {
+				bump_version_locked(st)
+			}
+		}
+
+	case "agent.draft_resolved":
+		draft: protocol.Agent_Draft
+		if json.unmarshal(transmute([]byte)evt.payload_json, &draft, allocator = context.temp_allocator) == nil && draft.id != "" {
+			if remove_channel_draft_locked(st, draft.channel_id, draft.id) {
+				bump_version_locked(st)
+			}
+		}
+
+	case "agent.suggestion":
+		sug: protocol.Agent_Suggestion
+		if json.unmarshal(transmute([]byte)evt.payload_json, &sug) == nil && sug.id != "" && sug.channel_id != "" {
+			if upsert_channel_suggestion_locked(st, sug) {
+				bump_version_locked(st)
+			}
+		}
+
+	case "agent.suggestion_resolved":
+		sug: protocol.Agent_Suggestion
+		if json.unmarshal(transmute([]byte)evt.payload_json, &sug, allocator = context.temp_allocator) == nil && sug.id != "" {
+			if remove_channel_suggestion_locked(st, sug.channel_id, sug.id) {
+				bump_version_locked(st)
+			}
 		}
 	}
 }
