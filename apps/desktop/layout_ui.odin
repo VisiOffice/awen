@@ -299,13 +299,9 @@ vlist_measure_row :: proc(data: rawptr, row_index: int, id: dagda.Object_Id) -> 
 		return 88, false
 	}
 	item := app.timeline_items[row_index]
-	vp, has_vp := sdlhost.current_viewport()
-	win_w := has_vp ? vp.width : DEFAULT_WIN_W
-	compact := win_w < 1040
-	rail_w := (!app.sidebar_hidden && app.rail_ws_count > 1) ? RAIL_W : f32(0)
-	side_w := app.sidebar_hidden ? f32(0) : (compact ? f32(216) : SIDEBAR_W)
-	right_w := app.right_panel != .None ? (compact ? f32(300) : RIGHT_PANEL_W) : f32(0)
-	main_w := max(win_w - rail_w - side_w - right_w, 340)
+	// #41/#42 Header & Responsive: share exact responsive pane geometry with build_canvas.
+	layout := responsive_layout_for_app(app)
+	main_w := layout.main_w
 	// Hover Pill: actions float on hover, so both Clean and Compact rows share full width at rest.
 	pane_w := main_w
 	content_w := max(pane_w - 68 - 24, 160)
@@ -363,7 +359,8 @@ sync_host_notifications_and_tray :: proc(app: ^Desktop_App) {
 		app.tray.tooltip = fmt.bprintf(app.tray_tooltip_buf[:], "Awen — Caught up")
 	}
 	app.menu_checks[0] = {id = ID_MENU_MUTE, checked = app.muted_global}
-	app.menu_checks[1] = {id = ID_MENU_TOGGLE_SIDE, checked = !app.sidebar_hidden}
+	// #41/#42 Header & Responsive
+	app.menu_checks[1] = {id = ID_MENU_TOGGLE_SIDE, checked = responsive_layout_for_app(app).sidebar_visible}
 
 	notif_seq: u64 = 0
 	notif_title := ""
@@ -491,9 +488,19 @@ build_signin_screen :: proc(app: ^Desktop_App, c: ^Builder_Cursor, win: dagda.Si
 }
 
 @(private = "file")
-build_right_panel :: proc(app: ^Desktop_App, c: ^Builder_Cursor, x, y, w, h: f32) {
+build_right_panel :: proc(app: ^Desktop_App, c: ^Builder_Cursor, x, y, w, h: f32, is_overlay := false) {
 	t := app.theme
-	add_rect(app, c, ID_BG_RIGHT, "panel.bg", {x, y, w, h}, t.bg_sidebar)
+	// #41/#42 Header & Responsive: elevated drop shadow when rendered as overlay drawer (<1040px).
+	drawer_shadow := dagda.Shadow{}
+	if is_overlay {
+		drawer_shadow = {
+			offset = {-8, 0},
+			blur   = 28,
+			spread = 0,
+			color  = t.is_dark ? dagda.Color{0, 0, 0, 150} : dagda.Color{15, 23, 42, 48},
+		}
+	}
+	add_rect(app, c, ID_BG_RIGHT, "panel.bg", {x, y, w, h}, t.bg_sidebar, shadow = drawer_shadow)
 	add_rect(app, c, ID_DIVIDER_RIGHT, "panel.divider", {x, y, 1, h}, t.border)
 	add_rect(app, c, ID_RIGHT_HEADER_DIV, "panel.header_div", {x + 1, y + HEADER_H - 1, w - 1, 1}, t.border)
 
@@ -785,8 +792,8 @@ build_right_panel :: proc(app: ^Desktop_App, c: ^Builder_Cursor, x, y, w, h: f32
 
 build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 	app := (^Desktop_App)(user_data)
-	vp, has_vp := sdlhost.current_viewport()
-	win := has_vp ? vp : dagda.Size{DEFAULT_WIN_W, DEFAULT_WIN_H}
+	// #41/#42 Header & Responsive
+	win := effective_win_size(app)
 	// On macOS, menu_bar = .Platform uses the native Cocoa bar (#352); on Linux/Windows,
 	// the in-window bar is hidden by default for a clean edge-to-edge layout (toggleable via Ctrl+K).
 	top_y := (sdlhost.menu_bar_is_native() || app.menus_hidden) ? f32(0) : sdlhost.menu_bar_height()
@@ -850,6 +857,11 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 		// Hover Pill
 		reset_msg_hover_state(app)
 		app.popovers[4] = {}
+		// #41/#42 Header & Responsive
+		app.hdr.overflow_open = false
+		app.hdr.overflow_active = false
+		app.hdr.right_is_overlay = false
+		app.popovers[5] = {}
 		app.scroll_containers[0] = {}
 		// #40 Unified Composer: restore default field_focus_border when signed out
 		sync_composer_field_colors(app)
@@ -864,7 +876,6 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 	att_sync_dagda_images(app)
 
 	t := app.theme
-	compact := win.width < 1040
 
 	// Determine entity count early so rail_w is known for both sidebar and vlist_measure_row.
 	sync.mutex_lock(&app.client_state.mu)
@@ -872,12 +883,28 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 	app.rail_ws_count = min(ws_total, MAX_RAIL_WORKSPACES)
 	sync.mutex_unlock(&app.client_state.mu)
 
-	rail_w := (!app.sidebar_hidden && app.rail_ws_count > 1) ? RAIL_W : f32(0)
-	side_w := app.sidebar_hidden ? f32(0) : (compact ? f32(216) : SIDEBAR_W)
-	side_x := rail_w
-	right_w := app.right_panel != .None ? (compact ? f32(300) : RIGHT_PANEL_W) : f32(0)
-	main_x := rail_w + side_w
-	main_w := max(win.width - rail_w - side_w - right_w, 340)
+	// #41/#42 Header & Responsive: compute responsive tiling pane geometry (<860 auto-collapse, <1040 overlay drawer).
+	is_narrow_now := win.width < RESPONSIVE_SIDEBAR_COLLAPSE_W
+	if app.hdr.was_narrow && !is_narrow_now {
+		app.hdr.narrow_sidebar_override = false
+	}
+	app.hdr.was_narrow = is_narrow_now
+	app.hdr.last_win_w = win.width
+	layout := compute_responsive_layout(
+		win.width,
+		app.rail_ws_count > 1,
+		app.sidebar_hidden,
+		app.right_panel != .None,
+		app.hdr.narrow_sidebar_override,
+	)
+	app.hdr.overflow_active = layout.header_overflow
+	app.hdr.right_is_overlay = layout.right_is_overlay
+
+	rail_w := layout.rail_w
+	side_w := layout.side_w
+	side_x := layout.side_x
+	main_x := layout.main_x
+	main_w := layout.main_w
 	content_h := max(win.height - top_y, 320)
 
 	add_rect(app, &c, ID_BG_MAIN, "workspace.bg", {main_x, top_y, main_w, content_h}, t.bg_main)
@@ -925,7 +952,7 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 	}
 
 	// 1. Left Sidebar (Discord-calm aesthetics + Slack-functional sections).
-	if !app.sidebar_hidden {
+	if layout.sidebar_visible {
 		add_rect(app, &c, ID_BG_SIDEBAR, "sidebar.bg", {side_x, top_y, side_w, content_h}, t.bg_sidebar)
 		add_rect(app, &c, ID_DIVIDER_LEFT, "sidebar.divider", {side_x + side_w - 1, top_y, 1, content_h}, t.border)
 
@@ -1366,47 +1393,8 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 		sync_drafts_for_active_context(app, has_active ? active_ch.id : "", active_th)
 	}
 
-	add_rect(app, &c, ID_BG_HEADER, "header.bg", {main_x, top_y, main_w, HEADER_H}, t.bg_header)
-	add_rect(app, &c, ID_DIVIDER_HEADER, "header.divider", {main_x, top_y + HEADER_H - 1, main_w, 1}, t.border)
-
-	// Header action buttons (clean right-aligned Notifs / Details / Pins / Search / Jam; Star lives left next to channel title like Slack).
-	bx := main_x + main_w - 16
-	bx -= 54
-	add_button(app, &c, ID_BTN_JAM, "header.jam", "Jam", {bx, top_y + 14, 54, 30}, {
-		fill = t.accent, hover = t.accent_hover, border = t.accent, text = {255, 255, 255, 255}, corner_radius = 8, font_size = 13,
-	})
-	bx -= 68
-	add_button(app, &c, ID_BTN_SEARCH, "header.search", "Search", {bx, top_y + 14, 62, 30}, {
-		fill = app.right_panel == .Search ? t.bg_active : t.bg_surface, hover = t.bg_hover, border = t.border,
-		text = t.text_primary, corner_radius = 8, font_size = 13,
-	})
-	bx -= 54
-	add_button(app, &c, ID_BTN_PINS, "header.pins", "Pins", {bx, top_y + 14, 48, 30}, {
-		fill = app.right_panel == .Pins ? t.bg_active : t.bg_surface, hover = t.bg_hover, border = t.border,
-		text = t.text_primary, corner_radius = 8, font_size = 13,
-	})
-	// #32 Channel Details
-	bx = build_channel_header_extras(app, &c, bx, top_y, active_ch, has_active, &tip_n)
-
-	add_button(app, &c, ID_BTN_STAR, "header.star", is_starred ? "★" : "☆", {main_x + 12, top_y + 7, 26, 26}, {
-		fill = t.bg_header, hover = t.bg_hover, border = t.bg_header,
-		text = is_starred ? t.amber_star : t.text_muted, corner_radius = 6, font_size = 15,
-	})
-	hdr_text_x := main_x + 42
-	hdr_text_w := max(bx - hdr_text_x - 10, 96)
-	is_active_dm := has_active && (active_ch.kind == "dm" || active_ch.kind == "group_dm")
-	ch_hdr := fmt.bprintf(app.ch_title_buf[:], is_active_dm ? "%s" : "# %s", has_active ? active_ch.name : "general")
-	ch_top := fmt.bprintf(app.ch_topic_buf[:], "%s", has_active ? truncate_preview(active_ch.topic, int(hdr_text_w / 7)) : "")
-	title_w := clamp(math.ceil(sdlhost.measure_text(ch_hdr, 16).width) + 16, 72, hdr_text_w)
-	add_button(app, &c, ID_CH_TITLE, "channel.title", ch_hdr, {hdr_text_x - 4, top_y + 6, title_w, 26}, {
-		fill = t.bg_header, hover = t.bg_hover, border = t.bg_header,
-		text = t.text_primary, corner_radius = 6, font_size = 16, align = .Left, inset = 4,
-	})
-	if ch_top != "" {
-		add_label(app, &c, ID_CH_TOPIC, "channel.topic", ch_top, {hdr_text_x, top_y + 33, hdr_text_w, 20}, {
-			box = .None, color = t.text_muted, font_size = 12, align = .Left, valign = .Middle, inset = 0,
-		})
-	}
+	// #41/#42 Header & Responsive: simplified monochrome icon header with bold `# general ⌄` & narrow overflow.
+	build_channel_header(app, &c, layout, top_y, active_ch, has_active, is_starred, &tip_n)
 
 	// Optional status toast bar or Load Older bar.
 	tl_top := top_y + HEADER_H
@@ -1540,9 +1528,10 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 
 		msg_y := y
 		msg_h := h
+		// #41/#42 Header & Responsive: calibrated 12px date/unread divider labels
 		if len(item.date_label) > 0 {
 			date_s := fmt.bprintf(rb.date_buf[:], "%s", item.date_label)
-			date_w := math.ceil(sdlhost.measure_text(date_s, 11).width) + 22
+			date_w := math.ceil(sdlhost.measure_text(date_s, 12).width) + 22
 			date_x := math.floor((pane_w - date_w) / 2)
 			dline_y := msg_y + 13
 			dleft_w := max(date_x - 24, 12)
@@ -1551,8 +1540,8 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 			dbase := ID_DATE_DIV_BASE + dagda.Object_Id(i * 3)
 			add_rect(app, &c, dbase + 0, "timeline.date_div_l", {20, dline_y, dleft_w, 1}, t.border_subtle)
 			append_scroll_child(app, &child_n, dbase + 0)
-			add_label(app, &c, dbase + 1, "timeline.date_div_lbl", date_s, {date_x, msg_y + 4, date_w, 19}, {
-				box = .None, color = t.text_muted, font_size = 11, align = .Center, valign = .Middle, inset = 0,
+			add_label(app, &c, dbase + 1, "timeline.date_div_lbl", date_s, {date_x, msg_y + 4, date_w, 20}, {
+				box = .None, color = t.text_muted, font_size = 12, align = .Center, valign = .Middle, inset = 0,
 			})
 			append_scroll_child(app, &child_n, dbase + 1)
 			add_rect(app, &c, dbase + 2, "timeline.date_div_r", {dright_x, dline_y, dright_w, 1}, t.border_subtle)
@@ -1562,7 +1551,7 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 		}
 		if item.show_unread_divider {
 			div_txt := "New messages"
-			div_w := math.ceil(sdlhost.measure_text(div_txt, 11).width) + 18
+			div_w := math.ceil(sdlhost.measure_text(div_txt, 12).width) + 18
 			div_x := math.floor((pane_w - div_w) / 2)
 			line_y := msg_y + 12
 			left_w := max(div_x - 24, 12)
@@ -1570,8 +1559,8 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 			right_w := max(pane_w - right_x - 20, 12)
 			add_rect(app, &c, ID_UNREAD_DIV_L, "timeline.unread_div_l", {20, line_y, left_w, 1}, t.danger)
 			append_scroll_child(app, &child_n, ID_UNREAD_DIV_L)
-			add_label(app, &c, ID_UNREAD_DIV_LBL, "timeline.unread_div_lbl", div_txt, {div_x, msg_y + 3, div_w, 18}, {
-				box = .None, color = t.danger, font_size = 11, align = .Center, valign = .Middle, inset = 0,
+			add_label(app, &c, ID_UNREAD_DIV_LBL, "timeline.unread_div_lbl", div_txt, {div_x, msg_y + 3, div_w, 19}, {
+				box = .None, color = t.danger, font_size = 12, align = .Center, valign = .Middle, inset = 0,
 			})
 			append_scroll_child(app, &child_n, ID_UNREAD_DIV_LBL)
 			add_rect(app, &c, ID_UNREAD_DIV_R, "timeline.unread_div_r", {right_x, line_y, right_w, 1}, t.danger)
@@ -1665,27 +1654,27 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 				height = 24,
 			}
 		} else if item.grouped {
-			// Compact Slack-style grouped continuation row: show left-gutter timestamp only on hover (#38).
+			// Compact Slack-style grouped continuation row: show left-gutter timestamp only on hover (#38, #42: 12px).
 			if is_row_hovered {
 				meta_s := fmt.bprintf(rb.meta_buf[:], "%s", ts_str)
-				add_label(app, &c, meta_id, "message.gutter_time", meta_s, {6, msg_y + 4, 52, 18}, {
-					box = .None, color = t.text_muted, font_size = 10, align = .Right, valign = .Middle, inset = 0,
+				add_label(app, &c, meta_id, "message.gutter_time", meta_s, {4, msg_y + 4, 58, 20}, {
+					box = .None, color = t.text_muted, font_size = 12, align = .Right, valign = .Middle, inset = 0,
 				})
 				append_scroll_child(app, &child_n, meta_id)
 			}
 		} else {
-			// Hover Pill: full-width author/meta line at rest (floating pill only appears on hover).
+			// Hover Pill + #41/#42 Header & Responsive: calibrated 15px bold author & 12px timestamp.
 			av_x: f32 = 22
 			av_y := msg_y + 11
 			header_right := pane_w - 20
 			max_author_w := max(header_right - content_x - 46, 52)
 			author_disp := item.author
-			bold_w := math.ceil(sdlhost.measure_text(author_disp, 14).width * 1.12) + 8
+			bold_w := math.ceil(sdlhost.measure_text(author_disp, 15).width * 1.12) + 8
 			if bold_w > max_author_w && len(author_disp) > 4 {
-				cut := max(int(max_author_w / 8.5), 4)
+				cut := max(int(max_author_w / 9.1), 4)
 				for cut > 3 {
 					cand := truncate_preview(author_disp, cut, context.temp_allocator)
-					cw := math.ceil(sdlhost.measure_text(cand, 14).width * 1.12) + 8
+					cw := math.ceil(sdlhost.measure_text(cand, 15).width * 1.12) + 8
 					if cw <= max_author_w || cut <= 4 {
 						author_disp = cand
 						bold_w = cw
@@ -1697,7 +1686,7 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 			author_s := fmt.bprintf(rb.author_buf[:], "%s", author_disp)
 			author_w := min(bold_w, max_author_w)
 			add_label(app, &c, author_id, "message.author", author_s, {content_x - 16, msg_y + 7, author_w + 32, 24}, {
-				box = .None, color = t.text_primary, font_size = 14, align = .Left, valign = .Middle, inset = 0,
+				box = .None, color = t.text_primary, font_size = 15, align = .Left, valign = .Middle, inset = 0,
 			}, rich = true)
 			append_scroll_child(app, &child_n, author_id)
 			if len(author_s) > 0 && c.styled_n < MAX_STYLED_TEXTS {
@@ -1746,8 +1735,9 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 			meta_x := content_x + author_w + 2
 			meta_w := max(header_right - meta_x, 0)
 			if meta_w >= 28 {
-				add_label(app, &c, meta_id, "message.meta", meta_s, {meta_x, msg_y + 10, meta_w, 20}, {
-					box = .None, color = t.text_muted, font_size = 11, align = .Left, valign = .Middle, inset = 0,
+				// #41/#42 Header & Responsive: calibrated 12px timestamp/meta label
+				add_label(app, &c, meta_id, "message.meta", meta_s, {meta_x, msg_y + 9, meta_w, 21}, {
+					box = .None, color = t.text_muted, font_size = 12, align = .Left, valign = .Middle, inset = 0,
 				})
 				append_scroll_child(app, &child_n, meta_id)
 			}
@@ -1955,8 +1945,9 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 	}
 	if len(typing_txt) > 0 {
 		above_comp_y -= typing_h
+		// #41/#42 Header & Responsive: calibrated 12px meta label
 		add_label(app, &c, ID_TYPING_LABEL, "composer.typing", typing_txt, {main_x + 18, above_comp_y, main_w - 36, 20}, {
-			box = .None, color = t.text_muted, font_size = 11, align = .Left, valign = .Middle, inset = 0,
+			box = .None, color = t.text_muted, font_size = 12, align = .Left, valign = .Middle, inset = 0,
 		})
 	}
 	// Update dynamic Slack-style composer placeholder ("Message #general" or "Message <DM>").
@@ -2054,7 +2045,7 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 	}
 
 	// 5c. Workspace / Entity Switcher & Actions Dropdown Popover (anchored to workspace header button).
-	if app.ws_picker_open && !app.sidebar_hidden {
+	if app.ws_picker_open && layout.sidebar_visible {
 		sync.mutex_lock(&app.client_state.mu)
 		app.ws_pop_count = min(len(app.client_state.workspaces), MAX_RAIL_WORKSPACES)
 		row_h: f32 = 34
@@ -2125,13 +2116,19 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 
 	// #32 Channel Details — 5d. Per-channel Notification Menu popover (anchored to header Notifs button).
 	build_channel_notif_popover(app, &c, active_ch, has_active)
+	// #41/#42 Header & Responsive: re-anchor Notifs popover in narrow overflow + build overflow menu (popovers[5]).
+	sync_narrow_notif_popover_anchor(app, layout)
+	build_header_overflow_popover(app, &c, layout)
 
 	// Hover Pill — 5e. Anchored More (⋮) Menu or User Profile Hover Card popover (app.popovers[4]).
 	build_msg_hover_popover(app, &c)
 
-	// 6. Optional Right Panel.
+	// 6. Optional Right Panel (#41/#42: elevated right-edge overlay drawer + scrim below 1040px).
 	if app.right_panel != .None {
-		build_right_panel(app, &c, main_x + main_w, top_y, right_w, content_h)
+		if layout.right_is_overlay {
+			build_right_panel_overlay_scrim(app, &c, layout, top_y, content_h)
+		}
+		build_right_panel(app, &c, layout.right_x, top_y, layout.right_w, content_h, layout.right_is_overlay)
 	}
 
 	// 7. Preferences Modal (rendered LAST so scrim + card sit on top and intercept pointer clicks cleanly).

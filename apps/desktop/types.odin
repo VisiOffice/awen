@@ -34,8 +34,8 @@ TRAY_ICON_SZ  :: 24
 
 // Fixed capacities for Dagda's borrowed App slices (host-thread refreshed in build_canvas).
 MAX_RAIL_WORKSPACES         :: 9
-// Hover Pill (+3 icons) + Preferences Modal (+1 gear icon) + #40 Unified Composer (+3 icons)
-NUM_UI_ICONS                :: 16
+// Hover Pill (+3) + Preferences (+1) + #40 Composer (+3) + #41/#42 Header (+4)
+NUM_UI_ICONS                :: 20
 MAX_TOOLTIPS                :: 36
 MAX_ADMIN_AGENTS            :: 16
 MAX_DM_PICKER_ROWS          :: 32
@@ -787,6 +787,8 @@ Desktop_App :: struct {
 	sr:                        Status_Reminders_State,
 	// Preferences Modal
 	prefs:                     Prefs_State,
+	// #41/#42 Header & Responsive
+	hdr:                       Header_Responsive_State,
 	// #34 Search, Schedule, Forward & Drafts
 	search_chip_in_buf:        [48]u8,
 	scheduled_messages:        [dynamic]protocol.Scheduled_Message,
@@ -929,8 +931,8 @@ Desktop_App :: struct {
 	placeholders:      [20]sdlhost.Text_Placeholder,
 	text_links:        [MAX_TEXT_LINKS]dagda.Text_Link,
 	styled_texts:      [MAX_STYLED_TEXTS]dagda.Styled_Text_Entry,
-	// Hover Pill
-	popovers:          [5]dagda.Popover,
+	// Hover Pill + #41/#42 Header & Responsive (popovers[5] = narrow header overflow menu)
+	popovers:          [6]dagda.Popover,
 	scroll_containers: [1]dagda.Scroll_Container,
 	scroll_child_ids:  [MAX_VISIBLE_MSGS * 36 + 8]dagda.Object_Id,
 

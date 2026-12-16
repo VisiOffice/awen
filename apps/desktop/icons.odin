@@ -5,7 +5,7 @@ import "dagda:dagda"
 import "dagda:dagda/sdlhost"
 
 // Reserved Image_Id slots for crisp monochrome SVG UI icons (Dagda v0.18 #344).
-// Attachment image cache IDs start at 100, so 1..16 never collide.
+// Attachment image cache IDs start at 100, so 1..32 never collide.
 IMG_ICON_THREADS  :: u64(1)
 IMG_ICON_ACTIVITY :: u64(2)
 IMG_ICON_LATER    :: u64(3)
@@ -26,6 +26,11 @@ IMG_ICON_GEAR       :: u64(13)
 IMG_ICON_SEND       :: u64(14)
 IMG_ICON_SMILE      :: u64(15)
 IMG_ICON_AT         :: u64(16)
+// #41/#42 Header & Responsive
+IMG_ICON_PIN        :: u64(17)
+IMG_ICON_HEADPHONES :: u64(18)
+IMG_ICON_STAR       :: u64(19)
+IMG_ICON_SIDEBAR    :: u64(20)
 
 // Clean filled/stroked 20x20 Lucide-style SVGs rasterized and tinted by Dagda's SVG engine.
 @(private = "file")
@@ -141,6 +146,33 @@ SVG_AT_STR :: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width
 	`<path fill="none" stroke="#ffffff" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8"/>` +
 	`</svg>`
 
+// #41/#42 Header & Responsive
+@(private = "file")
+SVG_PIN_STR :: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24">` +
+	`<path fill="none" stroke="#ffffff" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" ` +
+	`d="M12 17v5"/>` +
+	`<path fill="none" stroke="#ffffff" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" ` +
+	`d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/>` +
+	`</svg>`
+
+@(private = "file")
+SVG_HEADPHONES_STR :: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24">` +
+	`<path fill="none" stroke="#ffffff" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" ` +
+	`d="M3 14h3a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-7a9 9 0 0 1 18 0v7a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3"/>` +
+	`</svg>`
+
+@(private = "file")
+SVG_STAR_STR :: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24">` +
+	`<path fill="none" stroke="#ffffff" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" ` +
+	`d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"/>` +
+	`</svg>`
+
+@(private = "file")
+SVG_SIDEBAR_STR :: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24">` +
+	`<rect fill="none" stroke="#ffffff" stroke-width="2.1" x="3" y="3" width="18" height="18" rx="2"/>` +
+	`<path fill="none" stroke="#ffffff" stroke-width="2.1" stroke-linecap="round" d="M9 3v18"/>` +
+	`</svg>`
+
 // Populates the reserved trailing slots of app.dagda_images with monochrome SVG icons.
 register_ui_svg_icons :: proc(app: ^Desktop_App) {
 	base := MAX_CACHED_IMAGES
@@ -164,6 +196,11 @@ register_ui_svg_icons :: proc(app: ^Desktop_App) {
 	app.dagda_images[base + 13] = {id = IMG_ICON_SEND,       format = .SVG, bytes = transmute([]byte)string(SVG_SEND_STR)}
 	app.dagda_images[base + 14] = {id = IMG_ICON_SMILE,      format = .SVG, bytes = transmute([]byte)string(SVG_SMILE_STR)}
 	app.dagda_images[base + 15] = {id = IMG_ICON_AT,         format = .SVG, bytes = transmute([]byte)string(SVG_AT_STR)}
+	// #41/#42 Header & Responsive
+	app.dagda_images[base + 16] = {id = IMG_ICON_PIN,        format = .SVG, bytes = transmute([]byte)string(SVG_PIN_STR)}
+	app.dagda_images[base + 17] = {id = IMG_ICON_HEADPHONES, format = .SVG, bytes = transmute([]byte)string(SVG_HEADPHONES_STR)}
+	app.dagda_images[base + 18] = {id = IMG_ICON_STAR,       format = .SVG, bytes = transmute([]byte)string(SVG_STAR_STR)}
+	app.dagda_images[base + 19] = {id = IMG_ICON_SIDEBAR,    format = .SVG, bytes = transmute([]byte)string(SVG_SIDEBAR_STR)}
 }
 
 // Emits a crisp monochrome tinted SVG icon element (non-interactive; safe to layer over buttons).
