@@ -406,6 +406,21 @@ on_handle :: proc(ud: rawptr, id: dagda.Object_Id, action: dagda.Action) -> bool
 			open_admin_panel(app, .Agents)
 		}
 		return true
+	// #33 Status & Reminders
+	case ID_ME_PILL_BG, ID_ME_AVATAR_BG, ID_ME_AVATAR_TXT, ID_ME_DOT, ID_ME_NAME, ID_ME_STATUS:
+		if app.right_panel == .Status {
+			app.right_panel = .None
+		} else {
+			open_status_panel(app)
+		}
+		return true
+	case ID_NAV_REMINDERS, ID_NAV_ICON_REMINDERS:
+		if app.right_panel == .Reminders {
+			app.right_panel = .None
+		} else {
+			open_reminders_panel(app)
+		}
+		return true
 	case ID_BTN_NEW_CH:
 		if app.right_panel == .New_Channel {
 			app.right_panel = .None
@@ -768,6 +783,11 @@ on_handle :: proc(ud: rawptr, id: dagda.Object_Id, action: dagda.Action) -> bool
 		return true
 	}
 
+	// #33 Status & Reminders
+	if handle_status_reminders_click(app, id) {
+		return true
+	}
+
 	return false
 }
 
@@ -818,6 +838,21 @@ on_action :: proc(ud: rawptr, inv: sdlhost.Action_Invocation) -> bool {
 	// #32 Channel Details
 	case "awen.channel_details":
 		toggle_channel_details_panel(app)
+		return true
+	// #33 Status & Reminders
+	case "awen.status_picker":
+		if app.right_panel == .Status {
+			app.right_panel = .None
+		} else {
+			open_status_panel(app)
+		}
+		return true
+	case "awen.reminders":
+		if app.right_panel == .Reminders {
+			app.right_panel = .None
+		} else {
+			open_reminders_panel(app)
+		}
 		return true
 	case "awen.toggle_sidebar":
 		app.sidebar_hidden = !app.sidebar_hidden
@@ -1011,6 +1046,10 @@ on_text_before_commit :: proc(ud: rawptr, prop: sdlhost.Text_Edit_Proposal) -> s
 	if dec, handled := handle_channel_details_text_before_commit(app, prop); handled {
 		return dec
 	}
+	// #33 Status & Reminders
+	if dec, handled := status_reminders_before_commit(app, prop); handled {
+		return dec
+	}
 	return {kind = .Accept}
 }
 
@@ -1073,6 +1112,10 @@ on_text_commit :: proc(ud: rawptr, id: dagda.Object_Id, new_text: string) -> boo
 	}
 	// #32 Channel Details
 	if handle_channel_details_text_commit(app, id, new_text) {
+		return true
+	}
+	// #33 Status & Reminders
+	if status_reminders_text_commit(app, id, new_text) {
 		return true
 	}
 	return false
@@ -1348,6 +1391,9 @@ init_menus_and_actions :: proc(app: ^Desktop_App) {
 		{name = "awen.custom_emoji",      label = "Custom Workspace Emoji"},
 		// #32 Channel Details
 		{name = "awen.channel_details",   label = "Channel Details & Members"},
+		// #33 Status & Reminders
+		{name = "awen.status_picker",     label = "Set Status & Do Not Disturb"},
+		{name = "awen.reminders",         label = "Reminders"},
 	}
 	app.palette_info = {
 		{name = "awen.search",            category = "Navigation"},
@@ -1384,6 +1430,9 @@ init_menus_and_actions :: proc(app: ^Desktop_App) {
 		{name = "awen.custom_emoji",      category = "Workspace"},
 		// #32 Channel Details
 		{name = "awen.channel_details",   category = "Channel"},
+		// #33 Status & Reminders
+		{name = "awen.status_picker",     category = "Account"},
+		{name = "awen.reminders",         category = "Navigation"},
 	}
 	app.key_contexts = {
 		{id = ID_COMPOSER_FIELD, name = "composer"},
@@ -1527,6 +1576,10 @@ main :: proc() {
 		// #32 Channel Details
 		ID_CH_DET_NAME_FLD,
 		ID_CH_DET_TOPIC_FLD,
+		// #33 Status & Reminders
+		ID_STATUS_EMOJI_FLD,
+		ID_STATUS_TEXT_FLD,
+		ID_REM_TEXT_FLD,
 	}
 	app.multiline_targets = {ID_COMPOSER_FIELD, ID_THREAD_FIELD}
 	app.field_styles = {
@@ -1546,6 +1599,10 @@ main :: proc() {
 		// #32 Channel Details
 		{id = ID_CH_DET_NAME_FLD,   font_size = 13},
 		{id = ID_CH_DET_TOPIC_FLD,  font_size = 13},
+		// #33 Status & Reminders
+		{id = ID_STATUS_EMOJI_FLD,  font_size = 14},
+		{id = ID_STATUS_TEXT_FLD,   font_size = 13},
+		{id = ID_REM_TEXT_FLD,      font_size = 13},
 	}
 	app.placeholders = {
 		{id = ID_SIGNIN_SERVER_FLD, text = "https://chat.visioffice.app"},
@@ -1564,6 +1621,10 @@ main :: proc() {
 		// #32 Channel Details
 		{id = ID_CH_DET_NAME_FLD,   text = "channel-name"},
 		{id = ID_CH_DET_TOPIC_FLD,  text = "Add a channel topic…"},
+		// #33 Status & Reminders
+		{id = ID_STATUS_EMOJI_FLD,  text = "😀"},
+		{id = ID_STATUS_TEXT_FLD,   text = "In a meeting, Deep focus…"},
+		{id = ID_REM_TEXT_FLD,      text = "Follow up on deploy…"},
 	}
 	app.url_schemes = {URL_SCHEME}
 

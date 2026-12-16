@@ -100,9 +100,17 @@ api_set_dnd :: proc(
 ) {
 	payload: string
 	if minutes > 0 {
-		payload = fmt.tprintf(`{"minutes":%d}`, minutes)
+		Mins_Body :: struct {
+			minutes: int `json:"minutes"`,
+		}
+		raw, _ := json.marshal(Mins_Body{minutes = minutes}, allocator = context.temp_allocator)
+		payload = string(raw)
 	} else {
-		payload = fmt.tprintf(`{"dnd_until":%d}`, dnd_until)
+		Until_Body :: struct {
+			dnd_until: i64 `json:"dnd_until"`,
+		}
+		raw, _ := json.marshal(Until_Body{dnd_until = dnd_until}, allocator = context.temp_allocator)
+		payload = string(raw)
 	}
 	url := fmt.tprintf("%s/v1/me/dnd", c.base_url)
 	resp := httpclient.patch(url, payload, api_headers(c, has_body = true), 10, context.temp_allocator)
@@ -352,6 +360,16 @@ api_list_reminders :: proc(c: ^API_Client, allocator := context.allocator) -> (i
 		return nil, "failed to decode reminders"
 	}
 	return w.reminders, ""
+}
+
+// #33 Status & Reminders
+api_delete_reminder :: proc(c: ^API_Client, reminder_id: string) -> string {
+	url := fmt.tprintf("%s/v1/me/reminders/%s", c.base_url, reminder_id)
+	resp := httpclient.del(url, api_headers(c), 10, context.temp_allocator)
+	if resp.err != "" || resp.status != 200 {
+		return api_error_message(resp, context.temp_allocator)
+	}
+	return ""
 }
 
 api_schedule_message :: proc(

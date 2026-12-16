@@ -34,7 +34,8 @@ TRAY_ICON_SZ  :: 24
 
 // Fixed capacities for Dagda's borrowed App slices (host-thread refreshed in build_canvas).
 MAX_RAIL_WORKSPACES         :: 9
-NUM_UI_ICONS                :: 8
+// #33 Status & Reminders
+NUM_UI_ICONS                :: 9
 MAX_TOOLTIPS                :: 24
 MAX_ADMIN_AGENTS            :: 16
 MAX_DM_PICKER_ROWS          :: 32
@@ -328,6 +329,9 @@ Right_Panel_Mode :: enum {
 	New_DM,
 	// #32 Channel Details
 	Channel_Details,
+	// #33 Status & Reminders
+	Status,
+	Reminders,
 }
 
 // #36 Admin Tabs & Custom Emoji
@@ -386,6 +390,9 @@ Net_Job_Kind :: enum {
 	Add_Channel_Member,
 	Remove_Channel_Member,
 	Create_Reminder,
+	// #33 Status & Reminders
+	Load_Reminders_List,
+	Delete_Reminder,
 	Create_Agent,
 	Revoke_Actor,
 	Rename_Workspace,
@@ -708,6 +715,8 @@ Desktop_App :: struct {
 	admin_ext:                 Admin_Ext_State,
 	// #32 Channel Details
 	ch_det:                    Channel_Details_State,
+	// #33 Status & Reminders
+	sr:                        Status_Reminders_State,
 
 	// Sidebar channel lookup (slot index -> channel ID).
 	sidebar_ch_ids:         [MAX_SIDEBAR_CHANNELS]string,
@@ -788,14 +797,14 @@ Desktop_App :: struct {
 	graphics:          [MAX_GRAPHICS]sdlhost.Graphic,
 	label_styles:      [MAX_LABEL_STYLES]dagda.Label_Style_Entry,
 	button_styles:     [MAX_BUTTON_STYLES]dagda.Button_Style_Entry,
-	// #36 Admin Tabs & Custom Emoji (+1 field) + #32 Channel Details (+2 fields)
-	editable_targets:  [14]dagda.Object_Id,
+	// #36 (+1) + #32 (+2) + #33 (+3) editable fields
+	editable_targets:  [17]dagda.Object_Id,
 	multiline_targets: [2]dagda.Object_Id,
 	wrap_targets:      [MAX_WRAP]dagda.Object_Id,
 	selectable_targets:[MAX_SELECTABLE]dagda.Object_Id,
-	field_styles:      [14]dagda.Field_Style,
+	field_styles:      [17]dagda.Field_Style,
 	masked_fields:     [1]dagda.Masked_Field,
-	placeholders:      [14]sdlhost.Text_Placeholder,
+	placeholders:      [17]sdlhost.Text_Placeholder,
 	text_links:        [MAX_TEXT_LINKS]dagda.Text_Link,
 	styled_texts:      [MAX_STYLED_TEXTS]dagda.Styled_Text_Entry,
 	popovers:          [4]dagda.Popover,
@@ -816,9 +825,9 @@ Desktop_App :: struct {
 	tray_unread_rgba:  [TRAY_ICON_SZ * TRAY_ICON_SZ * 4]u8,
 	url_schemes:       [1]string,
 	menus_hidden:      bool,
-	// #36 Admin Tabs & Custom Emoji (+3 actions) + #32 Channel Details (+1 action)
-	actions:           [32]dagda.Named_Action,
-	palette_info:      [32]sdlhost.Palette_Action_Info,
+	// #36 (+3) + #32 (+1) + #33 (+2) palette actions
+	actions:           [34]dagda.Named_Action,
+	palette_info:      [34]sdlhost.Palette_Action_Info,
 	key_contexts:      [1]sdlhost.Key_Context,
 	palette_modes:     [3]sdlhost.Palette_Mode,
 	palette_rows:      [MAX_PALETTE_ROWS]sdlhost.Palette_Row,

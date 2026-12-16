@@ -14,6 +14,8 @@ IMG_ICON_LOCK     :: u64(5)
 IMG_ICON_CHEVRON  :: u64(6)
 IMG_ICON_PLUS     :: u64(7)
 IMG_ICON_BOT      :: u64(8)
+// #33 Status & Reminders
+IMG_ICON_CLOCK    :: u64(9)
 
 // Clean filled/stroked 20x20 Lucide-style SVGs rasterized and tinted by Dagda's SVG engine.
 @(private = "file")
@@ -69,6 +71,13 @@ SVG_BOT_STR :: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" widt
 	`<path fill="none" stroke="#ffffff" stroke-width="2.1" stroke-linecap="round" d="M15 13v2"/>` +
 	`</svg>`
 
+// #33 Status & Reminders
+@(private = "file")
+SVG_CLOCK_STR :: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24">` +
+	`<circle fill="none" stroke="#ffffff" stroke-width="2.1" cx="12" cy="12" r="9"/>` +
+	`<path fill="none" stroke="#ffffff" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" d="M12 7v5l3 2"/>` +
+	`</svg>`
+
 // Populates the reserved trailing slots of app.dagda_images with monochrome SVG icons.
 register_ui_svg_icons :: proc(app: ^Desktop_App) {
 	base := MAX_CACHED_IMAGES
@@ -80,6 +89,8 @@ register_ui_svg_icons :: proc(app: ^Desktop_App) {
 	app.dagda_images[base + 5] = {id = IMG_ICON_CHEVRON,  format = .SVG, bytes = transmute([]byte)string(SVG_CHEVRON_STR)}
 	app.dagda_images[base + 6] = {id = IMG_ICON_PLUS,     format = .SVG, bytes = transmute([]byte)string(SVG_PLUS_STR)}
 	app.dagda_images[base + 7] = {id = IMG_ICON_BOT,      format = .SVG, bytes = transmute([]byte)string(SVG_BOT_STR)}
+	// #33 Status & Reminders
+	app.dagda_images[base + 8] = {id = IMG_ICON_CLOCK,    format = .SVG, bytes = transmute([]byte)string(SVG_CLOCK_STR)}
 }
 
 // Emits a crisp monochrome tinted SVG icon element (non-interactive; safe to layer over buttons).
