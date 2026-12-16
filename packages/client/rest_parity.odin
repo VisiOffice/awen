@@ -380,6 +380,37 @@ api_schedule_message :: proc(
 	return sm, ""
 }
 
+api_list_scheduled_messages :: proc(
+	c: ^API_Client,
+	allocator := context.allocator,
+) -> (
+	items: []protocol.Scheduled_Message,
+	err: string,
+) {
+	url := fmt.tprintf("%s/v1/me/scheduled", c.base_url)
+	resp := httpclient.get(url, api_headers(c), 10, context.temp_allocator)
+	if resp.err != "" || resp.status != 200 {
+		return nil, api_error_message(resp, context.temp_allocator)
+	}
+	Wrap :: struct {
+		scheduled_messages: []protocol.Scheduled_Message `json:"scheduled_messages"`,
+	}
+	w: Wrap
+	if uerr := json.unmarshal(transmute([]byte)resp.body, &w, allocator = allocator); uerr != nil {
+		return nil, "failed to decode scheduled messages"
+	}
+	return w.scheduled_messages, ""
+}
+
+api_cancel_scheduled_message :: proc(c: ^API_Client, scheduled_id: string) -> string {
+	url := fmt.tprintf("%s/v1/me/scheduled/%s", c.base_url, scheduled_id)
+	resp := httpclient.del(url, api_headers(c), 10, context.temp_allocator)
+	if resp.err != "" || resp.status != 200 {
+		return api_error_message(resp, context.temp_allocator)
+	}
+	return ""
+}
+
 Agent_Create_Response :: struct {
 	actor: protocol.Actor `json:"actor"`,
 	token: string         `json:"token"`,

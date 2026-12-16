@@ -1041,5 +1041,15 @@ process_net_job :: proc(app: ^Desktop_App, job: ^Net_Job) {
 		sync.mutex_unlock(&app.job_mu)
 		set_status_banner(app, "Signed out")
 		_ = sdlhost.request_rebuild(app.rebuild_handle)
+
+	// #34 Search, Schedule, Forward & Drafts
+	case .Load_Scheduled_List:
+		worker_load_scheduled_list(app)
+	case .Schedule_Message:
+		worker_schedule_message(app, job.str1, job.str2, job.num)
+	case .Cancel_Scheduled_Message:
+		worker_cancel_scheduled_message(app, job.str1)
+	case .Forward_Message:
+		worker_forward_message(app, job.str1, job.str2, job.str3)
 	}
 }
