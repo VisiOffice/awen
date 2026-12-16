@@ -287,3 +287,17 @@ class AwenClient:
             act_as=agent_id,
             json_body=payload,
         )
+
+    async def request_write_token(
+        self,
+        agent_id: str,
+        trigger_id: str,
+        scope: str,
+    ) -> dict[str, Any]:
+        """Request a short-lived VisiWrite bearer token for `trigger_id` and `scope` (#81)."""
+        return await self._request(
+            "POST",
+            "/v1/runtime/write-token",
+            act_as=agent_id,
+            json_body={"trigger_id": trigger_id, "scope": scope},
+        )
