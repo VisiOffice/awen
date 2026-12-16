@@ -106,14 +106,10 @@ add_button :: proc(
 	}
 }
 
+// Preferences Modal: local timezone + 12h/24h formatting
 @(private = "file")
-format_unix_hhmm :: proc(buf: []u8, ts: i64) -> string {
-	if ts <= 0 {
-		return ""
-	}
-	t := time.unix(ts, 0)
-	h, m, _ := time.clock_from_time(t)
-	return fmt.bprintf(buf, "%02d:%02d", h, m)
+format_unix_hhmm :: proc(buf: []u8, ts: i64, time_fmt := Prefs_Time_Format.Hour_12) -> string {
+	return format_unix_local_time(buf, ts, time_fmt)
 }
 
 @(private = "file")
@@ -179,9 +175,11 @@ snapshot_timeline :: proc(app: ^Desktop_App) -> (active_ch: protocol.Channel, ha
 	has_more = app.client_state.has_more_by_channel[cid]
 	div_watermark, has_div := app.client_state.channel_unread_divider_seq[cid]
 
+	// Preferences Modal: honor Display names vs @handles
+	name_mode := prefs_name_display(app)
 	actor_names := make(map[string]string, len(app.client_state.actors) + 1, context.temp_allocator)
 	for a in app.client_state.actors {
-		actor_names[a.id] = a.display_name if a.display_name != "" else a.handle
+		actor_names[a.id] = format_actor_label_for_prefs(name_mode, a.display_name, a.handle, context.temp_allocator)
 	}
 
 	pinned_set := make(map[string]bool, 16, context.temp_allocator)
@@ -311,6 +309,23 @@ vlist_measure_row :: proc(data: rawptr, row_index: int, id: dagda.Object_Id) -> 
 	row_w := max(main_w - 32, 220)
 	content_w := max(row_w - 60 - 16, 160)
 	is_own := app.client_state.me.id != "" && item.msg.author_id == app.client_state.me.id
+	date_h: f32 = len(item.date_label) > 0 ? DATE_DIV_H : 0
+	div_h: f32 = item.show_unread_divider ? UNREAD_DIV_H : 0
+	unfurl_h: f32 = (prefs_show_link_previews(app) && len(item.msg.unfurls) > 0) ? 54 : 0
+	footer_h: f32 = (item.msg.reply_count > 0 || item.rx_count > 0) ? 30 : 0
+
+	// Preferences Modal: Compact single-line Slack density measurement
+	if prefs_density(app) == .Compact {
+		_, author_x, _, _, c_body_w := compact_row_geometry(item.author, row_w, prefs_time_format(app), is_own)
+		c_sub_w := max(row_w - author_x - 16, 160)
+		vis_h: f32 = 21
+		if strings.trim_space(item.msg.body) != "" || len(item.msg.attachments) == 0 {
+			vis_h = measure_compact_body_height(app, item.msg.body, c_body_w)
+		}
+		att_h := measure_attachments_height(app, item.msg.attachments, c_sub_w)
+		return clamp(6 + vis_h + att_h + unfurl_h + footer_h + 6, 30, 1600) + date_h + div_h, true
+	}
+
 	// #34 Search, Schedule, Forward & Drafts
 	measure_w := item.grouped ? max(row_w - 60 - message_actions_reserve(row_w, is_own), 140) : content_w
 
@@ -322,10 +337,6 @@ vlist_measure_row :: proc(data: rawptr, row_index: int, id: dagda.Object_Id) -> 
 
 	next_is_grouped := row_index + 1 < len(app.timeline_items) && app.timeline_items[row_index + 1].grouped
 	att_h := measure_attachments_height(app, item.msg.attachments, content_w)
-	unfurl_h: f32 = len(item.msg.unfurls) > 0 ? 54 : 0
-	footer_h: f32 = (item.msg.reply_count > 0 || item.rx_count > 0) ? 30 : 0
-	date_h: f32 = len(item.date_label) > 0 ? DATE_DIV_H : 0
-	div_h: f32 = item.show_unread_divider ? UNREAD_DIV_H : 0
 	hdr_h: f32 = item.grouped ? 4 : 32
 	pad_b: f32 = next_is_grouped ? 4 : (item.grouped ? 8 : 14)
 	min_h: f32 = item.grouped ? 30 : (next_is_grouped ? 60 : 72)
@@ -383,7 +394,10 @@ sync_host_notifications_and_tray :: proc(app: ^Desktop_App) {
 				title = notif_title != "" ? notif_title : "Awen",
 				body  = notif_body,
 			})
-			_ = sdlhost.request_attention(.Briefly)
+			// Preferences Modal: honor "Flash taskbar / bounce dock on mentions"
+			if prefs_flash_on_mention(app) {
+				_ = sdlhost.request_attention(.Briefly)
+			}
 		}
 	}
 }
@@ -583,9 +597,10 @@ build_right_panel :: proc(app: ^Desktop_App, c: ^Builder_Cursor, x, y, w, h: f32
 		sync.mutex_lock(&app.client_state.mu)
 		root_id := app.client_state.active_thread_root_id
 		cid := app.client_state.active_channel_id
+		name_mode := prefs_name_display(app)
 		actor_names := make(map[string]string, len(app.client_state.actors) + 1, context.temp_allocator)
 		for a in app.client_state.actors {
-			actor_names[a.id] = a.display_name if a.display_name != "" else a.handle
+			actor_names[a.id] = format_actor_label_for_prefs(name_mode, a.display_name, a.handle, context.temp_allocator)
 		}
 
 		// Show parent root message context card at top of Thread panel.
@@ -782,6 +797,8 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 	app.inline_target_n = 0
 	app.sidebar_ch_count = 0
 	app.att_click_count = 0
+	// Preferences Modal: reset per-frame mention handle string pool
+	app.prefs.mention_handle_n = 0
 
 	tip_n := 0
 	defer {
@@ -832,6 +849,10 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 		app.popovers[3] = {}
 		app.scroll_containers[0] = {}
 		build_signin_screen(app, &c, win, top_y)
+		// Preferences Modal: render LAST so overlay sits on top even on sign-in screen
+		if app.prefs.open {
+			build_preferences_modal(app, &c, win, top_y)
+		}
 		return {size = win, elements = app.elements[:c.el_n]}
 	}
 
@@ -1225,7 +1246,7 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 		me_dot_col := t.amber_star if me_dnd_active else t.online_green
 		add_rect(app, &c, ID_ME_DOT, "sidebar.me_dot", {side_x + 39, me_y + 31, 10, 10}, me_dot_col, me_card_bg, 2, 5)
 		clear_col := dagda.Color{0, 0, 0, 0}
-		add_button(app, &c, ID_ME_NAME, "sidebar.me_name", me_name_s, {side_x + 56, me_y + 6, side_w - 74, 20}, {
+		add_button(app, &c, ID_ME_NAME, "sidebar.me_name", me_name_s, {side_x + 56, me_y + 6, side_w - 102, 20}, {
 			fill          = clear_col,
 			hover         = clear_col,
 			border        = clear_col,
@@ -1235,7 +1256,7 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 			align         = .Left,
 			inset         = 0,
 		})
-		add_button(app, &c, ID_ME_STATUS, "sidebar.me_status", me_stat_s, {side_x + 56, me_y + 26, side_w - 74, 18}, {
+		add_button(app, &c, ID_ME_STATUS, "sidebar.me_status", me_stat_s, {side_x + 56, me_y + 26, side_w - 102, 18}, {
 			fill          = clear_col,
 			hover         = clear_col,
 			border        = clear_col,
@@ -1245,6 +1266,26 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 			align         = .Left,
 			inset         = 0,
 		})
+		// Preferences Modal: crisp monochrome SVG gear icon drawn FIRST, then transparent
+		// clickable .Button ON TOP (per Dagda hit-testing: never draw .Image/.Label over .Button).
+		gear_x := side_x + side_w - 40
+		gear_y := me_y + 12
+		add_svg_icon(app, &c, ID_PREFS_ME_GEAR_ICON, "sidebar.preferences_icon", IMG_ICON_GEAR, {gear_x + 5, gear_y + 5, 16, 16}, app.prefs.open ? t.accent_hover : t.text_secondary)
+		gear_hover := dagda.Color{255, 255, 255, 20} if t.is_dark else dagda.Color{15, 23, 42, 16}
+		gear_fill := dagda.Color{99, 102, 241, 44} if app.prefs.open else clear_col
+		add_button(app, &c, ID_PREFS_ME_GEAR_BTN, "sidebar.preferences_btn", "", {gear_x, gear_y, 26, 26}, {
+			fill          = gear_fill,
+			hover         = gear_hover,
+			border        = app.prefs.open ? t.accent : clear_col,
+			text          = clear_col,
+			corner_radius = 6,
+			font_size     = 12,
+			align         = .Center,
+		})
+		if tip_n < MAX_TOOLTIPS {
+			app.tooltips[tip_n] = {id = ID_PREFS_ME_GEAR_BTN, text = "Preferences (⌘,)" when ODIN_OS == .Darwin else "Preferences (Ctrl+,)"}
+			tip_n += 1
+		}
 	}
 
 	// 2. Active channel snapshot & header.
@@ -1260,12 +1301,13 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 			my_id = strings.clone(app.client_state.me.id, context.temp_allocator)
 		}
 		if len(typer_ids) > 0 {
+			name_mode := prefs_name_display(app)
 			names := make([dynamic]string, 0, len(typer_ids), context.temp_allocator)
 			for tid in typer_ids {
 				tname := tid
 				for a in app.client_state.actors {
 					if a.id == tid {
-						tname = a.display_name if a.display_name != "" else a.handle
+						tname = format_actor_label_for_prefs(name_mode, a.display_name, a.handle, context.temp_allocator)
 						break
 					}
 				}
@@ -1381,12 +1423,13 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 		height = max(win.height - COMPOSER_H - edit_bar_h - pending_h - typing_h - tl_top - 10, 120),
 	}
 
+	is_compact_density := prefs_density(app) == .Compact
 	vspec := dagda.Virtual_List_Spec{
 		row_count            = len(app.timeline_items),
 		row_index_of         = vlist_row_index,
 		row_id_of            = vlist_row_id,
 		row_lookup_data      = app,
-		estimated_row_height = 88,
+		estimated_row_height = is_compact_density ? f32(32) : f32(88),
 		measure_row          = vlist_measure_row,
 		measure_data         = app,
 		pin_to_bottom        = true,
@@ -1514,24 +1557,66 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 		if item.is_pinned {
 			row_bg = t.is_dark ? dagda.Color{27, 29, 39, 255} : dagda.Color{254, 252, 243, 255}
 		}
-		min_row_h: f32 = item.grouped ? 32 : 64
+		min_row_h: f32 = is_compact_density ? 26 : (item.grouped ? 32 : 64)
 		add_rect(app, &c, row_id, "message.row", {0, msg_y, row_w, max(msg_h - 1, min_row_h)}, row_bg, radius = item.is_pinned ? 8 : 0)
 		append_scroll_child(app, &child_n, row_id)
 
 		if item.is_pinned {
-			add_rect(app, &c, pin_stripe_id, "message.pin_stripe", {0, msg_y + 6, 3, max(msg_h - 14, 40)}, t.amber_star, radius = 2)
+			add_rect(app, &c, pin_stripe_id, "message.pin_stripe", {0, msg_y + 4, 3, max(msg_h - 10, 20)}, t.amber_star, radius = 2)
 			append_scroll_child(app, &child_n, pin_stripe_id)
 		}
 
+		time_fmt := prefs_time_format(app)
+		ts_tmp: [24]u8
+		ts_str := format_unix_hhmm(ts_tmp[:], item.msg.created_at, time_fmt)
+
 		content_x: f32 = 60
 		content_w := max(row_w - content_x - 16, 160)
-		ts_tmp: [16]u8
-		ts_str := format_unix_hhmm(ts_tmp[:], item.msg.created_at)
+		compact_body_x: f32 = content_x
+		compact_body_w: f32 = content_w
 
-		if item.grouped {
+		if is_compact_density {
+			// Preferences Modal: Slack Compact single-line layout (timestamp  Author  body)
+			c_time_w, c_author_x, c_author_w, c_body_x, c_body_w := compact_row_geometry(item.author, row_w, time_fmt, is_own)
+			content_x = c_author_x
+			content_w = max(row_w - content_x - 16, 160)
+			compact_body_x = c_body_x
+			compact_body_w = c_body_w
+
+			meta_s := fmt.bprintf(rb.meta_buf[:], "%s", ts_str)
+			add_label(app, &c, meta_id, "message.compact_time", meta_s, {12, msg_y + 4, c_time_w, 20}, {
+				box = .None, color = t.text_muted, font_size = 11, align = .Left, valign = .Middle, inset = 0,
+			})
+			append_scroll_child(app, &child_n, meta_id)
+
+			author_disp := item.author
+			raw_aw := math.ceil(sdlhost.measure_text(author_disp, 13).width * 1.10) + 6
+			if raw_aw > c_author_w && len(author_disp) > 4 {
+				cut := max(int(c_author_w / 7.8), 4)
+				for cut > 3 {
+					cand := truncate_preview(author_disp, cut, context.temp_allocator)
+					cw := math.ceil(sdlhost.measure_text(cand, 13).width * 1.10) + 6
+					if cw <= c_author_w || cut <= 4 {
+						author_disp = cand
+						break
+					}
+					cut -= 1
+				}
+			}
+			author_s := fmt.bprintf(rb.author_buf[:], "%s", author_disp)
+			add_label(app, &c, author_id, "message.author", author_s, {c_author_x - 16, msg_y + 2, c_author_w + 32, 24}, {
+				box = .None, color = t.text_primary, font_size = 13, align = .Left, valign = .Middle, inset = 0,
+			}, rich = true)
+			append_scroll_child(app, &child_n, author_id)
+			if len(author_s) > 0 && c.styled_n < MAX_STYLED_TEXTS {
+				rb.author_span[0] = {start = 0, end = len(author_s), style = {bold = true, color = t.text_primary}}
+				app.styled_texts[c.styled_n] = {id = author_id, spans = rb.author_span[:]}
+				c.styled_n += 1
+			}
+		} else if item.grouped {
 			// Compact Slack-style grouped continuation row: muted left-gutter timestamp, no repeated avatar/author.
 			meta_s := fmt.bprintf(rb.meta_buf[:], "%s", ts_str)
-			add_label(app, &c, meta_id, "message.gutter_time", meta_s, {12, msg_y + 4, 40, 18}, {
+			add_label(app, &c, meta_id, "message.gutter_time", meta_s, {6, msg_y + 4, 48, 18}, {
 				box = .None, color = t.text_muted, font_size = 10, align = .Right, valign = .Middle, inset = 0,
 			})
 			append_scroll_child(app, &child_n, meta_id)
@@ -1539,7 +1624,7 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 			// 34x34 circular author avatar + overlapping online green dot.
 			av_x: f32 = 14
 			av_y := msg_y + 11
-			init_s := format_initials(rb.initials_buf[:], item.author)
+			init_s := format_initials(rb.initials_buf[:], strings.trim_prefix(item.author, "@"))
 			add_rect(app, &c, avatar_bg_id, "message.avatar", {av_x, av_y, 34, 34}, avatar_color_for_name(item.author), radius = 17)
 			append_scroll_child(app, &child_n, avatar_bg_id)
 			add_label(app, &c, avatar_txt_id, "message.initials", init_s, {av_x, av_y - 1, 34, 34}, {
@@ -1598,7 +1683,7 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 		}
 
 		// Quiet borderless message action pills at top-right (#34 includes compact Fwd & Link).
-		act_y := msg_y + (item.grouped ? f32(3) : f32(8))
+		act_y := msg_y + ((item.grouped || is_compact_density) ? f32(3) : f32(8))
 		tight_acts := row_w < 500
 		act_fs: f32 = tight_acts ? 10 : 11
 		ax := row_w - 10
@@ -1677,25 +1762,28 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 		// Rich Markdown-stripped selectable message body (#341, #342).
 		has_body := strings.trim_space(item.msg.body) != "" || len(item.msg.attachments) == 0
 		att_h := measure_attachments_height(app, item.msg.attachments, content_w)
-		has_unfurl := len(item.msg.unfurls) > 0
+		// Preferences Modal: honor "Show link previews (unfurls)"
+		has_unfurl := prefs_show_link_previews(app) && len(item.msg.unfurls) > 0
 		has_footer := item.msg.reply_count > 0 || item.rx_count > 0
 		unfurl_h: f32 = has_unfurl ? 54 : 0
 		footer_h: f32 = has_footer ? 30 : 0
 		next_is_grouped := row_idx + 1 < len(app.timeline_items) && app.timeline_items[row_idx + 1].grouped
-		hdr_h: f32 = item.grouped ? 4 : 32
-		pad_b: f32 = next_is_grouped ? 4 : (item.grouped ? 8 : 14)
-		// For grouped rows, leave room for the right-aligned action pills on line 1.
+		hdr_h: f32 = is_compact_density ? 6 : (item.grouped ? 4 : 32)
+		pad_b: f32 = is_compact_density ? 6 : (next_is_grouped ? 4 : (item.grouped ? 8 : 14))
+		// For grouped/compact rows, leave room for the right-aligned action pills on line 1.
 		// #34 Search, Schedule, Forward & Drafts
-		body_w := item.grouped ? max(row_w - content_x - message_actions_reserve(row_w, is_own), 140) : content_w
-		vis_h := has_body ? max(msg_h - hdr_h - att_h - unfurl_h - footer_h - pad_b, 24) : f32(0)
+		body_x := is_compact_density ? compact_body_x : content_x
+		body_w := is_compact_density ? compact_body_w : (item.grouped ? max(row_w - content_x - message_actions_reserve(row_w, is_own), 140) : content_w)
+		body_fs: f32 = is_compact_density ? 13 : 15
+		vis_h := has_body ? max(msg_h - hdr_h - att_h - unfurl_h - footer_h - pad_b, is_compact_density ? f32(20) : f32(24)) : f32(0)
 
 		cur_sub_y := msg_y + hdr_h
 		if has_body {
 			body_s := format_and_parse_message_body(app, body_id, item.msg.body, rb, &c.link_n)
 			body_h := vis_h + 24
 
-			add_label(app, &c, body_id, "message.body", body_s, {content_x - 16, msg_y + hdr_h - 12, body_w + 32, body_h}, {
-				box = .None, color = t.text_primary, font_size = 15, align = .Left, valign = .Top, inset = 0,
+			add_label(app, &c, body_id, "message.body", body_s, {body_x - 16, msg_y + hdr_h - 12, body_w + 32, body_h}, {
+				box = .None, color = t.text_primary, font_size = body_fs, align = .Left, valign = .Top, inset = 0,
 			}, rich = true)
 			append_scroll_child(app, &child_n, body_id)
 			if c.sel_n < MAX_SELECTABLE {
@@ -1710,7 +1798,7 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 				app.styled_texts[c.styled_n] = {id = body_id, spans = rb.spans[:rb.span_count]}
 				c.styled_n += 1
 			}
-			cur_sub_y = msg_y + hdr_h + vis_h + 4
+			cur_sub_y = msg_y + hdr_h + vis_h + (is_compact_density ? f32(2) : f32(4))
 		}
 
 		// Inline image previews & clickable file attachment chips.
@@ -2034,6 +2122,14 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 		app.ws_pop_items[item_n] = ID_WS_POP_INVITE;      item_n += 1
 		py += row_h
 
+		// Preferences Modal
+		add_label(app, &c, ID_PREFS_WS_POP_ITEM, "workspace.action_preferences", "Preferences…", {pad, py, pop_w - 2 * pad, row_h}, {
+			box = .None, color = t.text_primary, font_size = 13, align = .Left, valign = .Middle, inset = 10,
+		})
+		app.ws_pop_content[content_n] = ID_PREFS_WS_POP_ITEM; content_n += 1
+		app.ws_pop_items[item_n] = ID_PREFS_WS_POP_ITEM;      item_n += 1
+		py += row_h
+
 		app.popovers[2] = {
 			info      = {id = ID_WS_POP, role = "sidebar.workspace_picker"},
 			anchor    = .Element,
@@ -2053,6 +2149,11 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 	// 6. Optional Right Panel.
 	if app.right_panel != .None {
 		build_right_panel(app, &c, main_x + main_w, top_y, right_w, content_h)
+	}
+
+	// 7. Preferences Modal (rendered LAST so scrim + card sit on top and intercept pointer clicks cleanly).
+	if app.prefs.open {
+		build_preferences_modal(app, &c, win, top_y)
 	}
 
 	return {size = win, elements = app.elements[:c.el_n]}

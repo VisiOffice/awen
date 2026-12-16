@@ -262,35 +262,46 @@ build_composer_formatting_strip :: proc(
 	bx := main_x + 16
 	by := comp_y + 64
 	bh: f32 = 22
-	btn_style := dagda.Button_Style{
-		fill          = t.bg_header,
-		hover         = t.bg_hover,
-		border        = t.bg_header,
-		text          = t.text_secondary,
-		corner_radius = 5,
-		font_size     = 12,
-		align         = .Center,
-	}
-
-	for sp in specs {
-		add_button(app, c, sp.id, sp.role, sp.label, {bx, by, sp.w, bh}, btn_style)
-		if tip_n^ < MAX_TOOLTIPS {
-			tip_s := fmt.bprintf(app.tooltip_bufs[tip_n^][:], "%s", sp.tip)
-			app.tooltips[tip_n^] = {id = sp.id, text = tip_s}
-			tip_n^ += 1
+	hint_x := main_x + 16
+	// Preferences Modal: honor "Show composer formatting toolbar"
+	if prefs_show_fmt_toolbar(app) {
+		btn_style := dagda.Button_Style{
+			fill          = t.bg_header,
+			hover         = t.bg_hover,
+			border        = t.bg_header,
+			text          = t.text_secondary,
+			corner_radius = 5,
+			font_size     = 12,
+			align         = .Center,
 		}
-		bx += sp.w + 3
+
+		for sp in specs {
+			add_button(app, c, sp.id, sp.role, sp.label, {bx, by, sp.w, bh}, btn_style)
+			if tip_n^ < MAX_TOOLTIPS {
+				tip_s := fmt.bprintf(app.tooltip_bufs[tip_n^][:], "%s", sp.tip)
+				app.tooltips[tip_n^] = {id = sp.id, text = tip_s}
+				tip_n^ += 1
+			}
+			bx += sp.w + 3
+		}
+
+		// Subtle 1px divider between formatting strip and hint text.
+		sep_x := bx + 4
+		add_rect(app, c, ID_FMT_SEP, "composer.fmt_sep", {sep_x, by + 4, 1, 14}, t.border)
+		hint_x = sep_x + 10
 	}
 
-	// Subtle 1px divider between formatting strip and hint text.
-	sep_x := bx + 4
-	add_rect(app, c, ID_FMT_SEP, "composer.fmt_sep", {sep_x, by + 4, 1, 14}, t.border)
-
-	hint_x := sep_x + 10
 	hint_w := max(main_x + main_w - 16 - hint_x, 80)
 	hint_txt: string
+	enter_sends := prefs_enter_sends(app)
 	if is_editing {
-		hint_txt = "Enter save · Shift+Enter newline · Esc cancel"
+		hint_txt = "Enter save · Shift+Enter newline · Esc cancel" if enter_sends else ("⌘Enter save · Enter newline · Esc cancel" when ODIN_OS == .Darwin else "Ctrl+Enter save · Enter newline · Esc cancel")
+	} else if !enter_sends {
+		if hint_w >= 390 {
+			hint_txt = "⌘Enter send · Enter newline · ⌘U attach · ⌘/ shortcuts" when ODIN_OS == .Darwin else "Ctrl+Enter send · Enter newline · Ctrl+U attach · Ctrl+/ shortcuts"
+		} else {
+			hint_txt = "⌘Enter send · Enter newline" when ODIN_OS == .Darwin else "Ctrl+Enter send · Enter newline"
+		}
 	} else if hint_w >= 390 {
 		hint_txt = "Enter send · Shift+Enter newline · ⌘U attach · ⌘/ shortcuts" when ODIN_OS == .Darwin else "Enter send · Shift+Enter newline · Ctrl+U attach · Ctrl+/ shortcuts"
 	} else {

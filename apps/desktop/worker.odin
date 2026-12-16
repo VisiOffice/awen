@@ -174,7 +174,8 @@ connect_and_load_workspace :: proc(app: ^Desktop_App, server_url, token, workspa
 	sync.mutex_unlock(&app.client_state.mu)
 
 	if first_ch != "" {
-		_ = client.state_select_channel(&app.client_state, &app.api, first_ch)
+		// Preferences Modal: honor Mark as Read preference on channel selection
+		_ = client.state_select_channel(&app.client_state, &app.api, first_ch, mark_read = prefs_mark_read_immediately(app))
 	}
 
 	// Start live RFC 6455 WebSocket stream.
@@ -333,7 +334,8 @@ process_net_job :: proc(app: ^Desktop_App, job: ^Net_Job) {
 		}
 
 	case .Select_Channel:
-		if err := client.state_select_channel(&app.client_state, &app.api, job.str1); err != "" {
+		// Preferences Modal: honor Mark as Read preference on channel selection
+		if err := client.state_select_channel(&app.client_state, &app.api, job.str1, mark_read = prefs_mark_read_immediately(app)); err != "" {
 			set_status_banner(app, "Failed to load channel: %s", err)
 		} else {
 			set_status_banner(app, "")

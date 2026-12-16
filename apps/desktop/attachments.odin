@@ -673,7 +673,8 @@ att_cache_get_or_request :: proc(app: ^Desktop_App, att: protocol.Attachment) ->
 // Computes exact preview box dimensions (w, h) for an attachment, shared by
 // vlist_measure_row and build_canvas so virtualized rows never clip or overlap.
 att_preview_size :: proc(app: ^Desktop_App, att: protocol.Attachment, max_w: f32) -> (w: f32, h: f32) {
-	if !is_image_mime(att.mime_type) {
+	// Preferences Modal: honor "Show inline image previews"
+	if !prefs_show_image_previews(app) || !is_image_mime(att.mime_type) {
 		return min(max_w, 340), ATT_CHIP_H
 	}
 
@@ -752,7 +753,8 @@ build_message_attachments :: proc(
 
 		pw, ph := att_preview_size(app, att, content_w)
 
-		if is_image_mime(att.mime_type) {
+		// Preferences Modal: honor "Show inline image previews"
+		if prefs_show_image_previews(app) && is_image_mime(att.mime_type) {
 			st, dagda_id := att_cache_get_or_request(app, att)
 			if st == .Ready && dagda_id != 0 {
 				// Crisp smooth-scaled rounded image preview via Dagda v0.18 .Image element.

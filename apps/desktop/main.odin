@@ -54,10 +54,13 @@ AWEN_KEYMAP :: `{"bindings": [
 	{"keys": "primary-shift-x", "context": "composer", "action": "awen.fmt_strike"},
 	{"keys": "primary-shift-c", "context": "composer", "action": "awen.fmt_code"},
 	{"keys": "enter",           "context": "composer", "action": "awen.send_message"},
+	{"keys": "primary-enter",   "context": "composer", "action": "awen.send_message", "arg": "force"},
 	{"keys": "enter",           "context": "thread_composer", "action": "awen.send_thread_reply"},
+	{"keys": "primary-enter",   "context": "thread_composer", "action": "awen.send_thread_reply", "arg": "force"},
 	{"keys": "alt-shift-up",    "action": "awen.prev_unread_channel"},
 	{"keys": "alt-shift-down",  "action": "awen.next_unread_channel"},
-	{"keys": "shift-escape",    "action": "awen.mark_all_read"}
+	{"keys": "shift-escape",    "action": "awen.mark_all_read"},
+	{"keys": "primary-comma",   "action": "awen.preferences"}
 ]}`
 
 @(private = "file")
@@ -110,7 +113,7 @@ build_awen_tray_icon :: proc(dst: []u8, bg, glyph, badge: dagda.Color, show_badg
 	}
 }
 
-@(private = "file")
+// Preferences Modal: package-visible so preferences.odin can apply Dark/Light/System immediately.
 apply_scheme :: proc(app: ^Desktop_App, scheme: controls.Scheme) {
 	app.theme = scheme == .Dark ? awen_dark_theme() : awen_light_theme()
 	app.tokens = controls.tokens(scheme)
@@ -349,6 +352,11 @@ on_handle :: proc(ud: rawptr, id: dagda.Object_Id, action: dagda.Action) -> bool
 	}
 	app := (^Desktop_App)(ud)
 
+	// Preferences Modal: handle modal controls & triggers first so overlay clicks never leak.
+	if handle_preferences_click(app, id) {
+		return true
+	}
+
 	switch id {
 	case ID_SIGNIN_REVEAL_BTN:
 		app.token_revealed = !app.token_revealed
@@ -563,6 +571,9 @@ on_handle :: proc(ud: rawptr, id: dagda.Object_Id, action: dagda.Action) -> bool
 		return true
 	case ID_MENU_MUTE:
 		app.muted_global = !app.muted_global
+		// Preferences Modal: keep mute toggle in sync & persist
+		app.prefs.data.mute_all_notifs = app.muted_global
+		_ = save_preferences_to_disk(app)
 		return true
 	case ID_MENU_SIGNOUT:
 		_ = cancel_editing_message(app, focus_composer = false)
@@ -910,6 +921,13 @@ on_action :: proc(ud: rawptr, inv: sdlhost.Action_Invocation) -> bool {
 		return true
 	case "awen.toggle_menubar":
 		app.menus_hidden = !app.menus_hidden
+		// Preferences Modal: keep menu bar toggle in sync & persist
+		app.prefs.data.show_menu_bar = !app.menus_hidden
+		_ = save_preferences_to_disk(app)
+		return true
+	// Preferences Modal
+	case "awen.preferences":
+		toggle_preferences_modal(app)
 		return true
 	case "awen.prev_channel":
 		return step_channel(app, -1)
@@ -941,7 +959,15 @@ on_action :: proc(ud: rawptr, inv: sdlhost.Action_Invocation) -> bool {
 	case "awen.edit_last_message":
 		return edit_last_own_message(app)
 	case "awen.cancel_edit":
-		return cancel_editing_message(app)
+		// Preferences Modal: Esc closes modal first, then cancels edit, else marks channel read.
+		if app.prefs.open {
+			close_preferences_modal(app)
+			return true
+		}
+		if cancel_editing_message(app) {
+			return true
+		}
+		return mark_active_channel_read(app)
 	case "awen.switch_ws_1": return switch_workspace_by_index(app, 0)
 	case "awen.switch_ws_2": return switch_workspace_by_index(app, 1)
 	case "awen.switch_ws_3": return switch_workspace_by_index(app, 2)
@@ -965,12 +991,19 @@ on_action :: proc(ud: rawptr, inv: sdlhost.Action_Invocation) -> bool {
 	case "awen.fmt_bullet":
 		return apply_composer_format(app, .Bullet)
 	case "awen.send_message":
+		// Preferences Modal: honor "Enter sends message" (Ctrl/Cmd+Enter passes arg="force").
+		if inv.arg != "force" && !prefs_enter_sends(app) {
+			return insert_composer_newline(app)
+		}
 		if app.ac_count == 0 && submit_composer(app) {
 			_ = sdlhost.request_text_selection(ID_COMPOSER_FIELD, 0, 0)
 			return true
 		}
 		return false
 	case "awen.send_thread_reply":
+		if inv.arg != "force" && !prefs_enter_sends(app) {
+			return insert_thread_newline(app)
+		}
 		if submit_thread_reply(app) {
 			_ = sdlhost.request_text_selection(ID_THREAD_FIELD, 0, 0)
 			return true
@@ -1018,7 +1051,15 @@ on_key :: proc(ud: rawptr, key: sdlhost.Key, mods: sdlhost.Key_Mods, repeat: boo
 	case .Up:
 		return edit_last_own_message(app)
 	case .Escape:
-		return cancel_editing_message(app)
+		// Preferences Modal
+		if app.prefs.open {
+			close_preferences_modal(app)
+			return true
+		}
+		if cancel_editing_message(app) {
+			return true
+		}
+		return mark_active_channel_read(app)
 	}
 	return false
 }
@@ -1283,6 +1324,11 @@ on_popover :: proc(ud: rawptr, ev: sdlhost.Popover_Event) -> bool {
 				open_people_and_invites(app)
 				return true
 			}
+			// Preferences Modal
+			if ev.item_id == ID_PREFS_WS_POP_ITEM {
+				open_preferences_modal(app)
+				return true
+			}
 			idx := int(ev.item_id - ID_WS_POP_ITEM_BASE)
 			if idx >= 0 && idx < app.ws_pop_count {
 				wid := app.ws_pop_ws_ids[idx]
@@ -1435,6 +1481,8 @@ on_ready :: proc(ud: rawptr, handle: sdlhost.Rebuild_Handle) {
 init_menus_and_actions :: proc(app: ^Desktop_App) {
 	app.app_menu_items = {
 		{info = {id = ID_MENU_SWITCHER, role = "menu.switcher"}, text = "&Quick Switcher", enabled = true},
+		// Preferences Modal
+		{info = {id = ID_PREFS_MENU_ITEM, role = "menu.preferences"}, text = "&Preferences…", enabled = true},
 		{info = {id = ID_MENU_MUTE, role = "menu.mute"}, text = "&Mute Notifications", enabled = true},
 		{info = {id = ID_MENU_SIGNOUT, role = "menu.signout"}, text = "&Sign Out", enabled = true},
 		{info = {id = ID_MENU_QUIT, role = "menu.quit"}, text = "&Quit Awen", enabled = true},
@@ -1529,6 +1577,8 @@ init_menus_and_actions :: proc(app: ^Desktop_App) {
 		{name = "awen.mark_all_read",       label = "Mark All Channels Read"},
 		// #34 Search, Schedule, Forward & Drafts
 		{name = "awen.scheduled",           label = "Scheduled Messages"},
+		// Preferences Modal
+		{name = "awen.preferences",         label = "Preferences"},
 	}
 	app.palette_info = {
 		{name = "awen.search",            category = "Navigation"},
@@ -1582,6 +1632,8 @@ init_menus_and_actions :: proc(app: ^Desktop_App) {
 		{name = "awen.mark_all_read",       category = "Navigation"},
 		// #34 Search, Schedule, Forward & Drafts
 		{name = "awen.scheduled",           category = "Messages"},
+		// Preferences Modal
+		{name = "awen.preferences",         category = "Account"},
 	}
 	app.key_contexts = {
 		{id = ID_COMPOSER_FIELD, name = "composer"},
@@ -1604,6 +1656,8 @@ init_menus_and_actions :: proc(app: ^Desktop_App) {
 		{id = ID_MENU_ACTIVITY,     action = "awen.activity"},
 		{id = ID_MENU_LATER,        action = "awen.later"},
 		{id = ID_MENU_TOGGLE_SIDE,  action = "awen.toggle_sidebar"},
+		// Preferences Modal
+		{id = ID_PREFS_MENU_ITEM,   action = "awen.preferences"},
 	}
 	register_ui_svg_icons(app)
 
@@ -1652,6 +1706,12 @@ main :: proc() {
 	if !app.drafts_persist_disabled {
 		_ = load_drafts_from_disk(app)
 	}
+	// Preferences Modal: initialize defaults and load persisted preferences.json
+	init_preferences(app)
+	app.prefs.persist_disabled = app.drafts_persist_disabled
+	if !app.prefs.persist_disabled {
+		_ = load_preferences_from_disk(app)
+	}
 	defer {
 		admin_ext_destroy(app)
 		destroy_schedule_forward_drafts(app)
@@ -1668,6 +1728,7 @@ main :: proc() {
 	app.ac_token_at = -1
 	app.last_unread_div_row = -1
 	app.close_to_tray = true
+	tray_forced := false
 	use_single_instance := true
 	scheme := controls.Scheme.Dark
 
@@ -1706,6 +1767,7 @@ main :: proc() {
 			}
 		} else if arg == "--no-close-to-tray" {
 			app.close_to_tray = false
+			tray_forced = true
 		} else if arg == "--no-single-instance" {
 			use_single_instance = false
 		} else if strings.has_prefix(arg, "awen://") {
@@ -1716,6 +1778,11 @@ main :: proc() {
 	app.menus_hidden = ODIN_OS != .Darwin
 	apply_scheme(app, scheme)
 	init_menus_and_actions(app)
+	// Preferences Modal: apply loaded preferences while respecting CLI overrides.
+	apply_preferences_to_app(app, skip_theme = app.theme_forced, skip_tray = tray_forced)
+	if app.theme_forced {
+		apply_scheme(app, scheme)
+	}
 
 	app.editable_targets = {
 		ID_SIGNIN_SERVER_FLD,

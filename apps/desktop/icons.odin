@@ -16,6 +16,8 @@ IMG_ICON_PLUS     :: u64(7)
 IMG_ICON_BOT      :: u64(8)
 // #33 Status & Reminders
 IMG_ICON_CLOCK    :: u64(9)
+// Preferences Modal
+IMG_ICON_GEAR     :: u64(10)
 
 // Clean filled/stroked 20x20 Lucide-style SVGs rasterized and tinted by Dagda's SVG engine.
 @(private = "file")
@@ -78,6 +80,14 @@ SVG_CLOCK_STR :: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" wi
 	`<path fill="none" stroke="#ffffff" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" d="M12 7v5l3 2"/>` +
 	`</svg>`
 
+// Preferences Modal
+@(private = "file")
+SVG_GEAR_STR :: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24">` +
+	`<circle fill="none" stroke="#ffffff" stroke-width="2.1" cx="12" cy="12" r="3.2"/>` +
+	`<path fill="none" stroke="#ffffff" stroke-width="2.0" stroke-linecap="round" stroke-linejoin="round" ` +
+	`d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>` +
+	`</svg>`
+
 // Populates the reserved trailing slots of app.dagda_images with monochrome SVG icons.
 register_ui_svg_icons :: proc(app: ^Desktop_App) {
 	base := MAX_CACHED_IMAGES
@@ -91,6 +101,8 @@ register_ui_svg_icons :: proc(app: ^Desktop_App) {
 	app.dagda_images[base + 7] = {id = IMG_ICON_BOT,      format = .SVG, bytes = transmute([]byte)string(SVG_BOT_STR)}
 	// #33 Status & Reminders
 	app.dagda_images[base + 8] = {id = IMG_ICON_CLOCK,    format = .SVG, bytes = transmute([]byte)string(SVG_CLOCK_STR)}
+	// Preferences Modal
+	app.dagda_images[base + 9] = {id = IMG_ICON_GEAR,     format = .SVG, bytes = transmute([]byte)string(SVG_GEAR_STR)}
 }
 
 // Emits a crisp monochrome tinted SVG icon element (non-interactive; safe to layer over buttons).

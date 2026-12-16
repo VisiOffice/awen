@@ -157,9 +157,10 @@ test_new_panels_and_dropdown_canvas_invariants :: proc(t: ^testing.T) {
 	canvas_dd := build_canvas(app)
 	check_unique_ids(t, canvas_dd.elements, "dropdown")
 	testing.expect_value(t, app.popovers[2].info.id, ID_WS_POP)
-	testing.expect_value(t, len(app.popovers[2].items), 3) // 1 workspace + Admin + Invite
+	testing.expect_value(t, len(app.popovers[2].items), 4) // 1 workspace + Admin + Invite + Preferences
 	testing.expect_value(t, app.popovers[2].items[1], ID_WS_POP_ADMIN)
 	testing.expect_value(t, app.popovers[2].items[2], ID_WS_POP_INVITE)
+	testing.expect_value(t, app.popovers[2].items[3], ID_PREFS_WS_POP_ITEM)
 
 	// 2. Admin Agents tab with minted token card
 	app.ws_picker_open = false

@@ -34,8 +34,8 @@ TRAY_ICON_SZ  :: 24
 
 // Fixed capacities for Dagda's borrowed App slices (host-thread refreshed in build_canvas).
 MAX_RAIL_WORKSPACES         :: 9
-// #33 Status & Reminders
-NUM_UI_ICONS                :: 9
+// #33 Status & Reminders + Preferences Modal (+1 gear SVG icon)
+NUM_UI_ICONS                :: 10
 MAX_TOOLTIPS                :: 24
 MAX_ADMIN_AGENTS            :: 16
 MAX_DM_PICKER_ROWS          :: 32
@@ -718,8 +718,9 @@ Desktop_App :: struct {
 	rail_ws_init_bufs: [MAX_RAIL_WORKSPACES][4]u8,
 	rail_ws_count:     int,
 	ws_picker_open:    bool,
-	ws_pop_content:    [MAX_RAIL_WORKSPACES + 4]dagda.Object_Id,
-	ws_pop_items:      [MAX_RAIL_WORKSPACES + 2]dagda.Object_Id,
+	// Preferences Modal (+1 item for Preferences… in workspace dropdown)
+	ws_pop_content:    [MAX_RAIL_WORKSPACES + 5]dagda.Object_Id,
+	ws_pop_items:      [MAX_RAIL_WORKSPACES + 3]dagda.Object_Id,
 	ws_pop_labels:     [MAX_RAIL_WORKSPACES][96]u8,
 	ws_pop_ws_ids:     [MAX_RAIL_WORKSPACES]string,
 	ws_pop_count:      int,
@@ -782,6 +783,8 @@ Desktop_App :: struct {
 	ch_det:                    Channel_Details_State,
 	// #33 Status & Reminders
 	sr:                        Status_Reminders_State,
+	// Preferences Modal
+	prefs:                     Prefs_State,
 	// #34 Search, Schedule, Forward & Drafts
 	search_chip_in_buf:        [48]u8,
 	scheduled_messages:        [dynamic]protocol.Scheduled_Message,
@@ -920,7 +923,8 @@ Desktop_App :: struct {
 	scroll_child_ids:  [MAX_VISIBLE_MSGS * 36 + 8]dagda.Object_Id,
 
 	// Menus, keymap, command palette, tray, URL scheme.
-	app_menu_items:    [4]sdlhost.Menu_Item,
+	// Preferences Modal (+1 app menu item, +1 action, +1 action control)
+	app_menu_items:    [5]sdlhost.Menu_Item,
 	edit_menu_items:   [1]sdlhost.Menu_Item,
 	view_menu_items:   [5]sdlhost.Menu_Item,
 	help_menu_items:   [1]sdlhost.Menu_Item,
@@ -933,16 +937,16 @@ Desktop_App :: struct {
 	tray_unread_rgba:  [TRAY_ICON_SZ * TRAY_ICON_SZ * 4]u8,
 	url_schemes:       [1]string,
 	menus_hidden:      bool,
-	// #36 (+3) + #32 (+1) + #33 (+2) + #35 (+11) + #34 (+1) palette actions
-	actions:           [46]dagda.Named_Action,
-	palette_info:      [46]sdlhost.Palette_Action_Info,
+	// #36 (+3) + #32 (+1) + #33 (+2) + #35 (+11) + #34 (+1) + Preferences (+1) palette actions
+	actions:           [47]dagda.Named_Action,
+	palette_info:      [47]sdlhost.Palette_Action_Info,
 	key_contexts:      [2]sdlhost.Key_Context,
 	palette_modes:     [3]sdlhost.Palette_Mode,
 	palette_rows:      [MAX_PALETTE_ROWS]sdlhost.Palette_Row,
 	palette_labels:    [MAX_PALETTE_ROWS][96]u8,
 	palette_details:   [MAX_PALETTE_ROWS][64]u8,
 	palette_args:      [MAX_PALETTE_ROWS][96]u8,
-	action_controls:   [10]sdlhost.Action_Control,
+	action_controls:   [11]sdlhost.Action_Control,
 
 	// RFC 8252 loopback HTTP callback listener for Browser SSO.
 	sso_mu:            sync.Mutex,

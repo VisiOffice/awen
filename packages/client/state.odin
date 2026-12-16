@@ -416,8 +416,8 @@ state_load_workspace :: proc(st: ^Client_State, api: ^API_Client, workspace_id :
 	return ""
 }
 
-// Selects a channel, fetches recent messages + hydrated reactions, and marks it read.
-state_select_channel :: proc(st: ^Client_State, api: ^API_Client, channel_id: string) -> string {
+// Selects a channel, fetches recent messages + hydrated reactions, and optionally marks it read.
+state_select_channel :: proc(st: ^Client_State, api: ^API_Client, channel_id: string, mark_read := true) -> string {
 	page, err := api_list_messages_page(api, channel_id, limit = 60)
 	if err != "" {
 		return err
@@ -427,13 +427,15 @@ state_select_channel :: proc(st: ^Client_State, api: ^API_Client, channel_id: st
 
 	last_seq: i64 = 0
 	sync.mutex_lock(&st.mu)
-	if st.active_channel_id != "" && st.active_channel_id != channel_id {
+	if st.active_channel_id != "" && st.active_channel_id != channel_id && mark_read {
 		delete_key(&st.channel_unread_divider_seq, st.active_channel_id)
 	}
 	prior_unread := st.unread_by_channel[channel_id]
 	st.active_channel_id = strings.clone(channel_id)
 	st.has_more_by_channel[strings.clone(channel_id)] = page.has_more
-	delete_key(&st.unread_by_channel, channel_id)
+	if mark_read {
+		delete_key(&st.unread_by_channel, channel_id)
+	}
 
 	if prior_unread > 0 && len(msgs) > 0 {
 		from_others := make([dynamic]protocol.Message, 0, len(msgs), context.temp_allocator)
@@ -514,7 +516,7 @@ state_select_channel :: proc(st: ^Client_State, api: ^API_Client, channel_id: st
 	bump_version_locked(st)
 	sync.mutex_unlock(&st.mu)
 
-	if last_seq > 0 {
+	if mark_read && last_seq > 0 {
 		_ = api_mark_read(api, channel_id, last_seq)
 	}
 	return ""
