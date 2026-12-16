@@ -1210,7 +1210,9 @@ main :: proc() {
 		on_second_instance       = on_second_instance,
 		on_notification          = on_notification,
 		palette                  = &app.palette,
-		follow_desktop_font      = true,
+		// Use clean proportional sans-serif UI font (fontconfig sans-serif on Linux, SF Pro on macOS)
+		// rather than overriding chat prose with Omarchy's monospace terminal font.
+		follow_desktop_font      = false,
 	}
 
 	code := sdlhost.run(host_app, opts)

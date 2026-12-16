@@ -341,7 +341,7 @@ build_signin_screen :: proc(app: ^Desktop_App, c: ^Builder_Cursor, win: dagda.Si
 	add_rect(app, c, ID_BG_MAIN, "signin.bg", {0, top_y, win.width, win.height - top_y}, t.bg_main)
 
 	card_w: f32 = min(468, win.width - 48)
-	card_h: f32 = 432
+	card_h: f32 = 440
 	cx := math.floor((win.width - card_w) / 2)
 	cy := math.floor(top_y + max((win.height - top_y - card_h) / 2, 20))
 	card_shadow := dagda.Shadow{
@@ -358,16 +358,16 @@ build_signin_screen :: proc(app: ^Desktop_App, c: ^Builder_Cursor, win: dagda.Si
 
 	// Brand gradient mark + title + subtitle.
 	add_rect(app, c, ID_SIGNIN_MARK_BG, "signin.mark", {cx + pad, y, 44, 44}, t.accent, radius = 12)
-	add_label(app, c, ID_SIGNIN_MARK_TXT, "signin.mark_glyph", "A", {cx + pad, y, 44, 44}, {
+	add_label(app, c, ID_SIGNIN_MARK_TXT, "signin.mark_glyph", "A", {cx + pad, y - 1, 44, 44}, {
 		box = .None, color = {255, 255, 255, 255}, font_size = 24, align = .Center, valign = .Middle, inset = 0,
 	})
-	add_label(app, c, ID_SIGNIN_TITLE, "signin.title", "Awen", {cx + pad + 56, y, fw - 56, 24}, {
+	add_label(app, c, ID_SIGNIN_TITLE, "signin.title", "Awen", {cx + pad + 56, y - 4, fw - 56, 30}, {
 		box = .None, color = t.text_primary, font_size = 22, align = .Left, valign = .Middle, inset = 0,
 	})
-	add_label(app, c, ID_SIGNIN_SUBTITLE, "signin.subtitle", "Fast, open-source team chat for humans & AI agents", {cx + pad + 56, y + 24, fw - 56, 20}, {
+	add_label(app, c, ID_SIGNIN_SUBTITLE, "signin.subtitle", "Fast, open-source team chat for humans & AI agents", {cx + pad + 56, y + 25, fw - 56, 20}, {
 		box = .None, color = t.text_secondary, font_size = 12, align = .Left, valign = .Middle, inset = 0,
 	})
-	y += 64
+	y += 66
 
 	// Server URL + Primary Browser SSO CTA.
 	add_label(app, c, ID_SIGNIN_SERVER_LBL, "signin.server_label", "Server URL", {cx + pad, y, fw, 18}, {
@@ -774,10 +774,10 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 		// Workspace brand badge + title + crisp Live circle graphic.
 		sy := top_y + 13
 		add_rect(app, &c, ID_WS_MARK_BG, "sidebar.ws_mark", {14, sy, 32, 32}, t.accent, radius = 9)
-		add_label(app, &c, ID_WS_MARK_TXT, "sidebar.ws_mark_txt", ws_mark, {14, sy, 32, 32}, {
+		add_label(app, &c, ID_WS_MARK_TXT, "sidebar.ws_mark_txt", ws_mark, {14, sy - 1, 32, 32}, {
 			box = .None, color = {255, 255, 255, 255}, font_size = 14, align = .Center, valign = .Middle, inset = 0,
 		})
-		add_label(app, &c, ID_WS_TITLE, "sidebar.workspace", ws_label, {54, sy - 1, side_w - 94, 20}, {
+		add_label(app, &c, ID_WS_TITLE, "sidebar.workspace", ws_label, {54, sy - 3, side_w - 94, 24}, {
 			box = .None, color = t.text_primary, font_size = 15, align = .Left, valign = .Middle, inset = 0,
 		})
 		if has_multi_ws {
@@ -1046,11 +1046,11 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 	hdr_text_w := max(bx - (main_x + 20) - 12, 100)
 	ch_hdr := fmt.bprintf(app.ch_title_buf[:], "# %s", has_active ? active_ch.name : "general")
 	ch_top := fmt.bprintf(app.ch_topic_buf[:], "%s", has_active ? truncate_preview(active_ch.topic, int(hdr_text_w / 7)) : "")
-	add_label(app, &c, ID_CH_TITLE, "channel.title", ch_hdr, {main_x + 20, top_y + 9, hdr_text_w, 22}, {
+	add_label(app, &c, ID_CH_TITLE, "channel.title", ch_hdr, {main_x + 20, top_y + 7, hdr_text_w, 26}, {
 		box = .None, color = t.text_primary, font_size = 16, align = .Left, valign = .Middle, inset = 0,
 	})
 	if ch_top != "" {
-		add_label(app, &c, ID_CH_TOPIC, "channel.topic", ch_top, {main_x + 20, top_y + 32, hdr_text_w, 18}, {
+		add_label(app, &c, ID_CH_TOPIC, "channel.topic", ch_top, {main_x + 20, top_y + 33, hdr_text_w, 18}, {
 			box = .None, color = t.text_muted, font_size = 12, align = .Left, valign = .Middle, inset = 0,
 		})
 	}
