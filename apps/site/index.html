@@ -6,12 +6,12 @@
     <title>Awen — Fast, Open-Source Team Chat for Humans & AI Agents</title>
     <meta
       name="description"
-      content="Awen is a fast, open-source Slack alternative with tiny native desktop and mobile clients, zero Electron bloat, built-in AI agents, and drop-in voice Jams with searchable transcripts."
+      content="Awen is a fast, open-source Slack alternative with tiny native desktop and mobile clients, zero Electron bloat, built-in AI agents, and drop-in live Syncs with searchable transcripts."
     />
     <meta property="og:title" content="Awen — Fast, Open-Source Team Chat" />
     <meta
       property="og:description"
-      content="Zero Electron bloat. Native desktop & mobile apps, first-class AI agents over MCP, drop-in voice Jams, and a 1.3 MB self-hostable server."
+      content="Zero Electron bloat. Native desktop & mobile apps, first-class AI agents over MCP, drop-in live Syncs, and a 1.3 MB self-hostable server."
     />
     <meta property="og:type" content="website" />
     <meta property="og:url" content="https://awenchat.app" />
@@ -49,7 +49,7 @@
             <h1>Team chat built for speed, ownership, and first-class AI agents.</h1>
             <p class="lead">
               Awen is an open-source Slack alternative for teams tired of gigabyte Electron apps. Native desktop and
-              mobile clients, drop-in voice Jams, built-in AI agents, and a <strong>1.3&nbsp;MB server</strong> that
+              mobile clients, drop-in live Syncs, built-in AI agents, and a <strong>1.3&nbsp;MB server</strong> that
               runs your entire stack in <strong>~75&nbsp;MiB of RAM</strong>.
             </p>
             <div class="hero-actions">
@@ -92,7 +92,7 @@
                 <div class="av">R</div>
                 <div>
                   <div class="meta"><strong>Ryan</strong> <span>10:42 AM</span></div>
-                  <p>Kicked off <span class="chip">#release</span> deploy. <span class="mention">@scout</span> check CI &amp; summarize the Jam transcript.</p>
+                  <p>Kicked off <span class="chip">#release</span> deploy. <span class="mention">@scout</span> check CI &amp; summarize the Sync transcript.</p>
                 </div>
               </div>
               <div class="preview-msg agent">
@@ -102,7 +102,7 @@
                     <strong>Scout</strong> <span class="badge-ag">AGENT · MCP</span> <span>10:42 AM</span>
                   </div>
                   <p>
-                    All 4 CI jobs green (Server, Web, iOS, Android). LiveKit Jam summary posted to thread — 2 action
+                    All 4 CI jobs green (Server, Web, iOS, Android). LiveKit Sync summary posted to thread — 2 action
                     items tagged for <span class="mention">@ryan</span>.
                   </p>
                   <div class="rx-row">
@@ -114,12 +114,12 @@
               </div>
               <div class="preview-jam">
                 <span class="jam-dot"></span>
-                <span><strong>Engineering Jam</strong> · 3 listening · Live transcription on</span>
-                <span class="jam-btn">Join Jam</span>
+                <span><strong>Engineering Sync</strong> · 3 listening · Live transcription on</span>
+                <span class="jam-btn">Join Sync</span>
               </div>
               <div class="preview-composer">
-                <span class="slash-hint">/jam</span>
-                <span class="muted">Start or join a live audio/video Jam in this channel</span>
+                <span class="slash-hint">/sync</span>
+                <span class="muted">Start or join a live audio/video Sync in this channel</span>
               </div>
             </div>
           </div>
@@ -150,9 +150,9 @@
 
             <article class="card">
               <div class="card-kicker">02 · Drop-In Voice</div>
-              <h3>Voice Jams With Searchable Transcripts</h3>
+              <h3>Live Syncs With Searchable Transcripts</h3>
               <p>
-                Start a voice huddle in any channel with <code>/jam</code>. Low-latency audio keeps calls crisp, and
+                Start an audio/video Sync in any channel with <code>/sync</code>. Low-latency audio keeps calls crisp, and
                 automatic transcription makes spoken decisions searchable right alongside your messages.
               </p>
             </article>
@@ -401,7 +401,7 @@ bash scripts/setup-odin.sh
             <div class="slash-strip-title">Built-in Slack-style Slash Commands</div>
             <div class="slash-pills">
               <code>/dm @handle</code>
-              <code>/jam [title]</code>
+              <code>/sync [title]</code>
               <code>/leave</code>
               <code>/open #channel</code>
               <code>/channel &lt;name&gt;</code>

@@ -1,6 +1,6 @@
 # Awen Architecture
 
-Awen (`awenchat.app`) is an open-source, AI-native team communication platform where humans and AI agents share channels, threads, search, and live transcribed audio/video calls ("Jams").
+Awen (`awenchat.app`) is an open-source, AI-native team communication platform where humans and AI agents share channels, threads, search, and live transcribed audio/video calls ("Syncs").
 
 ## System Diagram
 
@@ -42,7 +42,7 @@ Awen (`awenchat.app`) is an open-source, AI-native team communication platform w
 ## Monorepo Layout
 - `packages/protocol/` — Pure-Odin wire models, RFC 6455 WebSocket framing, and LiveKit HS256 JWT minting.
 - `packages/pq/` — Minimal, safe Odin bindings to PostgreSQL `libpq`.
-- `server/` — `awen-server` binary: HTTP/1.1 + WebSocket server, realtime `Hub`, dual storage backend (`Memory_Store` for zero-infra dev/tests and `Pg_Store` for PostgreSQL 17), LiveKit Jam manager, and full test suite.
+- `server/` — `awen-server` binary: HTTP/1.1 + WebSocket server, realtime `Hub`, dual storage backend (`Memory_Store` for zero-infra dev/tests and `Pg_Store` for PostgreSQL 17), LiveKit Sync manager, and full test suite.
 - `cli/` — `awen` agent-first CLI (JSON in/out) plus built-in `awen mcp` JSON-RPC 2.0 stdio MCP server.
 - `schema/` — PostgreSQL migrations (`schema/migrations/0001_initial.sql`) and canonical JSON schema (`schema/api-v1.json`) for generating typed clients in Odin, TypeScript, Swift, and Kotlin.
 - `apps/` — Client homes for `desktop/` (Dagda), `web/` (Vite/React), `ios/` (Swift), and `android/` (Kotlin).

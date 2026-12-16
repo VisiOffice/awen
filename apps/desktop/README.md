@@ -16,7 +16,9 @@ GPU-rendered native Linux, macOS, and Windows desktop client built in Odin on [D
 
 ## Build
 
-Prerequisites on Linux: `sdl3`, `freetype2`, `libcurl`, plus a sans-serif font (e.g. `ttf-liberation`).
+Prerequisites on Linux: `sdl3`, `freetype2`, `libcurl`, plus a sans-serif font (e.g. `ttf-liberation`) for fallback glyphs.
+
+The UI font is **Inter 4.1** on every platform. The static faces in `apps/desktop/fonts/` (SIL OFL 1.1, `fonts/OFL.txt`) are compiled into the binary and written on first launch to the user cache (`~/.cache/awen/fonts/inter-4.1`, `~/Library/Caches/Awen/...`, `%LOCALAPPDATA%\Awen\...`). Set `DAGDA_FONT` to override.
 
 ```bash
 bash scripts/setup-odin.sh

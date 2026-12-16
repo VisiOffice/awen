@@ -185,10 +185,10 @@ SVG_CHEVRON_RIGHT_STR :: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2
 
 @(private = "file")
 SVG_HASH_STR :: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24">` +
-	`<path fill="none" stroke="#ffffff" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" d="M4 9h16"/>` +
-	`<path fill="none" stroke="#ffffff" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" d="M4 15h16"/>` +
-	`<path fill="none" stroke="#ffffff" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" d="M10 3L8 21"/>` +
-	`<path fill="none" stroke="#ffffff" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" d="M16 3l-2 18"/>` +
+	`<path fill="none" stroke="#ffffff" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" d="M4 9h16"/>` +
+	`<path fill="none" stroke="#ffffff" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" d="M4 15h16"/>` +
+	`<path fill="none" stroke="#ffffff" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" d="M10 3L8 21"/>` +
+	`<path fill="none" stroke="#ffffff" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" d="M16 3l-2 18"/>` +
 	`</svg>`
 
 @(private = "file")
@@ -255,8 +255,9 @@ add_svg_icon :: proc(
 	}
 }
 
-// On Linux, prefer a static hinted UI font that ships separate Bold/Italic faces
-// (Inter static or Liberation Sans) unless the user explicitly set DAGDA_FONT.
+// Fallback for configure_ui_font (bundled_font.odin) when the bundled Inter cannot be
+// written to the cache: on Linux, prefer a static hinted UI font that ships separate
+// Bold/Italic faces (Inter static or Liberation Sans) unless the user set DAGDA_FONT.
 // Unhinted variable fonts like AdwaitaSans-Regular.ttf lack separate Bold siblings
 // and suffer uneven 1x spacing in Dagda v0.18.
 // On macOS, Dagda already loads native SF Pro (.AppleSystemUIFont).

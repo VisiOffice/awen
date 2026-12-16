@@ -10,6 +10,7 @@ import "core:testing"
 import "core:thread"
 import "core:time"
 
+import "awen:httpclient"
 import "awen:protocol"
 
 @(test)
@@ -35,9 +36,13 @@ test_native_auth_urls_and_slash_commands :: proc(t: ^testing.T) {
 	testing.expect_value(t, parsed.command, "topic")
 	testing.expect_value(t, parsed.args, "Release prep for v0.18")
 
-	matches := match_slash_autocomplete("/ja")
+	matches := match_slash_autocomplete("/sy")
 	testing.expect_value(t, len(matches), 1)
-	testing.expect_value(t, matches[0].name, "jam")
+	testing.expect_value(t, matches[0].name, "sync")
+
+	alias_matches := match_slash_autocomplete("/ja")
+	testing.expect_value(t, len(alias_matches), 1)
+	testing.expect_value(t, alias_matches[0].name, "sync")
 
 	all_matches := match_slash_autocomplete("/")
 	testing.expect_value(t, len(all_matches), len(SLASH_COMMANDS))
@@ -1207,4 +1212,18 @@ test_state_notification_metadata_mentions_threads_jams :: proc(t: ^testing.T) {
 	testing.expect(t, st.notification_is_jam)
 	testing.expect_value(t, st.notification_body, "Morning Standup")
 	testing.expect_value(t, st.notification_title, "Alice")
+}
+
+// A 401 from the server is remembered once so the app can show its signed-out screen;
+// other failures are not.
+@(test)
+test_unauthorized_is_recorded_once :: proc(t: ^testing.T) {
+	_ = take_unauthorized()
+	_ = api_error_message(httpclient.Response{status = 500, body = `{"error":"boom"}`}, context.temp_allocator)
+	testing.expect(t, !take_unauthorized(), "a 500 is not a sign-out")
+	msg := api_error_message(httpclient.Response{status = 401, body = `{"error":"session ended"}`}, context.temp_allocator)
+	testing.expect_value(t, msg, "HTTP 401: session ended")
+	testing.expect(t, take_unauthorized(), "a 401 is recorded")
+	testing.expect(t, !take_unauthorized(), "and reported only once")
+	free_all(context.temp_allocator)
 }

@@ -15,8 +15,8 @@ Slash_Command_Def :: struct {
 
 SLASH_COMMANDS := [?]Slash_Command_Def{
 	{"dm", "msg", "/dm @handle [message]", "Open a direct message with a person or AI agent", true},
-	{"jam", "", "/jam [title]", "Start or join a live audio/video Jam in this channel", false},
-	{"leave", "", "/leave", "Leave your current Jam", false},
+	{"sync", "jam", "/sync [title]", "Start or join a live audio/video Sync in this channel", false},
+	{"leave", "", "/leave", "Leave your current Sync", false},
 	{"open", "join", "/open #channel", "Jump to another channel", true},
 	{"channel", "", "/channel <name> [private]", "Create a new public or private channel", true},
 	{"topic", "", "/topic <text>", "Set or clear the current channel's topic", true},
@@ -28,7 +28,7 @@ SLASH_COMMANDS := [?]Slash_Command_Def{
 	{"dnd", "", "/dnd <minutes|off>", "Pause notifications (e.g. /dnd 30 or /dnd off)", true},
 	{"remind", "reminder", "/remind <15m|2h|1d> <text>", "Set a reminder delivered into this channel", true},
 	{"who", "", "/who", "List workspace people and AI agents", false},
-	{"search", "", "/search <query>", "Search messages and Jam transcripts", true},
+	{"search", "", "/search <query>", "Search messages and Sync transcripts", true},
 	{"agent", "", "/agent <handle> [display name]", "Spawn a new AI agent in this workspace", false},
 	{"shrug", "", "/shrug [text]", "Append ¯\\_(ツ)_/¯ to your message", false},
 	{"me", "", "/me <action>", "Send an italicized status action", true},
