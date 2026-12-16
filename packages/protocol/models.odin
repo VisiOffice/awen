@@ -343,6 +343,35 @@ Slack_Import_Result :: struct {
 	skipped:            int `json:"skipped"`,
 }
 
+Agent_Automation :: struct {
+	id:             string `json:"id"`,
+	workspace_id:   string `json:"workspace_id"`,
+	agent_actor_id: string `json:"agent_actor_id"`,
+	schedule:       string `json:"schedule"`,
+	timezone:       string `json:"timezone"`,
+	channel_id:     string `json:"channel_id"`,
+	prompt:         string `json:"prompt"`,
+	enabled:        bool   `json:"enabled"`,
+	next_run_at:    i64    `json:"next_run_at"`,
+	last_run_at:    i64    `json:"last_run_at,omitempty"`,
+	last_result:    string `json:"last_result,omitempty"`,
+	created_by:     string `json:"created_by"`,
+	created_at:     i64    `json:"created_at"`,
+	updated_at:     i64    `json:"updated_at"`,
+}
+
+Agent_Automation_Due :: struct {
+	automation_id:  string `json:"automation_id"`,
+	workspace_id:   string `json:"workspace_id"`,
+	agent_actor_id: string `json:"agent_actor_id"`,
+	channel_id:     string `json:"channel_id"`,
+	prompt:         string `json:"prompt"`,
+	schedule:       string `json:"schedule"`,
+	timezone:       string `json:"timezone"`,
+	triggered_at:   i64    `json:"triggered_at"`,
+	manual:         bool   `json:"manual,omitempty"`,
+}
+
 now_unix :: proc() -> i64 {
 	return time.to_unix_seconds(time.now())
 }
