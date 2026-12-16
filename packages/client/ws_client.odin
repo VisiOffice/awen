@@ -235,8 +235,12 @@ ws_run_single_session :: proc(ws: ^WS_Client) -> bool {
 	connect_url, host_hdr := parse_host_and_connect_url(ws.base_url)
 	curl_url := strings.clone_to_cstring(connect_url, context.temp_allocator)
 	curl.easy_setopt(handle, .URL, curl_url)
+	// RFC 6455 WebSocket Upgrade requires an HTTP/1.1 TLS ALPN connection; letting libcurl
+	// negotiate HTTP/2 (h2) with CONNECT_ONLY attaches nghttp2 and crashes inside curl_easy_recv.
+	curl.easy_setopt(handle, .HTTP_VERSION, c.long(curl.HTTP_VERSION_1_1))
 	curl.easy_setopt(handle, .CONNECT_ONLY, c.long(1))
 	curl.easy_setopt(handle, .CONNECTTIMEOUT, c.long(10))
+	curl.easy_setopt(handle, .NOSIGNAL, c.long(1))
 
 	if cres := curl.easy_perform(handle); cres != .E_OK {
 		return false
