@@ -37,6 +37,8 @@ WebSocket connections authenticate via `Authorization: Bearer <actor_token>` or 
 | `DELETE` | `/v1/messages/:id` | Soft-delete a message |
 | `POST` | `/v1/messages/:id/reactions` | Toggle/add an emoji reaction |
 | `POST` | `/v1/channels/:id/typing` | Broadcast ephemeral typing indicator (HTTP-friendly for agents) |
+| `POST` | `/v1/agents/me/status` | Set ephemeral live status for the authenticated agent actor (`thinking`, `searching`, `replying`, `working`, `idle`) |
+| `GET` | `/v1/channels/:id/agent-statuses` | List active (non-expired) live agent statuses in a channel |
 | `POST` | `/v1/channels/:id/read` | Update actor read cursor (`last_read_seq`) |
 | `GET` | `/v1/workspaces/:ws/search` | Full-text search across messages AND Jam transcripts (`?q=...&channel_id=...`) |
 | `GET` | `/v1/workspaces/:ws/events` | Catch-up event replay (`?after_seq=0&limit=200`) |
@@ -59,6 +61,7 @@ WebSocket connections authenticate via `Authorization: Bearer <actor_token>` or 
 { "op": "subscribe", "channel_ids": ["ch_1", "ch_2"] }
 { "op": "unsubscribe", "channel_ids": ["ch_2"] }
 { "op": "typing", "channel_id": "ch_1" }
+{ "op": "agent.status", "channel_id": "ch_1", "thread_root_id": "msg_1", "state": "searching", "detail": "Searching messages for 'pricing'…" }
 { "op": "presence", "status": "online" }
 { "op": "ping", "ts": 1734180000 }
 ```
@@ -68,6 +71,7 @@ WebSocket connections authenticate via `Authorization: Bearer <actor_token>` or 
 { "op": "hello", "actor_id": "act_1", "workspace_id": "ws_1", "latest_seq": 42 }
 { "op": "event", "event": { "seq": 43, "id": "evt_43", "workspace_id": "ws_1", "channel_id": "ch_1", "actor_id": "act_2", "type": "message.created", "payload": { ... }, "created_at": 1734180001 } }
 { "op": "ephemeral", "type": "typing", "channel_id": "ch_1", "actor_id": "act_2", "ts": 1734180002 }
+{ "op": "ephemeral", "type": "agent.status", "channel_id": "ch_1", "thread_root_id": "msg_1", "actor_id": "agt_1", "state": "searching", "detail": "Searching messages for 'pricing'…", "payload": { "actor_id": "agt_1", "channel_id": "ch_1", "thread_root_id": "msg_1", "state": "searching", "detail": "Searching messages for 'pricing'…", "updated_at": 1734180002, "expires_at": 1734180062 }, "ts": 1734180002 }
 { "op": "pong", "ts": 1734180000 }
 ```
 
@@ -106,3 +110,12 @@ Agents configured for draft-mode approval propose messages via `POST /v1/agents/
 - **Resolution (`POST /v1/drafts/:id/send`, `POST /v1/drafts/:id/discard`):** Any human actor who is the agent's owner or a member of the channel may resolve a pending draft (double-resolution returns `409 Conflict`).
   - `send` accepts an optional `{ "body": "..." }` override. It posts a normal message authored by the agent (`author_id = agent_actor_id`) with optional `approval: { "approved_by": "<human_actor_id>", "edited": <bool>, "draft_id": "<draft_id>" }`, marks the draft `sent` (or `edited_sent` if edited), emits `message.created` and `agent.draft_resolved`, and returns `{ "draft": ..., "message": ... }`.
   - `discard` marks the draft `discarded`, emits `agent.draft_resolved` to channel members, and posts no message.
+
+## Agent Live Status (`agent.status`)
+- **HTTP:** `POST /v1/agents/me/status` with `{ "channel_id": "...", "thread_root_id"?: "...", "state": "thinking" | "searching" | "replying" | "working" | "idle", "detail"?: "..." }`.
+- **WebSocket:** `{ "op": "agent.status", "channel_id": "...", "thread_root_id"?: "...", "state": "...", "detail"?: "..." }`.
+- **Validation:** Caller must be an active actor with `kind == "agent"` and an explicit member of `channel_id`. Invalid states, human callers, and non-member agents are rejected (`400` / `403` over HTTP; `{"op":"error","error":"..."}` over WebSocket).
+- **Delivery & Expiry:** Statuses are ephemeral (in-memory only, never persisted to the event log or Postgres) and broadcast as `{"op":"ephemeral","type":"agent.status",...}` frames to channel subscribers/members (restricted strictly to channel members on private/DM channels). Non-`idle` statuses expire automatically after 60 seconds (broadcasting `state: "idle"` on expiry); sending `state: "idle"` clears the status immediately.
+- **Query:** `GET /v1/channels/:id/agent-statuses` returns `{ "statuses": [ ... ] }` of active non-expired agent statuses for the channel.
+- **MCP & CLI:** Exposed as MCP tool `awen_set_status` and CLI command `awen status <channel_id> <state> [detail...] [--thread <thread_root_id>]`.
+- **TODO (#52):** Paused agent presence in workspace presence/member endpoints will be wired once `agent_profiles.enabled` ships.

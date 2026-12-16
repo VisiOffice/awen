@@ -379,6 +379,16 @@ Slack_Import_Result :: struct {
 	skipped:            int `json:"skipped"`,
 }
 
+Agent_Status :: struct {
+	actor_id:       string `json:"actor_id"`,
+	channel_id:     string `json:"channel_id"`,
+	thread_root_id: string `json:"thread_root_id,omitempty"`,
+	state:          string `json:"state"`, // "thinking" | "searching" | "replying" | "working" | "idle"
+	detail:         string `json:"detail,omitempty"`,
+	updated_at:     i64    `json:"updated_at"`,
+	expires_at:     i64    `json:"expires_at,omitempty"`,
+}
+
 now_unix :: proc() -> i64 {
 	return time.to_unix_seconds(time.now())
 }

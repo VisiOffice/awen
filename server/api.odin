@@ -413,6 +413,10 @@ dispatch_api :: proc(srv: ^Server, req: Http_Request) -> Http_Response {
 		return handle_stars_route(srv, req, actor, segs)
 	}
 
+	if req.method == "POST" && req.path == "/v1/agents/me/status" {
+		return handle_agents_me_status(srv, req, actor)
+	}
+
 	switch segs[1] {
 	case "workspaces":
 		return handle_workspaces_route(srv, req, actor, segs)
@@ -642,6 +646,7 @@ handle_workspaces_route :: proc(srv: ^Server, req: Http_Request, actor: protocol
 			if actor.workspace_id != ws_id {
 				return json_error(403, "forbidden")
 			}
+			// TODO(#52): Include "paused" agent presence once agent_profiles.enabled lands.
 			Resp :: struct {
 				online_actor_ids: []string `json:"online_actor_ids"`,
 			}
@@ -1188,6 +1193,18 @@ handle_channels_route :: proc(srv: ^Server, req: Http_Request, actor: protocol.A
 				ok: bool `json:"ok"`,
 			}
 			return json_response(200, Ok{ok = true})
+		}
+
+	case "agent-statuses":
+		if req.method == "GET" && len(segs) == 4 {
+			statuses, code, serr := server_list_channel_agent_statuses(srv, actor, ch_id)
+			if serr != "" {
+				return json_error(code, serr)
+			}
+			Resp :: struct {
+				statuses: []protocol.Agent_Status `json:"statuses"`,
+			}
+			return json_response(200, Resp{statuses = statuses})
 		}
 
 	case "read":
