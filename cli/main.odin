@@ -33,6 +33,10 @@ Commands:
   awen search <workspace_id> <query...>
   awen jam start <channel_id> [title]
   awen jam transcripts <jam_id>
+  awen drafts create <channel_id> [--thread <root_id>] <body...>
+  awen drafts list <channel_id>
+  awen drafts send <draft_id> [edited_body...]
+  awen drafts discard <draft_id>
   awen import slack <workspace_id> <export_dir_or_zip>
   awen mcp                                     Start MCP JSON-RPC 2.0 server over stdio`)
 }
@@ -199,6 +203,52 @@ main :: proc() {
 			os.exit(run_import_slack(client, args[2], args[3]))
 		}
 		fmt.eprintln(`{"error":"usage: awen import slack <workspace_id> <export_dir_or_zip>"}`)
+		os.exit(1)
+
+	case "drafts":
+		if len(args) >= 4 && args[1] == "create" {
+			channel_id := args[2]
+			thread_root_id := ""
+			body_start := 3
+			if len(args) >= 6 && args[3] == "--thread" {
+				thread_root_id = args[4]
+				body_start = 5
+			}
+			Payload :: struct {
+				channel_id:     string `json:"channel_id"`,
+				body:           string `json:"body"`,
+				thread_root_id: string `json:"thread_root_id,omitempty"`,
+			}
+			draft_body := strings.join(args[body_start:], " ", context.temp_allocator)
+			pb, _ := json.marshal(
+				Payload{channel_id = channel_id, body = draft_body, thread_root_id = thread_root_id},
+				allocator = context.temp_allocator,
+			)
+			st, body, err := client_request(client, "POST", "/v1/agents/me/drafts", string(pb))
+			emit_and_exit(st, body, err)
+		}
+		if len(args) >= 3 && args[1] == "list" {
+			st, body, err := client_request(client, "GET", fmt.tprintf("/v1/channels/%s/drafts", args[2]))
+			emit_and_exit(st, body, err)
+		}
+		if len(args) >= 3 && args[1] == "send" {
+			req_body := "{}"
+			if len(args) >= 4 {
+				Payload :: struct {
+					body: string `json:"body"`,
+				}
+				edited_body := strings.join(args[3:], " ", context.temp_allocator)
+				pb, _ := json.marshal(Payload{body = edited_body}, allocator = context.temp_allocator)
+				req_body = string(pb)
+			}
+			st, body, err := client_request(client, "POST", fmt.tprintf("/v1/drafts/%s/send", args[2]), req_body)
+			emit_and_exit(st, body, err)
+		}
+		if len(args) >= 3 && args[1] == "discard" {
+			st, body, err := client_request(client, "POST", fmt.tprintf("/v1/drafts/%s/discard", args[2]), "{}")
+			emit_and_exit(st, body, err)
+		}
+		fmt.eprintln(`{"error":"usage: awen drafts create|list|send|discard ..."}`)
 		os.exit(1)
 
 	case:
