@@ -5,15 +5,32 @@ import "core:encoding/json"
 import "core:fmt"
 import "core:os"
 import "core:strings"
+import "core:sync"
 import "core:testing"
 
 import "awen:pq"
 import "awen:protocol"
 
+// Postgres tests share one database and each resets it (TRUNCATE + migrations) at
+// startup. Run in parallel they deadlock, so every Postgres test holds this lock for
+// its whole run. Call `pg_test_lock()` first thing; it releases when the test returns.
+@(private = "file")
+pg_test_mutex: sync.Mutex
+
+@(deferred_none = pg_test_unlock)
+pg_test_lock :: proc() {
+	sync.mutex_lock(&pg_test_mutex)
+}
+
+pg_test_unlock :: proc() {
+	sync.mutex_unlock(&pg_test_mutex)
+}
+
 @(test)
 test_postgres_persistence_restart_and_fts :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
 
+	pg_test_lock()
 	db_url, has_db := os.lookup_env("AWEN_TEST_DATABASE_URL", context.temp_allocator)
 	if !has_db || db_url == "" {
 		db_url, has_db = os.lookup_env("AWEN_DATABASE_URL", context.temp_allocator)
