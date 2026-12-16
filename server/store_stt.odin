@@ -234,6 +234,9 @@ store_add_jam_transcript_runtime :: proc(
 	if workspace_hint != "" && j.workspace_id != workspace_hint {
 		return {}, {}, nil, false, 403, "forbidden: sync does not belong to requested workspace"
 	}
+	if j.status != "active" || j.ended_at != 0 {
+		return {}, {}, nil, false, 409, "sync has ended"
+	}
 	ch, cok := s.channels[j.channel_id]
 	if !cok {
 		return {}, {}, nil, false, 404, "channel not found"
@@ -319,8 +322,40 @@ store_add_jam_transcript_actor :: proc(
 		return {}, {}, nil, false, 404, "jam not found"
 	}
 	ch, cok := s.channels[j.channel_id]
-	if !cok || !can_access_channel_locked(s, actor, ch) {
+	if !cok || ch.workspace_id != actor.workspace_id {
 		return {}, {}, nil, false, 404, "jam not found"
+	}
+	// Channel membership is the permission boundary for agents (#51).
+	if actor.kind == "agent" {
+		if _, is_member := s.members[member_key(ch.id, actor.id)]; !is_member {
+			return {}, {}, nil, false, 403, "forbidden: agent is not a member of channel"
+		}
+	} else if !can_access_channel_locked(s, actor, ch) {
+		return {}, {}, nil, false, 404, "jam not found"
+	}
+	if j.status != "active" || j.ended_at != 0 {
+		return {}, {}, nil, false, 409, "sync has ended"
+	}
+
+	clean_speaker := strings.trim_space(speaker_actor_id)
+	resolved_speaker: protocol.Actor
+	has_resolved_speaker := false
+	if clean_speaker != "" && clean_speaker != actor.id {
+		if !actor_is_workspace_admin_locked(s, actor) {
+			return {}, {}, nil, false, 403, "forbidden: only workspace admins can attribute transcripts to another speaker"
+		}
+		sp, sp_ok := s.actors[clean_speaker]
+		if !sp_ok || sp.workspace_id != j.workspace_id {
+			return {}, {}, nil, false, 400, "invalid speaker_actor_id: actor not found in workspace"
+		}
+		if !is_valid_sync_speaker_locked(s, j, ch, sp) {
+			return {}, {}, nil, false, 403, "forbidden: speaker_actor_id must be a participant of this sync or member of its channel"
+		}
+		resolved_speaker = sp
+		has_resolved_speaker = true
+	} else if clean_speaker == actor.id {
+		resolved_speaker = actor
+		has_resolved_speaker = true
 	}
 
 	if ch.kind != "public" {
@@ -329,16 +364,12 @@ store_add_jam_transcript_actor :: proc(
 	}
 
 	now := protocol.now_unix()
-	clean_speaker := strings.trim_space(speaker_actor_id)
 	label := strings.trim_space(speaker_label)
 	if label == "" {
-		if clean_speaker != "" {
-			if sp, sp_ok := s.actors[clean_speaker]; sp_ok && sp.workspace_id == j.workspace_id {
-				label = sp.display_name if sp.display_name != "" else sp.handle
-			}
-		}
-		if label == "" {
-			label = actor.display_name
+		if has_resolved_speaker {
+			label = resolved_speaker.display_name if resolved_speaker.display_name != "" else resolved_speaker.handle
+		} else {
+			label = actor.display_name if actor.display_name != "" else actor.handle
 		}
 	}
 
@@ -450,6 +481,50 @@ hub_broadcast_jam_transcribing :: proc(
 	hub_send_channel_frame(h, jam.workspace_id, jam.channel_id, data, member_actor_ids, restrict_members)
 }
 
+// Broadcasts a channel-scoped ephemeral frame strictly to channel members when the channel is private/DM.
+hub_broadcast_ephemeral_to_channel_members :: proc(
+	srv: ^Server,
+	workspace_id, channel_id, kind, actor_id: string,
+) {
+	Ephemeral :: struct {
+		op:         string `json:"op"`,
+		type:       string `json:"type"`,
+		channel_id: string `json:"channel_id,omitempty"`,
+		actor_id:   string `json:"actor_id"`,
+		ts:         i64    `json:"ts"`,
+	}
+	data, err := json.marshal(
+		Ephemeral{
+			op         = "ephemeral",
+			type       = kind,
+			channel_id = channel_id,
+			actor_id   = actor_id,
+			ts         = protocol.now_unix(),
+		},
+		allocator = context.temp_allocator,
+	)
+	if err != nil {
+		return
+	}
+
+	restrict_members := false
+	member_actor_ids: []string = nil
+	{
+		sync.mutex_lock(&srv.store.mu)
+		if ch, cok := srv.store.channels[channel_id]; cok && ch.workspace_id == workspace_id {
+			if ch.kind != "public" {
+				restrict_members = true
+				member_actor_ids = collect_channel_member_ids_locked(&srv.store, ch.id, context.temp_allocator)
+			}
+		} else {
+			restrict_members = true
+		}
+		sync.mutex_unlock(&srv.store.mu)
+	}
+
+	hub_send_channel_frame(&srv.hub, workspace_id, channel_id, data, member_actor_ids, restrict_members)
+}
+
 @(private)
 hub_send_channel_frame :: proc(
 	h: ^Hub,
@@ -528,6 +603,9 @@ handle_runtime_jams_route :: proc(srv: ^Server, req: Http_Request, segs: []strin
 			}
 			if jam.status != "active" {
 				return json_error(409, "sync has ended")
+			}
+			if strings.trim_space(srv.cfg.livekit_api_key) == "" || strings.trim_space(srv.cfg.livekit_api_secret) == "" {
+				return json_error(503, "LiveKit credentials are not configured")
 			}
 			Body :: struct {
 				identity:     string `json:"identity"`,
@@ -638,7 +716,7 @@ handle_runtime_jam_transcript :: proc(srv: ^Server, req: Http_Request, jam_id: s
 		hub_broadcast_interim_transcript(&srv.hub, tr, "", member_ids, restrict)
 		return json_response(200, tr)
 	}
-	hub_broadcast_event(&srv.hub, evt)
+	hub_broadcast_event_to_channel_members(srv, evt)
 	return json_response(201, tr)
 }
 

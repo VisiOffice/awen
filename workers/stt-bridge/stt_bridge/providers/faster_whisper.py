@@ -7,9 +7,12 @@ Install the optional extra to enable:
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 import io
+import sys
+import threading
 import wave
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from typing import Any
 
 from . import STTProviderError, TranscriptChunk
@@ -25,8 +28,10 @@ class FasterWhisperStream:
         sample_rate: int,
         channels: int,
         chunk_secs: float = 3.0,
+        model_loader: Callable[[], Any] | None = None,
     ) -> None:
         self._model = model
+        self._model_loader = model_loader
         self._sample_rate = sample_rate
         self._channels = channels
         self._window_bytes = max(
@@ -40,7 +45,8 @@ class FasterWhisperStream:
         self._finished = False
 
     async def start(self) -> None:
-        return
+        if self._model is None and self._model_loader is not None:
+            self._model = await asyncio.to_thread(self._model_loader)
 
     async def send_audio(self, pcm_bytes: bytes) -> None:
         if self._closed or not pcm_bytes:
@@ -115,18 +121,22 @@ class FasterWhisperProvider:
         self.device = device
         self.chunk_secs = chunk_secs
         self._model: Any = None
+        self._model_lock = threading.Lock()
 
     def _ensure_model(self) -> Any:
         if self._model is not None:
             return self._model
-        try:
-            from faster_whisper import WhisperModel  # type: ignore[import-not-found]
-        except ImportError as exc:
-            raise STTProviderError(
-                'faster-whisper is not installed. Install with: pip install -e ".[whisper]"'
-            ) from exc
-        self._model = WhisperModel(self.model_size, device=self.device)
-        return self._model
+        with self._model_lock:
+            if self._model is not None:
+                return self._model
+            try:
+                from faster_whisper import WhisperModel  # type: ignore[import-not-found]
+            except ImportError as exc:
+                raise STTProviderError(
+                    'faster-whisper is not installed. Install with: pip install -e ".[whisper]"'
+                ) from exc
+            self._model = WhisperModel(self.model_size, device=self.device)
+            return self._model
 
     def open_stream(
         self,
@@ -137,10 +147,18 @@ class FasterWhisperProvider:
         speaker_label: str,
     ) -> FasterWhisperStream:
         _ = (speaker_actor_id, speaker_label)
-        model = self._ensure_model()
+        if (
+            self._model is None
+            and "faster_whisper" not in sys.modules
+            and importlib.util.find_spec("faster_whisper") is None
+        ):
+            raise STTProviderError(
+                'faster-whisper is not installed. Install with: pip install -e ".[whisper]"'
+            )
         return FasterWhisperStream(
-            model,
+            self._model,
             sample_rate=sample_rate,
             channels=channels,
             chunk_secs=self.chunk_secs,
+            model_loader=self._ensure_model,
         )

@@ -63,6 +63,7 @@ def create_provider(config: BridgeConfig) -> StreamingSTTProvider:
             interim_results=config.emit_interim,
             endpointing_ms=config.deepgram_endpointing_ms,
             utterance_end_ms=config.deepgram_utterance_end_ms,
+            keepalive_interval_secs=config.deepgram_keepalive_secs,
             ws_url=config.deepgram_ws_url,
         )
     if name == "fake":

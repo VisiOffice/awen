@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 import httpx
@@ -49,7 +49,7 @@ class SyncInfo:
 class SubscriberTokenInfo:
     jam: SyncInfo
     livekit_url: str
-    token: str
+    token: str = field(repr=False)
     identity: str
 
 

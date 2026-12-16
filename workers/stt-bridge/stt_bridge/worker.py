@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+from collections import deque
 import logging
 import signal
 import sys
+import time
 
 from .audio import AudioSourceFactory
 from .awen_client import AwenAPIError, AwenRuntimeClient, SyncInfo
@@ -36,7 +38,10 @@ class STTBridgeWorker:
         self._stop_event = asyncio.Event()
         self._sessions: dict[str, SyncTranscriptionSession] = {}
         self._tasks: dict[str, asyncio.Task[None]] = {}
-        self.completed_sessions: list[SyncTranscriptionSession] = []
+        self._empty_cooldowns: dict[str, float] = {}
+        self.completed_sessions: deque[SyncTranscriptionSession] = deque(
+            maxlen=max(1, config.max_completed_sessions)
+        )
 
     def request_stop(self) -> None:
         self._stop_event.set()
@@ -51,6 +56,7 @@ class STTBridgeWorker:
         """Polls active Syncs, launches sessions up to concurrency cap, tears down ended Syncs."""
         active_list = await self.client.list_active_syncs(workspace_id=self.config.workspace_id)
         desired: dict[str, SyncInfo] = {s.id: s for s in active_list if s.status == "active"}
+        now = time.monotonic()
 
         # Clean up finished tasks first.
         for jid in list(self._tasks.keys()):
@@ -59,6 +65,18 @@ class STTBridgeWorker:
                 sess = self._sessions.pop(jid, None)
                 if sess is not None:
                     self.completed_sessions.append(sess)
+                    if (
+                        sess.ended_due_to_empty_room
+                        and jid in desired
+                        and self.config.empty_room_cooldown_secs > 0
+                        and jid not in self._empty_cooldowns
+                    ):
+                        self._empty_cooldowns[jid] = now + self.config.empty_room_cooldown_secs
+
+        # Clear empty-room cooldowns once expired or once the Sync has ended.
+        for jid in list(self._empty_cooldowns.keys()):
+            if jid not in desired or self._empty_cooldowns[jid] <= now:
+                self._empty_cooldowns.pop(jid, None)
 
         # Tear down sessions for Syncs that have ended.
         ended_tasks: list[asyncio.Task[None]] = []
@@ -73,11 +91,29 @@ class STTBridgeWorker:
                 ended_tasks.append(task)
 
         if ended_tasks:
-            await asyncio.gather(*ended_tasks, return_exceptions=True)
+            try:
+                await asyncio.wait_for(
+                    asyncio.gather(*ended_tasks, return_exceptions=True),
+                    timeout=max(0.01, self.config.teardown_timeout_secs),
+                )
+            except asyncio.TimeoutError:
+                logger.warning(
+                    "Timed out after %.1fs tearing down %d ended Sync session(s); cancelling",
+                    self.config.teardown_timeout_secs,
+                    len(ended_tasks),
+                )
+                for task in ended_tasks:
+                    if not task.done():
+                        task.cancel()
 
         # Start sessions for newly discovered active Syncs while respecting bounded concurrency.
         for jid, sync in desired.items():
             if jid in self._tasks:
+                sess = self._sessions.get(jid)
+                if sess is not None and sess.is_connected and not sync.transcribing:
+                    await sess.ensure_transcribing_asserted()
+                continue
+            if jid in self._empty_cooldowns:
                 continue
             if len(self._tasks) >= self.config.max_concurrent_syncs:
                 logger.warning(
@@ -115,6 +151,9 @@ class STTBridgeWorker:
             raise
         except Exception:
             logger.exception("Unhandled error in Sync %s transcription session", jam_id)
+        finally:
+            if sess.ended_due_to_empty_room and self.config.empty_room_cooldown_secs > 0:
+                self._empty_cooldowns[jam_id] = time.monotonic() + self.config.empty_room_cooldown_secs
 
     async def run_forever(self) -> None:
         """Continuously discovers active Syncs and manages live transcription until stopped."""

@@ -7,6 +7,7 @@ import "core:fmt"
 import "core:net"
 import "core:os"
 import "core:strings"
+import "core:sync"
 import "core:testing"
 
 import "awen:pq"
@@ -40,6 +41,26 @@ stt_dial_ws :: proc(t: ^testing.T, port: int, token: string) -> net.TCP_Socket {
 	testing.expect(t, hok, "should read hello frame")
 	testing.expect(t, strings.contains(string(hello.payload), `"op":"hello"`))
 	return sock
+}
+
+@(private = "file")
+stt_add_human :: proc(s: ^Store, workspace_id, handle, display_name: string) -> (actor: protocol.Actor, token: string) {
+	sync.mutex_lock(&s.mu)
+	defer sync.mutex_unlock(&s.mu)
+
+	now := protocol.now_unix()
+	actor = protocol.Actor{
+		id           = protocol.new_id("act"),
+		workspace_id = strings.clone(workspace_id),
+		kind         = "human",
+		handle       = strings.clone(handle),
+		display_name = strings.clone(display_name),
+		status       = "active",
+		created_at   = now,
+	}
+	s.actors[actor.id] = actor
+	token = issue_token_locked(s, workspace_id, actor.id, "test-human")
+	return actor, token
 }
 
 @(test)
@@ -665,4 +686,501 @@ test_stt_postgres_persistence_interim_not_stored_final_searchable :: proc(t: ^te
 		testing.expect_value(t, st, 200)
 		testing.expect(t, !strings.contains(body, "nebula"))
 	}
+}
+
+@(test)
+test_stt_private_channel_and_dm_ws_isolation :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	secret := "rt_stt_ws_isolation_secret_123456"
+	lk_secret := "awen_stt_lk_secret_32_bytes_minimum!"
+
+	srv := new(Server)
+	defer free(srv)
+	testing.expect_value(
+		t,
+		server_init(
+			srv,
+			Config{
+				host               = "127.0.0.1",
+				port               = 0,
+				runtime_secret     = secret,
+				livekit_url        = "ws://127.0.0.1:7880",
+				livekit_api_key    = "awen_dev_key",
+				livekit_api_secret = lk_secret,
+			},
+		),
+		"",
+	)
+	server_start_async(srv)
+	defer server_stop(srv)
+	p := srv.bound_port
+
+	// Bootstrap workspace with Alice (owner), Bob (private/DM member), and Outsider (same workspace, non-member).
+	st, body, ok := test_http_call(
+		p,
+		"POST",
+		"/v1/auth/bootstrap",
+		"",
+		`{"slug":"stt-priv-iso","workspace_name":"STT Priv Iso","handle":"alice","display_name":"Alice"}`,
+	)
+	testing.expect(t, ok)
+	testing.expect_value(t, st, 201)
+	boot: Bootstrap_Result
+	testing.expect(t, json.unmarshal(transmute([]byte)body, &boot, allocator = context.temp_allocator) == nil)
+
+	bob, bob_tok := stt_add_human(&srv.store, boot.workspace.id, "bob", "Bob")
+	_, outsider_tok := stt_add_human(&srv.store, boot.workspace.id, "outsider", "Outsider")
+
+	// Create private channel and add Bob (NOT Outsider).
+	st, body, ok = test_http_call(
+		p,
+		"POST",
+		fmt.tprintf("/v1/workspaces/%s/channels", boot.workspace.id),
+		boot.token,
+		`{"name":"top-secret-sync","kind":"private"}`,
+	)
+	testing.expect(t, ok)
+	testing.expect_value(t, st, 201)
+	priv_ch: protocol.Channel
+	testing.expect(t, json.unmarshal(transmute([]byte)body, &priv_ch, allocator = context.temp_allocator) == nil)
+
+	st, _, ok = test_http_call(
+		p,
+		"POST",
+		fmt.tprintf("/v1/channels/%s/members", priv_ch.id),
+		boot.token,
+		fmt.tprintf(`{{"actor_id":"%s","role":"member"}}`, bob.id),
+	)
+	testing.expect(t, ok)
+	testing.expect_value(t, st, 200)
+
+	// Create DM between Alice and Bob (NOT Outsider).
+	st, body, ok = test_http_call(
+		p,
+		"POST",
+		fmt.tprintf("/v1/workspaces/%s/dms", boot.workspace.id),
+		boot.token,
+		fmt.tprintf(`{{"participant_actor_ids":["%s"]}}`, bob.id),
+	)
+	testing.expect(t, ok)
+	testing.expect_value(t, st, 201)
+	dm_ch: protocol.Channel
+	testing.expect(t, json.unmarshal(transmute([]byte)body, &dm_ch, allocator = context.temp_allocator) == nil)
+
+	// Connect both Bob (member) and Outsider (non-member) with unfiltered workspace WS sockets.
+	bob_ws := stt_dial_ws(t, p, bob_tok)
+	defer net.close(bob_ws)
+	outsider_ws := stt_dial_ws(t, p, outsider_tok)
+	defer net.close(outsider_ws)
+
+	Jam_Resp :: struct {
+		jam: protocol.Jam `json:"jam"`,
+	}
+
+	// Exercise BOTH the private channel AND the DM channel.
+	channels := [2]protocol.Channel{priv_ch, dm_ch}
+	for ch in channels {
+		st, body, ok = test_http_call(
+			p,
+			"POST",
+			fmt.tprintf("/v1/channels/%s/jams", ch.id),
+			boot.token,
+			`{"title":"Confidential Sync"}`,
+		)
+		testing.expect(t, ok)
+		testing.expect_value(t, st, 201)
+		jr: Jam_Resp
+		testing.expect(t, json.unmarshal(transmute([]byte)body, &jr, allocator = context.temp_allocator) == nil)
+
+		// LiveKit webhooks: room_started, participant_joined, participant_left.
+		lk_wh_tok, lk_ok := protocol.mint_livekit_token("awen_dev_key", lk_secret, "livekit", "livekit", jr.jam.livekit_room, 60, context.temp_allocator)
+		testing.expect(t, lk_ok)
+		st, _, ok = test_http_call(
+			p,
+			"POST",
+			"/v1/webhooks/livekit",
+			lk_wh_tok,
+			fmt.tprintf(`{{"event":"room_started","room":{{"name":"%s"}}}}`, jr.jam.livekit_room),
+		)
+		testing.expect(t, ok)
+		testing.expect_value(t, st, 200)
+
+		st, _, ok = test_http_call(
+			p,
+			"POST",
+			"/v1/webhooks/livekit",
+			lk_wh_tok,
+			fmt.tprintf(`{{"event":"participant_joined","room":{{"name":"%s"}},"participant":{{"identity":"%s","name":"Bob"}}}}`, jr.jam.livekit_room, bob.id),
+		)
+		testing.expect(t, ok)
+		testing.expect_value(t, st, 200)
+
+		// Toggle transcribing: true.
+		st, _, ok = test_http_call(p, "POST", fmt.tprintf("/v1/runtime/jams/%s/transcribing", jr.jam.id), secret, `{"transcribing":true}`)
+		testing.expect(t, ok)
+		testing.expect_value(t, st, 200)
+
+		// Runtime interim + final transcripts.
+		st, _, ok = test_http_call(
+			p,
+			"POST",
+			fmt.tprintf("/v1/jams/%s/transcripts", jr.jam.id),
+			secret,
+			fmt.tprintf(`{{"speaker_actor_id":"%s","text":"secret runtime interim","start_ms":100,"end_ms":300,"is_final":false}}`, boot.actor.id),
+		)
+		testing.expect(t, ok)
+		testing.expect_value(t, st, 200)
+
+		st, _, ok = test_http_call(
+			p,
+			"POST",
+			fmt.tprintf("/v1/jams/%s/transcripts", jr.jam.id),
+			secret,
+			fmt.tprintf(`{{"speaker_actor_id":"%s","text":"secret runtime final","start_ms":100,"end_ms":900,"is_final":true}}`, boot.actor.id),
+		)
+		testing.expect(t, ok)
+		testing.expect_value(t, st, 201)
+
+		// Actor interim + final transcripts.
+		st, _, ok = test_http_call(
+			p,
+			"POST",
+			fmt.tprintf("/v1/jams/%s/transcripts", jr.jam.id),
+			boot.token,
+			`{"text":"secret actor interim","start_ms":1000,"end_ms":1200,"is_final":false}`,
+		)
+		testing.expect(t, ok)
+		testing.expect_value(t, st, 200)
+
+		st, _, ok = test_http_call(
+			p,
+			"POST",
+			fmt.tprintf("/v1/jams/%s/transcripts", jr.jam.id),
+			boot.token,
+			`{"text":"secret actor final","start_ms":1000,"end_ms":1800,"is_final":true}`,
+		)
+		testing.expect(t, ok)
+		testing.expect_value(t, st, 201)
+
+		// participant_left webhook + transcribing: false + end Sync.
+		st, _, ok = test_http_call(
+			p,
+			"POST",
+			"/v1/webhooks/livekit",
+			lk_wh_tok,
+			fmt.tprintf(`{{"event":"participant_left","room":{{"name":"%s"}},"participant":{{"identity":"%s","name":"Bob"}}}}`, jr.jam.livekit_room, bob.id),
+		)
+		testing.expect(t, ok)
+		testing.expect_value(t, st, 200)
+
+		st, _, ok = test_http_call(p, "POST", fmt.tprintf("/v1/runtime/jams/%s/transcribing", jr.jam.id), secret, `{"transcribing":false}`)
+		testing.expect(t, ok)
+		testing.expect_value(t, st, 200)
+
+		st, _, ok = test_http_call(p, "POST", fmt.tprintf("/v1/jams/%s/end", jr.jam.id), boot.token, "")
+		testing.expect(t, ok)
+		testing.expect_value(t, st, 200)
+
+		// Verify Bob (member) received all 11 private/DM frames in order (skipping presence.updated).
+		expected_snippets := [11]string{
+			`"type":"jam.started"`,
+			`"type":"room_started"`,
+			`"type":"participant_joined"`,
+			`"type":"jam.transcribing"`,
+			`secret runtime interim`,
+			`secret runtime final`,
+			`secret actor interim`,
+			`secret actor final`,
+			`"type":"participant_left"`,
+			`"transcribing":false`,
+			`"type":"jam.ended"`,
+		}
+		for snippet in expected_snippets {
+			payload := ""
+			for _ in 0 ..< 8 {
+				f, fok := protocol.read_ws_frame(bob_ws, context.temp_allocator)
+				testing.expect(t, fok, "member WS should receive private/DM Sync frame")
+				pstr := string(f.payload)
+				if strings.contains(pstr, `"type":"presence.updated"`) {
+					continue
+				}
+				payload = pstr
+				break
+			}
+			testing.expect(t, strings.contains(payload, snippet), fmt.tprintf("expected %s in %s", snippet, payload))
+		}
+	}
+
+	// Post a public sentinel message in #general. The VERY FIRST non-presence frame Outsider receives
+	// MUST be this public sentinel, proving Outsider received ZERO private-channel or DM Sync/transcript/webhook frames!
+	st, _, ok = test_http_call(
+		p,
+		"POST",
+		fmt.tprintf("/v1/channels/%s/messages", boot.channel.id),
+		boot.token,
+		`{"body":"PUBLIC_SENTINEL_ISOLATION_CHECK"}`,
+	)
+	testing.expect(t, ok)
+	testing.expect_value(t, st, 201)
+
+	out_str := ""
+	for _ in 0 ..< 8 {
+		out_frame, out_ok := protocol.read_ws_frame(outsider_ws, context.temp_allocator)
+		testing.expect(t, out_ok, "outsider WS should receive public sentinel")
+		pstr := string(out_frame.payload)
+		if strings.contains(pstr, `"type":"presence.updated"`) {
+			continue
+		}
+		out_str = pstr
+		break
+	}
+	testing.expect(t, strings.contains(out_str, `"type":"message.created"`), fmt.tprintf("outsider leaked non-sentinel frame: %s", out_str))
+	testing.expect(t, strings.contains(out_str, "PUBLIC_SENTINEL_ISOLATION_CHECK"), fmt.tprintf("outsider leaked frame before sentinel: %s", out_str))
+}
+
+@(test)
+test_stt_actor_spoofing_agent_membership_ended_sync_and_503 :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	secret := "rt_stt_spoof_503_secret_123456"
+	lk_secret := "awen_stt_lk_secret_32_bytes_minimum!"
+
+	srv := new(Server)
+	defer free(srv)
+	testing.expect_value(
+		t,
+		server_init(
+			srv,
+			Config{
+				host               = "127.0.0.1",
+				port               = 0,
+				runtime_secret     = secret,
+				livekit_url        = "ws://127.0.0.1:7880",
+				livekit_api_key    = "awen_dev_key",
+				livekit_api_secret = lk_secret,
+			},
+		),
+		"",
+	)
+	server_start_async(srv)
+	defer server_stop(srv)
+	p := srv.bound_port
+
+	// Bootstrap WS1 (Alice = owner/admin) and WS2 (Carol = other workspace).
+	st, body, ok := test_http_call(
+		p,
+		"POST",
+		"/v1/auth/bootstrap",
+		"",
+		`{"slug":"stt-spoof-1","workspace_name":"STT Spoof 1","handle":"alice","display_name":"Alice"}`,
+	)
+	testing.expect_value(t, st, 201)
+	ws1: Bootstrap_Result
+	testing.expect(t, json.unmarshal(transmute([]byte)body, &ws1, allocator = context.temp_allocator) == nil)
+
+	st, body, ok = test_http_call(
+		p,
+		"POST",
+		"/v1/auth/bootstrap",
+		"",
+		`{"slug":"stt-spoof-2","workspace_name":"STT Spoof 2","handle":"carol","display_name":"Carol"}`,
+	)
+	testing.expect_value(t, st, 201)
+	ws2: Bootstrap_Result
+	testing.expect(t, json.unmarshal(transmute([]byte)body, &ws2, allocator = context.temp_allocator) == nil)
+
+	// Non-admin human Bob in WS1.
+	bob, bob_tok := stt_add_human(&srv.store, ws1.workspace.id, "bob", "Bob")
+
+	// Two agents in WS1: member_agent (added to #general) and non_member_agent (NOT added to #general).
+	st, body, _ = test_http_call(
+		p,
+		"POST",
+		fmt.tprintf("/v1/workspaces/%s/agents", ws1.workspace.id),
+		ws1.token,
+		`{"handle":"member_bot","display_name":"Member Bot"}`,
+	)
+	testing.expect_value(t, st, 201)
+	member_agent: Agent_Result
+	testing.expect(t, json.unmarshal(transmute([]byte)body, &member_agent, allocator = context.temp_allocator) == nil)
+
+	st, body, _ = test_http_call(
+		p,
+		"POST",
+		fmt.tprintf("/v1/workspaces/%s/agents", ws1.workspace.id),
+		ws1.token,
+		`{"handle":"outsider_bot","display_name":"Outsider Bot"}`,
+	)
+	testing.expect_value(t, st, 201)
+	non_member_agent: Agent_Result
+	testing.expect(t, json.unmarshal(transmute([]byte)body, &non_member_agent, allocator = context.temp_allocator) == nil)
+
+	st, _, _ = test_http_call(
+		p,
+		"POST",
+		fmt.tprintf("/v1/channels/%s/members", ws1.channel.id),
+		ws1.token,
+		fmt.tprintf(`{{"actor_id":"%s","role":"member"}}`, member_agent.actor.id),
+	)
+	testing.expect_value(t, st, 200)
+
+	// Start a Sync in public #general.
+	st, body, _ = test_http_call(
+		p,
+		"POST",
+		fmt.tprintf("/v1/channels/%s/jams", ws1.channel.id),
+		ws1.token,
+		`{"title":"Public Sync"}`,
+	)
+	testing.expect_value(t, st, 201)
+	Jam_Resp :: struct {
+		jam: protocol.Jam `json:"jam"`,
+	}
+	jr: Jam_Resp
+	testing.expect(t, json.unmarshal(transmute([]byte)body, &jr, allocator = context.temp_allocator) == nil)
+
+	// 1. Agent NOT a member of public #general is rejected with 403.
+	st, _, _ = test_http_call(
+		p,
+		"POST",
+		fmt.tprintf("/v1/jams/%s/transcripts", jr.jam.id),
+		non_member_agent.token,
+		`{"text":"Unauthorized agent write","is_final":true}`,
+	)
+	testing.expect_value(t, st, 403)
+
+	// 2. Non-admin human Bob cannot spoof Alice's speaker_actor_id -> 403.
+	st, _, _ = test_http_call(
+		p,
+		"POST",
+		fmt.tprintf("/v1/jams/%s/transcripts", jr.jam.id),
+		bob_tok,
+		fmt.tprintf(`{{"speaker_actor_id":"%s","text":"Spoofing Alice","is_final":true}}`, ws1.actor.id),
+	)
+	testing.expect_value(t, st, 403)
+
+	// Non-admin human Bob cannot pass a nonexistent speaker_actor_id -> 403.
+	st, _, _ = test_http_call(
+		p,
+		"POST",
+		fmt.tprintf("/v1/jams/%s/transcripts", jr.jam.id),
+		bob_tok,
+		`{"speaker_actor_id":"act_does_not_exist","text":"Fake actor","is_final":true}`,
+	)
+	testing.expect_value(t, st, 403)
+
+	// Non-admin human Bob CAN attribute to himself -> 201.
+	st, body, _ = test_http_call(
+		p,
+		"POST",
+		fmt.tprintf("/v1/jams/%s/transcripts", jr.jam.id),
+		bob_tok,
+		fmt.tprintf(`{{"speaker_actor_id":"%s","text":"Bob speaking","is_final":true}}`, bob.id),
+	)
+	testing.expect_value(t, st, 201)
+	testing.expect(t, strings.contains(body, bob.id))
+
+	// Member agent cannot spoof Alice -> 403.
+	st, _, _ = test_http_call(
+		p,
+		"POST",
+		fmt.tprintf("/v1/jams/%s/transcripts", jr.jam.id),
+		member_agent.token,
+		fmt.tprintf(`{{"speaker_actor_id":"%s","text":"Bot spoofing Alice","is_final":true}}`, ws1.actor.id),
+	)
+	testing.expect_value(t, st, 403)
+
+	// 3. Admin Alice attributing nonexistent or cross-workspace speaker_actor_id -> 400 (prevents Postgres FK failure).
+	st, _, _ = test_http_call(
+		p,
+		"POST",
+		fmt.tprintf("/v1/jams/%s/transcripts", jr.jam.id),
+		ws1.token,
+		`{"speaker_actor_id":"act_does_not_exist","text":"Nonexistent FK","is_final":true}`,
+	)
+	testing.expect_value(t, st, 400)
+
+	st, _, _ = test_http_call(
+		p,
+		"POST",
+		fmt.tprintf("/v1/jams/%s/transcripts", jr.jam.id),
+		ws1.token,
+		fmt.tprintf(`{{"speaker_actor_id":"%s","text":"Cross workspace FK","is_final":true}}`, ws2.actor.id),
+	)
+	testing.expect_value(t, st, 400)
+
+	// Admin Alice attributing non-member agent in same workspace -> 403.
+	st, _, _ = test_http_call(
+		p,
+		"POST",
+		fmt.tprintf("/v1/jams/%s/transcripts", jr.jam.id),
+		ws1.token,
+		fmt.tprintf(`{{"speaker_actor_id":"%s","text":"Non-member bot","is_final":true}}`, non_member_agent.actor.id),
+	)
+	testing.expect_value(t, st, 403)
+
+	// Admin Alice attributing valid speaker Bob -> 201.
+	st, body, _ = test_http_call(
+		p,
+		"POST",
+		fmt.tprintf("/v1/jams/%s/transcripts", jr.jam.id),
+		ws1.token,
+		fmt.tprintf(`{{"speaker_actor_id":"%s","text":"Admin attributing Bob","is_final":true}}`, bob.id),
+	)
+	testing.expect_value(t, st, 201)
+	testing.expect(t, strings.contains(body, bob.id))
+
+	// 4. POST /v1/runtime/jams/:id/token returns 503 when LiveKit credentials are unconfigured.
+	saved_key := srv.cfg.livekit_api_key
+	srv.cfg.livekit_api_key = ""
+	st, _, _ = test_http_call(p, "POST", fmt.tprintf("/v1/runtime/jams/%s/token", jr.jam.id), secret, `{}`)
+	testing.expect_value(t, st, 503)
+	srv.cfg.livekit_api_key = saved_key
+
+	saved_sec := srv.cfg.livekit_api_secret
+	srv.cfg.livekit_api_secret = ""
+	st, _, _ = test_http_call(p, "POST", fmt.tprintf("/v1/runtime/jams/%s/token", jr.jam.id), secret, `{}`)
+	testing.expect_value(t, st, 503)
+	srv.cfg.livekit_api_secret = saved_sec
+
+	// 5. Ended Sync rejects interim and final transcript writes with 409 for both actor and runtime callers.
+	st, _, _ = test_http_call(p, "POST", fmt.tprintf("/v1/jams/%s/end", jr.jam.id), ws1.token, "")
+	testing.expect_value(t, st, 200)
+
+	st, _, _ = test_http_call(
+		p,
+		"POST",
+		fmt.tprintf("/v1/jams/%s/transcripts", jr.jam.id),
+		ws1.token,
+		`{"text":"Late actor interim","is_final":false}`,
+	)
+	testing.expect_value(t, st, 409)
+
+	st, _, _ = test_http_call(
+		p,
+		"POST",
+		fmt.tprintf("/v1/jams/%s/transcripts", jr.jam.id),
+		ws1.token,
+		`{"text":"Late actor final","is_final":true}`,
+	)
+	testing.expect_value(t, st, 409)
+
+	st, _, _ = test_http_call(
+		p,
+		"POST",
+		fmt.tprintf("/v1/jams/%s/transcripts", jr.jam.id),
+		secret,
+		fmt.tprintf(`{{"speaker_actor_id":"%s","text":"Late runtime interim","is_final":false}}`, ws1.actor.id),
+	)
+	testing.expect_value(t, st, 409)
+
+	st, _, _ = test_http_call(
+		p,
+		"POST",
+		fmt.tprintf("/v1/jams/%s/transcripts", jr.jam.id),
+		secret,
+		fmt.tprintf(`{{"speaker_actor_id":"%s","text":"Late runtime final","is_final":true}}`, ws1.actor.id),
+	)
+	testing.expect_value(t, st, 409)
 }

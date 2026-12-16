@@ -1313,7 +1313,7 @@ handle_channels_route :: proc(srv: ^Server, req: Http_Request, actor: protocol.A
 				audit_runtime_jam_start(srv, actor, jam, created)
 			}
 			if created {
-				hub_broadcast_event(&srv.hub, evt)
+				hub_broadcast_event_to_channel_members(srv, evt)
 			}
 			lk_token, tok_ok := protocol.mint_livekit_token(
 				srv.cfg.livekit_api_key,
@@ -1449,7 +1449,7 @@ handle_jams_route :: proc(srv: ^Server, req: Http_Request, actor: protocol.Actor
 			if serr != "" {
 				return json_error(404, serr)
 			}
-			hub_broadcast_event(&srv.hub, evt)
+			hub_broadcast_event_to_channel_members(srv, evt)
 			return json_response(200, jam)
 		}
 	case "transcripts":
@@ -1495,7 +1495,7 @@ handle_jams_route :: proc(srv: ^Server, req: Http_Request, actor: protocol.Actor
 				hub_broadcast_interim_transcript(&srv.hub, tr, actor.id, member_ids, restrict)
 				return json_response(200, tr)
 			}
-			hub_broadcast_event(&srv.hub, evt)
+			hub_broadcast_event_to_channel_members(srv, evt)
 			return json_response(201, tr)
 		}
 	}
@@ -1537,16 +1537,16 @@ handle_livekit_webhook :: proc(srv: ^Server, req: Http_Request) -> Http_Response
 	switch wh.event {
 	case "room_started":
 		if jam, found := store_find_active_jam_by_room(&srv.store, wh.room.name); found {
-			hub_broadcast_ephemeral(&srv.hub, jam.workspace_id, jam.channel_id, wh.event, jam.started_by)
+			hub_broadcast_ephemeral_to_channel_members(srv, jam.workspace_id, jam.channel_id, wh.event, jam.started_by)
 		}
 	case "room_finished":
 		if _, evt, found := store_end_jam_by_room(&srv.store, wh.room.name); found {
-			hub_broadcast_event(&srv.hub, evt)
+			hub_broadcast_event_to_channel_members(srv, evt)
 		}
 	case "participant_joined", "participant_left":
 		if jam, found := store_find_active_jam_by_room(&srv.store, wh.room.name); found {
 			store_record_jam_participant(&srv.store, jam.id, wh.participant.identity)
-			hub_broadcast_ephemeral(&srv.hub, jam.workspace_id, jam.channel_id, wh.event, wh.participant.identity)
+			hub_broadcast_ephemeral_to_channel_members(srv, jam.workspace_id, jam.channel_id, wh.event, wh.participant.identity)
 		}
 	}
 

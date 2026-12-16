@@ -149,6 +149,11 @@ class LiveKitRoomAudioSource:
             f"{self._bridge_identity_prefix}_"
         )
 
+    @staticmethod
+    def _resolve_track_id(track: Any, publication: Any, participant: Any) -> str:
+        actor_id = str(getattr(participant, "identity", "") or "").strip()
+        return str(getattr(publication, "sid", "") or getattr(track, "sid", "") or actor_id)
+
     def _emit_track(self, track: Any, publication: Any, participant: Any) -> None:
         from livekit import rtc  # type: ignore[import-untyped]
 
@@ -158,7 +163,7 @@ class LiveKitRoomAudioSource:
         if not actor_id or self._is_bridge_identity(actor_id):
             return
         label = str(getattr(participant, "name", "") or "").strip() or actor_id
-        track_id = str(getattr(publication, "sid", "") or getattr(track, "sid", "") or actor_id)
+        track_id = self._resolve_track_id(track, publication, participant)
         if track_id in self._tracks:
             return
         st = LiveKitSpeakerTrack(
@@ -198,8 +203,7 @@ class LiveKitRoomAudioSource:
 
         @room.on("track_unsubscribed")
         def _on_track_unsubscribed(track: Any, publication: Any, participant: Any) -> None:
-            _ = (track, participant)
-            tid = str(getattr(publication, "sid", "") or "")
+            tid = self._resolve_track_id(track, publication, participant)
             if tid and tid in self._tracks:
                 self._tracks.pop(tid, None)
                 self._events.put_nowait(TrackEnded(track_id=tid))
@@ -226,6 +230,9 @@ class LiveKitRoomAudioSource:
             for pub in getattr(participant, "track_publications", {}).values():
                 if getattr(pub, "subscribed", False) and getattr(pub, "track", None) is not None:
                     self._emit_track(pub.track, pub, participant)
+
+        if self.participant_count() == 0:
+            self._events.put_nowait(RoomEmpty())
 
     def participant_count(self) -> int:
         if self._room is None:

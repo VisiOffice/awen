@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections import deque
 import logging
 from typing import Any
 
@@ -49,10 +50,25 @@ class SyncTranscriptionSession:
         self._track_tasks: dict[str, asyncio.Task[None]] = {}
         self._empty_timer_task: asyncio.Task[None] | None = None
         self._transcribing_active = False
-        self.posted_segments: list[dict[str, Any]] = []
+        self._connected = False
+        self.ended_due_to_empty_room = False
+        self.posted_segments: deque[dict[str, Any]] = deque(
+            maxlen=max(1, config.max_posted_segments)
+        )
+
+    @property
+    def is_connected(self) -> bool:
+        return self._connected and not self._stop_event.is_set()
 
     def request_stop(self) -> None:
         self._stop_event.set()
+
+    async def ensure_transcribing_asserted(self) -> None:
+        """Re-asserts `transcribing: true` on awen-server (e.g., after server restart)."""
+        if not self.is_connected:
+            return
+        self._transcribing_active = False
+        await self._set_transcribing_safe(True)
 
     async def run(self) -> None:
         """Runs the session with reconnect backoff until stopped, Sync ends, or room empties."""
@@ -112,11 +128,16 @@ class SyncTranscriptionSession:
                     backoff = min(backoff * 2.0, self.config.max_backoff_secs)
                     continue
 
+                self._connected = True
                 await self._set_transcribing_safe(True)
+                if source.participant_count() == 0:
+                    self._arm_empty_timer(source)
                 should_reconnect = await self._consume_room_events(source)
+                self._connected = False
                 await self._cancel_all_tracks()
-                await source.aclose()
+                src_to_close = source
                 source = None
+                await src_to_close.aclose()
 
                 if not should_reconnect or self._stop_event.is_set():
                     return
@@ -130,10 +151,13 @@ class SyncTranscriptionSession:
                 await self._sleep_or_stop(backoff)
                 backoff = min(backoff * 2.0, self.config.max_backoff_secs)
         finally:
+            self._connected = False
             self._cancel_empty_timer()
             await self._cancel_all_tracks()
             if source is not None:
-                await source.aclose()
+                src_to_close = source
+                source = None
+                await src_to_close.aclose()
             await self._set_transcribing_safe(False)
 
     async def _consume_room_events(self, source: RoomAudioSource) -> bool:
@@ -208,6 +232,7 @@ class SyncTranscriptionSession:
                     self.sync.id,
                     self.config.empty_room_grace_secs,
                 )
+                self.ended_due_to_empty_room = True
                 self._stop_event.set()
 
         self._empty_timer_task = asyncio.create_task(_wait_and_stop())
@@ -301,6 +326,14 @@ class SyncTranscriptionSession:
                             )
                             self.posted_segments.append(res)
                         except AwenAPIError as exc:
+                            if exc.status_code in (404, 409):
+                                logger.info(
+                                    "Sync %s ended or disappeared during transcript post (HTTP %d); stopping session",
+                                    self.sync.id,
+                                    exc.status_code,
+                                )
+                                self.request_stop()
+                                return
                             logger.warning(
                                 "Failed to post transcript for Sync %s speaker %s (HTTP %d): %s",
                                 self.sync.id,
@@ -315,34 +348,79 @@ class SyncTranscriptionSession:
                                 exc,
                             )
 
+                should_retry = False
                 send_task = asyncio.create_task(_send_loop())
                 recv_task = asyncio.create_task(_recv_loop())
                 try:
-                    results = await asyncio.gather(send_task, recv_task, return_exceptions=True)
-                    send_res, recv_res = results[0], results[1]
-                    if isinstance(send_res, asyncio.CancelledError) or isinstance(
-                        recv_res, asyncio.CancelledError
-                    ):
-                        raise asyncio.CancelledError
-                    if isinstance(send_res, Exception) or isinstance(recv_res, Exception):
-                        err = send_res if isinstance(send_res, Exception) else recv_res
+                    done, pending = await asyncio.wait(
+                        {send_task, recv_task},
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
+                    if send_task in done:
+                        if send_task.cancelled():
+                            raise asyncio.CancelledError
+                        send_exc = send_task.exception()
+                        if send_exc is not None:
+                            for p in pending:
+                                p.cancel()
+                            logger.warning(
+                                "STT send loop interrupted for Sync %s speaker %s (%s); retrying in %.2fs",
+                                self.sync.id,
+                                track.speaker_actor_id,
+                                send_exc,
+                                backoff,
+                            )
+                            should_retry = True
+                        else:
+                            if recv_task in pending:
+                                _, still_pending = await asyncio.wait(
+                                    {recv_task},
+                                    timeout=max(0.0, self.config.stream_drain_timeout_secs),
+                                )
+                                if still_pending:
+                                    logger.warning(
+                                        "Timed out after %.1fs draining STT results for Sync %s speaker %s",
+                                        self.config.stream_drain_timeout_secs,
+                                        self.sync.id,
+                                        track.speaker_actor_id,
+                                    )
+                                    recv_task.cancel()
+                            if recv_task.done() and not recv_task.cancelled():
+                                recv_exc = recv_task.exception()
+                                if recv_exc is not None:
+                                    logger.warning(
+                                        "STT receive error while draining Sync %s speaker %s: %s",
+                                        self.sync.id,
+                                        track.speaker_actor_id,
+                                        recv_exc,
+                                    )
+                            track_done = bool(send_task.result())
+                    else:
+                        send_task.cancel()
+                        if recv_task.cancelled():
+                            raise asyncio.CancelledError
+                        recv_exc = recv_task.exception()
+                        if self._stop_event.is_set():
+                            return
+                        reason: Any = recv_exc if recv_exc is not None else "stream closed unexpectedly"
                         logger.warning(
                             "STT stream interrupted for Sync %s speaker %s (%s); retrying in %.2fs",
                             self.sync.id,
                             track.speaker_actor_id,
-                            err,
+                            reason,
                             backoff,
                         )
-                        await self._sleep_or_stop(backoff)
-                        backoff = min(backoff * 2.0, self.config.max_backoff_secs)
-                        continue
-                    track_done = bool(send_res)
+                        should_retry = True
                 finally:
                     for t in (send_task, recv_task):
                         if not t.done():
                             t.cancel()
                     await asyncio.gather(send_task, recv_task, return_exceptions=True)
                     await stream.aclose()
+
+                if should_retry and not self._stop_event.is_set():
+                    await self._sleep_or_stop(backoff)
+                    backoff = min(backoff * 2.0, self.config.max_backoff_secs)
         finally:
             if not pump_task.done():
                 pump_task.cancel()

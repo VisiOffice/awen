@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 from collections.abc import AsyncIterator
 from typing import Any
 from urllib.parse import urlencode
@@ -89,15 +90,20 @@ class DeepgramSTTStream:
         api_key: str,
         url: str,
         speaker_actor_id: str,
+        keepalive_interval_secs: float = 8.0,
         ws_connect: Any = None,
     ) -> None:
         self._api_key = api_key
         self._url = url
         self._speaker_actor_id = speaker_actor_id
+        self._keepalive_interval_secs = keepalive_interval_secs
         self._ws_connect = ws_connect
         self._ws: Any = None
         self._closed = False
         self._finished = False
+        self._last_activity_at = time.monotonic()
+        self._send_lock = asyncio.Lock()
+        self._keepalive_task: asyncio.Task[None] | None = None
 
     async def start(self) -> None:
         if not self._api_key:
@@ -133,11 +139,51 @@ class DeepgramSTTStream:
         except Exception as exc:
             raise STTProviderError(f"Failed to connect to Deepgram streaming API: {exc}") from exc
 
+        self._last_activity_at = time.monotonic()
+        if self._keepalive_interval_secs > 0:
+            self._keepalive_task = asyncio.create_task(
+                self._keepalive_loop(),
+                name=f"deepgram-keepalive-{self._speaker_actor_id}",
+            )
+
+    async def _keepalive_loop(self) -> None:
+        interval = self._keepalive_interval_secs
+        while not self._closed and not self._finished and self._ws is not None:
+            elapsed = time.monotonic() - self._last_activity_at
+            wait_for = max(0.001, interval - elapsed)
+            await asyncio.sleep(wait_for)
+            if self._closed or self._finished or self._ws is None:
+                return
+            if (time.monotonic() - self._last_activity_at) < interval * 0.95:
+                continue
+            try:
+                async with self._send_lock:
+                    if self._closed or self._finished or self._ws is None:
+                        return
+                    await self._ws.send(json.dumps({"type": "KeepAlive"}))
+                    self._last_activity_at = time.monotonic()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.debug("Deepgram KeepAlive failed for %s: %s", self._speaker_actor_id, exc)
+                return
+
+    async def _stop_keepalive(self) -> None:
+        task = self._keepalive_task
+        self._keepalive_task = None
+        if task is not None and not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
     async def send_audio(self, pcm_bytes: bytes) -> None:
         if self._closed or self._ws is None or not pcm_bytes:
             return
         try:
-            await self._ws.send(pcm_bytes)
+            async with self._send_lock:
+                if self._closed or self._ws is None:
+                    return
+                await self._ws.send(pcm_bytes)
+                self._last_activity_at = time.monotonic()
         except Exception as exc:
             raise STTProviderError(f"Deepgram send_audio failed: {exc}") from exc
 
@@ -145,8 +191,11 @@ class DeepgramSTTStream:
         if self._finished or self._closed or self._ws is None:
             return
         self._finished = True
+        await self._stop_keepalive()
         try:
-            await self._ws.send(json.dumps({"type": "CloseStream"}))
+            async with self._send_lock:
+                if self._ws is not None:
+                    await self._ws.send(json.dumps({"type": "CloseStream"}))
         except Exception:
             pass
 
@@ -168,6 +217,7 @@ class DeepgramSTTStream:
         if self._closed:
             return
         self._closed = True
+        await self._stop_keepalive()
         ws = self._ws
         self._ws = None
         if ws is not None:
@@ -190,6 +240,7 @@ class DeepgramStreamingProvider:
         smart_format: bool = True,
         endpointing_ms: int = 300,
         utterance_end_ms: int = 1000,
+        keepalive_interval_secs: float = 8.0,
         ws_url: str = "wss://api.deepgram.com/v1/listen",
         ws_connect: Any = None,
     ) -> None:
@@ -200,6 +251,7 @@ class DeepgramStreamingProvider:
         self.smart_format = smart_format
         self.endpointing_ms = endpointing_ms
         self.utterance_end_ms = utterance_end_ms
+        self.keepalive_interval_secs = keepalive_interval_secs
         self.ws_url = ws_url
         self._ws_connect = ws_connect
 
@@ -227,5 +279,6 @@ class DeepgramStreamingProvider:
             api_key=self.api_key,
             url=url,
             speaker_actor_id=speaker_actor_id,
+            keepalive_interval_secs=self.keepalive_interval_secs,
             ws_connect=self._ws_connect,
         )
