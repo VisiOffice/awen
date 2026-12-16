@@ -115,6 +115,12 @@ Link_Unfurl :: struct {
 	image_url:   string `json:"image_url,omitempty"`,
 }
 
+Message_Approval :: struct {
+	approved_by: string `json:"approved_by"`,
+	edited:      bool   `json:"edited"`,
+	draft_id:    string `json:"draft_id,omitempty"`,
+}
+
 Message :: struct {
 	id:                     string        `json:"id"`,
 	seq:                    i64           `json:"seq"`,
@@ -134,6 +140,21 @@ Message :: struct {
 	edited_at:              i64           `json:"edited_at,omitempty"`,
 	deleted_at:             i64           `json:"deleted_at,omitempty"`,
 	created_at:             i64           `json:"created_at"`,
+	approval:               Maybe(Message_Approval) `json:"approval,omitempty"`,
+}
+
+Agent_Draft :: struct {
+	id:             string `json:"id"`,
+	workspace_id:   string `json:"workspace_id"`,
+	channel_id:     string `json:"channel_id"`,
+	thread_root_id: string `json:"thread_root_id,omitempty"`,
+	agent_actor_id: string `json:"agent_actor_id"`,
+	body:           string `json:"body"`,
+	state:          string `json:"state"`, // "pending" | "sent" | "edited_sent" | "discarded"
+	resolved_by:    string `json:"resolved_by,omitempty"`,
+	resolved_at:    i64    `json:"resolved_at,omitempty"`,
+	message_id:     string `json:"message_id,omitempty"`,
+	created_at:     i64    `json:"created_at"`,
 }
 
 Thread_Summary :: struct {
