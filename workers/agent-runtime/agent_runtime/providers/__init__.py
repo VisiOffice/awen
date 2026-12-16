@@ -37,7 +37,10 @@ class ProviderRegistry:
             return self._providers[key]
 
         if key == "anthropic":
-            inst: ModelProvider = AnthropicProvider(effort=self._config.effort)
+            inst: ModelProvider = AnthropicProvider(
+                effort=self._config.effort,
+                server_side_fallback=self._config.anthropic_server_side_fallback,
+            )
         elif key in ("openai", "openai-compatible"):
             inst = OpenAIProvider(base_url=self._config.openai_base_url)
         elif key == "fake":
@@ -47,6 +50,11 @@ class ProviderRegistry:
 
         self._providers[key] = inst
         return inst
+
+    async def aclose(self) -> None:
+        """Close all instantiated providers cleanly."""
+        for provider in list(self._providers.values()):
+            await provider.aclose()
 
 
 __all__ = [

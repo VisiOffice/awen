@@ -234,6 +234,8 @@ class ToolExecutionResult:
     rejected: bool = False
     posted_reply: bool = False
     created_draft: bool = False
+    posted_message_id: str = ""
+    created_draft_id: str = ""
 
 
 def _json_dumps(obj: Any) -> str:
@@ -358,7 +360,7 @@ async def execute_tool_call(
                         is_error=True,
                     )
                 )
-            if send_mode == "draft":
+            if send_mode != "direct":
                 draft = await client.create_draft(agent_id, ch_id, body, thread_root_id=thread_root)
                 return ToolExecutionResult(
                     block=ToolResultBlock(
@@ -366,6 +368,7 @@ async def execute_tool_call(
                         content=_json_dumps({"mode": "draft", "draft": draft}),
                     ),
                     created_draft=(ch_id == trigger_channel_id),
+                    created_draft_id=str(draft.get("id") or ""),
                 )
             msg = await client.post_message(
                 agent_id,
@@ -380,6 +383,7 @@ async def execute_tool_call(
                     content=_json_dumps({"mode": "direct", "message": msg}),
                 ),
                 posted_reply=(ch_id == trigger_channel_id),
+                posted_message_id=str(msg.get("id") or ""),
             )
 
         if name == "create_draft":
@@ -401,6 +405,7 @@ async def execute_tool_call(
                     content=_json_dumps({"draft": draft}),
                 ),
                 created_draft=(ch_id == trigger_channel_id),
+                created_draft_id=str(draft.get("id") or ""),
             )
 
         if name == "post_message":
@@ -414,7 +419,7 @@ async def execute_tool_call(
                         is_error=True,
                     )
                 )
-            if send_mode == "draft":
+            if send_mode != "direct":
                 draft = await client.create_draft(agent_id, ch_id, body)
                 return ToolExecutionResult(
                     block=ToolResultBlock(
@@ -422,6 +427,7 @@ async def execute_tool_call(
                         content=_json_dumps({"mode": "draft", "draft": draft}),
                     ),
                     created_draft=(ch_id == trigger_channel_id),
+                    created_draft_id=str(draft.get("id") or ""),
                 )
             msg = await client.post_message(
                 agent_id,
@@ -435,6 +441,7 @@ async def execute_tool_call(
                     content=_json_dumps({"mode": "direct", "message": msg}),
                 ),
                 posted_reply=(ch_id == trigger_channel_id),
+                posted_message_id=str(msg.get("id") or ""),
             )
 
         if name == "react":

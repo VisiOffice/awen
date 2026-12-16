@@ -26,11 +26,13 @@ class AwenClient:
         base_url: str,
         runtime_secret: str,
         *,
+        workspace_id: str = "",
         http_client: httpx.AsyncClient | None = None,
         timeout: float = 15.0,
     ) -> None:
         self._base_url = base_url.rstrip("/")
         self._runtime_secret = runtime_secret
+        self._workspace_id = workspace_id.strip()
         self._owns_client = http_client is None
         self._client = http_client or httpx.AsyncClient(base_url=self._base_url, timeout=timeout)
 
@@ -51,6 +53,8 @@ class AwenClient:
         }
         if act_as:
             hdrs["X-Awen-Act-As"] = act_as
+            if self._workspace_id:
+                hdrs["X-Awen-Workspace"] = self._workspace_id
         return hdrs
 
     async def _request(
