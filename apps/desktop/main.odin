@@ -356,6 +356,10 @@ on_handle :: proc(ud: rawptr, id: dagda.Object_Id, action: dagda.Action) -> bool
 	if handle_preferences_click(app, id) {
 		return true
 	}
+	// #41/#42 Header & Responsive: sidebar toggle, narrow overflow button, overlay drawer scrim.
+	if handle_header_responsive_click(app, id) {
+		return true
+	}
 
 	switch id {
 	case ID_SIGNIN_REVEAL_BTN:
@@ -569,7 +573,8 @@ on_handle :: proc(ud: rawptr, id: dagda.Object_Id, action: dagda.Action) -> bool
 		return submit_thread_reply(app)
 
 	case ID_MENU_TOGGLE_SIDE:
-		app.sidebar_hidden = !app.sidebar_hidden
+		// #41/#42 Header & Responsive
+		toggle_sidebar_responsive(app)
 		return true
 	case ID_MENU_MUTE:
 		app.muted_global = !app.muted_global
@@ -835,7 +840,8 @@ on_action :: proc(ud: rawptr, inv: sdlhost.Action_Invocation) -> bool {
 		}
 		return true
 	case "awen.toggle_sidebar":
-		app.sidebar_hidden = !app.sidebar_hidden
+		// #41/#42 Header & Responsive
+		toggle_sidebar_responsive(app)
 		return true
 	case "awen.toggle_menubar":
 		app.menus_hidden = !app.menus_hidden
@@ -877,12 +883,21 @@ on_action :: proc(ud: rawptr, inv: sdlhost.Action_Invocation) -> bool {
 	case "awen.edit_last_message":
 		return edit_last_own_message(app)
 	case "awen.cancel_edit":
-		// Preferences Modal: Esc closes modal first, then cancels edit, else marks channel read.
+		// Preferences Modal: Esc closes modal first, then header overflow, then cancels edit, then overlay drawer, else marks read.
 		if app.prefs.open {
 			close_preferences_modal(app)
 			return true
 		}
+		// #41/#42 Header & Responsive
+		if app.hdr.overflow_open {
+			app.hdr.overflow_open = false
+			return true
+		}
 		if cancel_editing_message(app) {
+			return true
+		}
+		if app.hdr.right_is_overlay && app.right_panel != .None {
+			app.right_panel = .None
 			return true
 		}
 		return mark_active_channel_read(app)
@@ -974,7 +989,16 @@ on_key :: proc(ud: rawptr, key: sdlhost.Key, mods: sdlhost.Key_Mods, repeat: boo
 			close_preferences_modal(app)
 			return true
 		}
+		// #41/#42 Header & Responsive
+		if app.hdr.overflow_open {
+			app.hdr.overflow_open = false
+			return true
+		}
 		if cancel_editing_message(app) {
+			return true
+		}
+		if app.hdr.right_is_overlay && app.right_panel != .None {
+			app.right_panel = .None
 			return true
 		}
 		return mark_active_channel_read(app)
@@ -1223,6 +1247,10 @@ on_text_selection :: proc(ud: rawptr, sel: sdlhost.Text_Selection) -> bool {
 
 on_popover :: proc(ud: rawptr, ev: sdlhost.Popover_Event) -> bool {
 	app := (^Desktop_App)(ud)
+	// #41/#42 Header & Responsive
+	if handle_header_overflow_popover(app, ev) {
+		return true
+	}
 	// #32 Channel Details
 	if handle_channel_notif_popover(app, ev) {
 		return true
