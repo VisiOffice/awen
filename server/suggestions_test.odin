@@ -656,7 +656,7 @@ test_proactive_channel_activity_debounce_noise_budget_hops_and_dm_boundary :: pr
 	)
 	testing.expect(t, ok && st == 201)
 
-	st, _, ok = test_http_call(
+	st, body, ok = test_http_call(
 		p,
 		"POST",
 		"/v1/agents/me/drafts",
@@ -664,6 +664,16 @@ test_proactive_channel_activity_debounce_noise_budget_hops_and_dm_boundary :: pr
 		fmt.tprintf(`{{"channel_id":"%s","body":"Proactive draft 3","proactive":true}}`, boot.channel.id),
 	)
 	testing.expect(t, ok && st == 201)
+	{
+		// Approving a proactive draft yields a message marked proactive.
+		pdraft: protocol.Agent_Draft
+		testing.expect(t, json.unmarshal(transmute([]byte)body, &pdraft, allocator = context.temp_allocator) == nil)
+		sst, sbody, sok := test_http_call(p, "POST", fmt.tprintf("/v1/drafts/%s/send", pdraft.id), boot.token, `{}`)
+		testing.expectf(t, sok && sst == 200, "send proactive draft: %d %s", sst, sbody)
+		sres: Draft_Send_Result
+		testing.expect(t, json.unmarshal(transmute([]byte)sbody, &sres, allocator = context.temp_allocator) == nil)
+		testing.expect(t, sres.message.proactive, "message from an approved proactive draft must carry proactive=true")
+	}
 
 	// 4th proactive action in #general is blocked by noise budget -> 429!
 	st, _, ok = test_http_call(
@@ -892,6 +902,7 @@ test_suggestions_and_channel_autonomy_postgres_persistence :: proc(t: ^testing.T
 	t2: protocol.Message
 	pending_sug: protocol.Agent_Suggestion
 	accepted_sug: protocol.Agent_Suggestion
+	proactive_msg_id: string
 
 	// Phase 1: Boot server #1 against Postgres and persist autonomy override, suggestions,
 	// dismissal suppression, proactive noise post, suggestion_accepted trigger, and channel_activity trigger.
@@ -1007,7 +1018,7 @@ test_suggestions_and_channel_autonomy_postgres_persistence :: proc(t: ^testing.T
 		testing.expect(t, ok && st == 200)
 
 		// 4th noise item: proactive message post.
-		st, _, ok = test_http_call(
+		st, body, ok = test_http_call(
 			p,
 			"POST",
 			fmt.tprintf("/v1/channels/%s/messages", boot.channel.id),
@@ -1015,6 +1026,10 @@ test_suggestions_and_channel_autonomy_postgres_persistence :: proc(t: ^testing.T
 			`{"body":"Proactive post 4","proactive":true}`,
 		)
 		testing.expect(t, ok && st == 201)
+		pro_msg: protocol.Message
+		testing.expect(t, json.unmarshal(transmute([]byte)body, &pro_msg, allocator = context.temp_allocator) == nil)
+		testing.expect(t, pro_msg.proactive, "proactive post must carry proactive=true")
+		proactive_msg_id = pro_msg.id
 	}
 
 	// Phase 2: Boot server #2 against Postgres and verify full hydration.
@@ -1038,6 +1053,27 @@ test_suggestions_and_channel_autonomy_postgres_persistence :: proc(t: ^testing.T
 		server_start_async(srv2)
 		defer server_stop(srv2)
 		p := srv2.bound_port
+
+		// 0. Proactive flag survived restart.
+		{
+			Msgs :: struct {
+				messages: []protocol.Message `json:"messages"`,
+			}
+			st0, body0, ok0 := test_http_call(p, "GET", fmt.tprintf("/v1/channels/%s/messages", boot.channel.id), boot.token, "")
+			testing.expect(t, ok0 && st0 == 200)
+			ms: Msgs
+			testing.expect(t, json.unmarshal(transmute([]byte)body0, &ms, allocator = context.temp_allocator) == nil)
+			found := false
+			for m in ms.messages {
+				if m.id == proactive_msg_id {
+					found = true
+					testing.expect(t, m.proactive, "hydrated proactive message must keep proactive=true")
+				} else if m.author_id == boot.actor.id {
+					testing.expect(t, !m.proactive, "human messages are never proactive")
+				}
+			}
+			testing.expect(t, found, "proactive message should be listed after restart")
+		}
 
 		// 1. Per-channel autonomy override survived restart.
 		st, body, ok := test_http_call(

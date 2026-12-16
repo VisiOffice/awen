@@ -183,7 +183,49 @@ hydrate_agent_suggestions_from_pg :: proc(s: ^Store) -> string {
 		}
 	}
 
+	// 4. Mark hydrated messages that were posted proactively (directly or via an approved proactive draft).
+	mark_proactive_messages_locked(s)
+
 	return ""
+}
+
+// True when `draft_id` was recorded as a proactive draft. Caller holds `s.mu`.
+proactive_draft_locked :: proc(s: ^Store, draft_id: string) -> bool {
+	if draft_id == "" {
+		return false
+	}
+	for rec in s.agent_proactive_posts {
+		if rec.kind == "draft" && rec.target_id == draft_id {
+			return true
+		}
+	}
+	return false
+}
+
+// Sets `Message.proactive` from `agent_proactive_posts` after hydration. Caller holds `s.mu`.
+mark_proactive_messages_locked :: proc(s: ^Store) {
+	draft_ids := make(map[string]bool, allocator = context.temp_allocator)
+	for rec in s.agent_proactive_posts {
+		switch rec.kind {
+		case "message":
+			if m, ok := s.messages[rec.target_id]; ok {
+				m.proactive = true
+				s.messages[rec.target_id] = m
+			}
+		case "draft":
+			draft_ids[rec.target_id] = true
+		}
+	}
+	if len(draft_ids) == 0 {
+		return
+	}
+	for id, m in s.messages {
+		if ap, ok := m.approval.?; ok && draft_ids[ap.draft_id] {
+			mm := m
+			mm.proactive = true
+			s.messages[id] = mm
+		}
+	}
 }
 
 // Effective autonomy for an agent in a channel: override ?? profile.autonomy.

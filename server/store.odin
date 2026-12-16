@@ -1057,6 +1057,7 @@ store_post_message :: proc(
 		client_nonce         = strings.clone(client_nonce),
 		reply_count          = 0,
 		created_at           = now,
+		proactive            = is_proactive,
 	}
 	s.messages[msg.id] = msg
 	append(&s.message_order, msg.id)

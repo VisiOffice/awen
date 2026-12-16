@@ -158,6 +158,8 @@ Message :: struct {
 	deleted_at:             i64           `json:"deleted_at,omitempty"`,
 	created_at:             i64           `json:"created_at"`,
 	approval:               Maybe(Message_Approval) `json:"approval,omitempty"`,
+	// True when an agent posted this without being asked (proactive post or approved proactive draft).
+	proactive:              bool          `json:"proactive,omitempty"`,
 }
 
 Agent_Draft :: struct {
