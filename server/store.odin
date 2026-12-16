@@ -81,6 +81,7 @@ Store :: struct {
 	read_cursors:          map[string]protocol.Read_Cursor, // key: "<actor_id>:<channel_id>"
 	attachments:           map[string]protocol.Attachment,
 	jams:                  map[string]protocol.Jam,
+	jam_participants:      map[string]bool, // key: "<jam_id>:<actor_id>"
 	jam_transcripts:       [dynamic]protocol.Jam_Transcript,
 	push_devices:          map[string]protocol.Push_Device,
 	bookmarks:             map[string]Bookmark_Record, // key: "<actor_id>:<message_id>"
@@ -130,6 +131,7 @@ store_init :: proc(s: ^Store, database_url := "") -> (err_msg: string) {
 	s.read_cursors = make(map[string]protocol.Read_Cursor)
 	s.attachments = make(map[string]protocol.Attachment)
 	s.jams = make(map[string]protocol.Jam)
+	s.jam_participants = make(map[string]bool)
 	s.jam_transcripts = make([dynamic]protocol.Jam_Transcript)
 	s.push_devices = make(map[string]protocol.Push_Device)
 	s.bookmarks = make(map[string]Bookmark_Record)
@@ -195,6 +197,7 @@ store_destroy :: proc(s: ^Store) {
 	delete(s.read_cursors)
 	delete(s.attachments)
 	delete(s.jams)
+	delete(s.jam_participants)
 	delete(s.jam_transcripts)
 	delete(s.push_devices)
 	delete(s.bookmarks)
@@ -1819,6 +1822,7 @@ store_start_or_join_jam :: proc(
 
 	for _, existing in s.jams {
 		if existing.channel_id == channel_id && existing.status == "active" {
+			record_jam_participant_locked(s, existing.id, actor.id)
 			return existing, false, {}, ""
 		}
 	}
@@ -1836,6 +1840,7 @@ store_start_or_join_jam :: proc(
 		started_at   = now,
 	}
 	s.jams[jam.id] = jam
+	record_jam_participant_locked(s, jam.id, actor.id)
 
 	if s.pg != nil {
 		if r, _ := pq.exec_params(
@@ -1860,6 +1865,7 @@ store_end_jam_by_room :: proc(s: ^Store, livekit_room: string) -> (jam: protocol
 			updated := j
 			updated.status = "ended"
 			updated.ended_at = protocol.now_unix()
+			updated.transcribing = false
 			s.jams[jid] = updated
 			if s.pg != nil {
 				_ = pg_exec_checked(
@@ -1908,6 +1914,7 @@ store_end_jam :: proc(
 	}
 	j.status = "ended"
 	j.ended_at = protocol.now_unix()
+	j.transcribing = false
 	s.jams[jam_id] = j
 
 	if s.pg != nil {
@@ -1922,77 +1929,6 @@ store_end_jam :: proc(
 
 	evt = append_event_locked(s, j.workspace_id, j.channel_id, actor.id, "jam.ended", j)
 	return j, evt, ""
-}
-
-store_add_jam_transcript :: proc(
-	s: ^Store,
-	actor: protocol.Actor,
-	jam_id: string,
-	speaker_actor_id: string,
-	speaker_label: string,
-	text: string,
-	start_ms: i64,
-	end_ms: i64,
-	is_final: bool,
-) -> (
-	tr: protocol.Jam_Transcript,
-	evt: protocol.Event,
-	err_msg: string,
-) {
-	sync.mutex_lock(&s.mu)
-	defer sync.mutex_unlock(&s.mu)
-
-	j, ok := s.jams[jam_id]
-	if !ok {
-		return {}, {}, "jam not found"
-	}
-	ch, cok := s.channels[j.channel_id]
-	if !cok || !can_access_channel_locked(s, actor, ch) {
-		return {}, {}, "jam not found"
-	}
-	if strings.trim_space(text) == "" {
-		return {}, {}, "transcript text is required"
-	}
-
-	now := protocol.now_unix()
-	label := speaker_label if speaker_label != "" else actor.display_name
-	tr = protocol.Jam_Transcript{
-		id               = protocol.new_id("tr"),
-		jam_id           = strings.clone(j.id),
-		workspace_id     = strings.clone(j.workspace_id),
-		channel_id       = strings.clone(j.channel_id),
-		speaker_actor_id = strings.clone(speaker_actor_id),
-		speaker_label    = strings.clone(label),
-		text             = strings.clone(text),
-		start_ms         = start_ms,
-		end_ms           = end_ms,
-		is_final         = is_final,
-		created_at       = now,
-	}
-	append(&s.jam_transcripts, tr)
-
-	if s.pg != nil {
-		_ = pg_exec_checked(
-			s.pg,
-			"INSERT INTO jam_transcripts (id, jam_id, workspace_id, channel_id, speaker_actor_id, speaker_label, text, start_ms, end_ms, is_final, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
-			{
-				tr.id,
-				tr.jam_id,
-				tr.workspace_id,
-				tr.channel_id,
-				pq.opt_str(tr.speaker_actor_id),
-				tr.speaker_label,
-				tr.text,
-				fmt.tprintf("%d", tr.start_ms),
-				fmt.tprintf("%d", tr.end_ms),
-				"true" if tr.is_final else "false",
-				fmt.tprintf("%d", now),
-			},
-		)
-	}
-
-	evt = append_event_locked(s, j.workspace_id, j.channel_id, actor.id, "jam.transcript", tr)
-	return tr, evt, ""
 }
 
 store_list_jam_transcripts :: proc(

@@ -158,11 +158,44 @@ composer_can_send :: proc(app: ^Desktop_App, pending_n: int, is_editing: bool) -
 	return len(strings.trim_space(app.composer_text)) > 0 || pending_n > 0 || is_editing
 }
 
-// Keeps ID_COMPOSER_FIELD and ID_THREAD_FIELD completely seamless inside their unified cards:
-//   - Transparent background & suppressed unfocused border via field_editing_colors
-//   - Explicit muted placeholder color so transparent background doesn't darken it in Light mode
-//   - Inner focus border blended into t.bg_surface while either unified composer is focused
-//     (outer card carries the crisp accent border instead), restored for all other fields.
+// Configures Dagda v0.19 Field_Style entries:
+//   - Borderless + rounded-clip (`box = .None, corner_radius = 8`) for unified card composers
+//   - Rounded corners (`corner_radius = 8`) for all standalone inputs & modal fields
+init_desktop_field_styles :: proc(app: ^Desktop_App) {
+	app.field_styles = {
+		{id = ID_SIGNIN_SERVER_FLD,        font_size = 14, corner_radius = 8},
+		{id = ID_SIGNIN_TOKEN_FLD,         font_size = 14, corner_radius = 8},
+		{id = ID_COMPOSER_FIELD,           font_size = 14, corner_radius = 8, box = .None},
+		{id = ID_THREAD_FIELD,             font_size = 13, corner_radius = 8, box = .None},
+		{id = ID_SEARCH_FIELD,             font_size = 13, corner_radius = 8},
+		{id = ID_AGENT_HANDLE_FLD,         font_size = 13, corner_radius = 8},
+		{id = ID_AGENT_NAME_FLD,           font_size = 13, corner_radius = 8},
+		{id = ID_WS_NAME_FLD,              font_size = 13, corner_radius = 8},
+		{id = ID_NEW_CH_NAME_FLD,          font_size = 13, corner_radius = 8},
+		{id = ID_NEW_CH_TOPIC_FLD,         font_size = 13, corner_radius = 8},
+		{id = ID_NEW_DM_FILTER_FLD,        font_size = 13, corner_radius = 8},
+		// #36 Admin Tabs & Custom Emoji
+		{id = ID_CEMOJI_SLUG_FLD,          font_size = 13, corner_radius = 8},
+		// #32 Channel Details
+		{id = ID_CH_DET_NAME_FLD,          font_size = 13, corner_radius = 8},
+		{id = ID_CH_DET_TOPIC_FLD,         font_size = 13, corner_radius = 8},
+		// #33 Status & Reminders
+		{id = ID_STATUS_EMOJI_FLD,         font_size = 14, corner_radius = 8},
+		{id = ID_STATUS_TEXT_FLD,          font_size = 13, corner_radius = 8},
+		{id = ID_REM_TEXT_FLD,             font_size = 13, corner_radius = 8},
+		// #34 Search, Schedule, Forward & Drafts
+		{id = ID_SCHED_BODY_FLD,           font_size = 13, corner_radius = 8},
+		{id = ID_SCHED_MINS_FLD,           font_size = 13, corner_radius = 8},
+		{id = ID_FWD_NOTE_FLD,             font_size = 13, corner_radius = 8},
+		// #45 Notifications Preferences v2
+		{id = ID_PREFS_NOTIF_KEYWORDS_FLD, font_size = 13, corner_radius = 8},
+	}
+}
+
+// Keeps ID_COMPOSER_FIELD and ID_THREAD_FIELD seamless inside their unified cards:
+//   - Dagda v0.19 `Field_Style{box = .None}` natively suppresses fill, resting border,
+//     and sharp focus border while keeping global `field_focus_border` crisp for other fields.
+//   - Explicit muted placeholder color so borderless cards keep consistent contrast in Light/Dark.
 sync_composer_field_colors :: proc(app: ^Desktop_App) {
 	t := app.theme
 	app.composer_field_colors[0] = {
@@ -183,11 +216,7 @@ sync_composer_field_colors :: proc(app: ^Desktop_App) {
 	if app.placeholders[3].id == ID_THREAD_FIELD {
 		app.placeholders[3].color = {t.text_muted.r, t.text_muted.g, t.text_muted.b, 255}
 	}
-	if app.signed_in && (app.composer_focused || app.polish.thread_focused) {
-		app.palette.field_focus_border = t.bg_surface
-	} else {
-		app.palette.field_focus_border = app.tokens.accent
-	}
+	app.palette.field_focus_border = app.tokens.accent
 }
 
 is_unified_composer_keep_focus_id :: proc(id: dagda.Object_Id) -> bool {

@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "awen-stt-bridge"
+version = "0.2.0"
+description = "Live speech-to-text transcription worker for Awen Syncs"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "httpx>=0.27",
+    "websockets>=12.0",
+    "livekit>=1.3",  # rtc API verified against 1.3.0
+]
+
+[project.optional-dependencies]
+whisper = [
+    "faster-whisper>=1.0",
+]
+dev = [
+    "pytest>=8.0",
+    "pytest-asyncio>=0.24",
+]
+
+[project.scripts]
+awen-stt-bridge = "stt_bridge.worker:main"
+
+[tool.setuptools.packages.find]
+include = ["stt_bridge*"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]

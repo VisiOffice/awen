@@ -458,6 +458,77 @@ handle_msg_hover :: proc(app: ^Desktop_App, ev: sdlhost.Hover_Event) -> bool {
 	return changed
 }
 
+// Processes Dagda v0.19's sdlhost.Hover_Change transition callback (fired on element
+// enter/exit, window leave, touch clear, scroll under a stationary pointer, rebuild
+// removing the hovered row, and driver hover-set ops). Returns true when a rebuild is needed.
+handle_msg_hover_change :: proc(app: ^Desktop_App, change: sdlhost.Hover_Change) -> bool {
+	if !app.signed_in {
+		changed := app.hovered_msg_id != "" || app.msg_popover_mode != .None
+		if changed {
+			reset_msg_hover_state(app)
+		}
+		return changed
+	}
+	if app.emoji_picker_open || app.msg_more_menu_open {
+		return false
+	}
+	if app.msg_popover_mode == .Profile_Card && app.msg_pill.profile_pinned_click {
+		return false
+	}
+
+	if change.has_target {
+		// Walk the frontmost-first hover stack so nested targets resolve cleanly.
+		for k in 0 ..< change.stack_len {
+			tid := change.stack[k]
+			if is_profile_card_element(tid) || is_emoji_picker_element(tid) {
+				return false
+			}
+			if is_msg_pill_element(tid) {
+				if app.msg_popover_mode == .Profile_Card {
+					close_msg_popovers(app)
+					return true
+				}
+				return false
+			}
+			if slot, is_author, ok := resolve_hovered_timeline_row(app, tid); ok {
+				mp := &app.msg_pill
+				new_mid := mp.vis_msg_ids[slot]
+				changed := false
+				if new_mid != app.hovered_msg_id {
+					app.hovered_msg_id = mhp_copy_into(app.hovered_msg_buf[:], new_mid)
+					changed = true
+				}
+				if is_author && mp.vis_author_ids[slot] != "" {
+					anchor_id := mp.vis_author_el_ids[slot]
+					if tid == mp.vis_avatar_el_ids[slot] || tid == mp.vis_dot_el_ids[slot] {
+						anchor_id = mp.vis_avatar_el_ids[slot]
+					}
+					already_open := app.msg_popover_mode == .Profile_Card &&
+						mp.profile_actor_id == mp.vis_author_ids[slot] &&
+						mp.popover_msg_id == new_mid
+					if !already_open {
+						open_profile_card_for_slot(app, slot, anchor_id, pinned_click = false)
+						changed = true
+					}
+				}
+				return changed
+			}
+		}
+	}
+
+	// Pointer left window, touch cleared hover, or moved outside timeline rows.
+	changed := false
+	if app.hovered_msg_id != "" {
+		app.hovered_msg_id = ""
+		changed = true
+	}
+	if app.msg_popover_mode == .Profile_Card {
+		close_msg_popovers(app)
+		changed = true
+	}
+	return changed
+}
+
 // Emits the Slack-style floating rounded icon action pill at the top-right edge of the
 // hovered message row. Called AFTER all visible timeline rows so the pill floats above them.
 //

@@ -1425,12 +1425,19 @@ on_notification :: proc(ud: rawptr, ev: sdlhost.Notification_Event) -> bool {
 	return true
 }
 
-// Hover Pill: passive pointer hover handler (rebuilds only when hovered row or profile card changes).
+// Hover Pill: passive pointer hover handler (keeps Profile Card gap bridge smooth while open).
 on_hover :: proc(ud: rawptr, ev: sdlhost.Hover_Event) {
 	app := (^Desktop_App)(ud)
 	if handle_msg_hover(app, ev) {
 		_ = sdlhost.request_rebuild(app.rebuild_handle)
 	}
+}
+
+// Dagda v0.19 native hover-target transition callback: handles window leave, touch clear,
+// scroll under a stationary pointer, row deletion/movement, and driver hover-set ops.
+on_hover_change :: proc(ud: rawptr, change: sdlhost.Hover_Change) -> bool {
+	app := (^Desktop_App)(ud)
+	return handle_msg_hover_change(app, change)
 }
 
 on_appearance :: proc(ud: rawptr, ap: dagda.System_Appearance) {
@@ -1815,34 +1822,7 @@ main :: proc() {
 		ID_PREFS_NOTIF_KEYWORDS_FLD,
 	}
 	app.multiline_targets = {ID_COMPOSER_FIELD, ID_THREAD_FIELD}
-	app.field_styles = {
-		{id = ID_SIGNIN_SERVER_FLD, font_size = 14},
-		{id = ID_SIGNIN_TOKEN_FLD,  font_size = 14},
-		{id = ID_COMPOSER_FIELD,    font_size = 14},
-		{id = ID_THREAD_FIELD,      font_size = 13},
-		{id = ID_SEARCH_FIELD,      font_size = 13},
-		{id = ID_AGENT_HANDLE_FLD,  font_size = 13},
-		{id = ID_AGENT_NAME_FLD,    font_size = 13},
-		{id = ID_WS_NAME_FLD,       font_size = 13},
-		{id = ID_NEW_CH_NAME_FLD,   font_size = 13},
-		{id = ID_NEW_CH_TOPIC_FLD,  font_size = 13},
-		{id = ID_NEW_DM_FILTER_FLD, font_size = 13},
-		// #36 Admin Tabs & Custom Emoji
-		{id = ID_CEMOJI_SLUG_FLD,   font_size = 13},
-		// #32 Channel Details
-		{id = ID_CH_DET_NAME_FLD,   font_size = 13},
-		{id = ID_CH_DET_TOPIC_FLD,  font_size = 13},
-		// #33 Status & Reminders
-		{id = ID_STATUS_EMOJI_FLD,  font_size = 14},
-		{id = ID_STATUS_TEXT_FLD,   font_size = 13},
-		{id = ID_REM_TEXT_FLD,      font_size = 13},
-		// #34 Search, Schedule, Forward & Drafts
-		{id = ID_SCHED_BODY_FLD,    font_size = 13},
-		{id = ID_SCHED_MINS_FLD,    font_size = 13},
-		{id = ID_FWD_NOTE_FLD,      font_size = 13},
-		// #45 Notifications Preferences v2
-		{id = ID_PREFS_NOTIF_KEYWORDS_FLD, font_size = 13},
-	}
+	init_desktop_field_styles(app)
 	app.placeholders = {
 		{id = ID_SIGNIN_SERVER_FLD, text = "https://chat.visioffice.app"},
 		{id = ID_SIGNIN_TOKEN_FLD,  text = "awen_dev_... or awen_pat_..."},
@@ -1895,8 +1875,9 @@ main :: proc() {
 		user_data                = app,
 		canvas                   = build_canvas,
 		handle                   = on_handle,
-		// Hover Pill + P2 Focus Reveal & Cursor Audit
+		// Hover Pill + P2 Focus Reveal & Cursor Audit + Dagda v0.19 on_hover_change
 		on_hover                 = on_hover,
+		on_hover_change          = on_hover_change,
 		on_focus_change          = on_focus_change,
 		pointer_shape            = on_pointer_shape,
 		transitions              = app.polish.transitions[:],

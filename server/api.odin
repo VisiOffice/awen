@@ -293,6 +293,10 @@ dispatch_api :: proc(srv: ^Server, req: Http_Request) -> Http_Response {
 		return handle_runtime_route(srv, req, segs)
 	}
 
+	if is_runtime_service_transcript_request(srv, req, segs) {
+		return handle_runtime_jam_transcript(srv, req, segs[2])
+	}
+
 	// Workspace list endpoint works even when a user has 0 workspaces yet!
 	if req.method == "GET" && req.path == "/v1/workspaces" {
 		auth_ctx := authenticate_request(srv, req, "", check_csrf = false)
@@ -1340,7 +1344,7 @@ handle_channels_route :: proc(srv: ^Server, req: Http_Request, actor: protocol.A
 				audit_runtime_jam_start(srv, actor, jam, created)
 			}
 			if created {
-				hub_broadcast_event(&srv.hub, evt)
+				hub_broadcast_event_to_channel_members(srv, evt)
 			}
 			lk_token, tok_ok := protocol.mint_livekit_token(
 				srv.cfg.livekit_api_key,
@@ -1476,7 +1480,7 @@ handle_jams_route :: proc(srv: ^Server, req: Http_Request, actor: protocol.Actor
 			if serr != "" {
 				return json_error(404, serr)
 			}
-			hub_broadcast_event(&srv.hub, evt)
+			hub_broadcast_event_to_channel_members(srv, evt)
 			return json_response(200, jam)
 		}
 	case "transcripts":
@@ -1492,18 +1496,19 @@ handle_jams_route :: proc(srv: ^Server, req: Http_Request, actor: protocol.Actor
 		}
 		if req.method == "POST" {
 			Body :: struct {
-				speaker_actor_id: string `json:"speaker_actor_id"`,
-				speaker_label:    string `json:"speaker_label"`,
-				text:             string `json:"text"`,
-				start_ms:         i64    `json:"start_ms"`,
-				end_ms:           i64    `json:"end_ms"`,
-				is_final:         bool   `json:"is_final"`,
+				speaker_actor_id: string      `json:"speaker_actor_id"`,
+				speaker_label:    string      `json:"speaker_label"`,
+				text:             string      `json:"text"`,
+				start_ms:         i64         `json:"start_ms"`,
+				end_ms:           i64         `json:"end_ms"`,
+				is_final:         Maybe(bool) `json:"is_final"`,
 			}
 			b: Body
 			if err := json.unmarshal(transmute([]byte)req.body, &b, allocator = context.temp_allocator); err != nil {
 				return json_error(400, "invalid JSON body")
 			}
-			tr, evt, serr := store_add_jam_transcript(
+			is_final := b.is_final.? or_else true
+			tr, evt, member_ids, restrict, status, serr := store_add_jam_transcript_actor(
 				&srv.store,
 				actor,
 				jam_id,
@@ -1512,12 +1517,16 @@ handle_jams_route :: proc(srv: ^Server, req: Http_Request, actor: protocol.Actor
 				b.text,
 				b.start_ms,
 				b.end_ms,
-				b.is_final,
+				is_final,
 			)
 			if serr != "" {
-				return json_error(400, serr)
+				return json_error(status, serr)
 			}
-			hub_broadcast_event(&srv.hub, evt)
+			if !is_final {
+				hub_broadcast_interim_transcript(&srv.hub, tr, actor.id, member_ids, restrict)
+				return json_response(200, tr)
+			}
+			hub_broadcast_event_to_channel_members(srv, evt)
 			return json_response(201, tr)
 		}
 	}
@@ -1557,13 +1566,18 @@ handle_livekit_webhook :: proc(srv: ^Server, req: Http_Request) -> Http_Response
 	}
 
 	switch wh.event {
+	case "room_started":
+		if jam, found := store_find_active_jam_by_room(&srv.store, wh.room.name); found {
+			hub_broadcast_ephemeral_to_channel_members(srv, jam.workspace_id, jam.channel_id, wh.event, jam.started_by)
+		}
 	case "room_finished":
 		if _, evt, found := store_end_jam_by_room(&srv.store, wh.room.name); found {
-			hub_broadcast_event(&srv.hub, evt)
+			hub_broadcast_event_to_channel_members(srv, evt)
 		}
 	case "participant_joined", "participant_left":
 		if jam, found := store_find_active_jam_by_room(&srv.store, wh.room.name); found {
-			hub_broadcast_ephemeral(&srv.hub, jam.workspace_id, jam.channel_id, wh.event, wh.participant.identity)
+			store_record_jam_participant(&srv.store, jam.id, wh.participant.identity)
+			hub_broadcast_ephemeral_to_channel_members(srv, jam.workspace_id, jam.channel_id, wh.event, wh.participant.identity)
 		}
 	}
 

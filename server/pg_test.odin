@@ -219,7 +219,7 @@ test_postgres_persistence_restart_and_fts :: proc(t: ^testing.T) {
 			p,
 			"POST",
 			fmt.tprintf("/v1/jams/%s/transcripts", jam_id),
-			agent.token,
+			boot.token,
 			string(tr_json),
 		)
 		testing.expect(t, ok)
