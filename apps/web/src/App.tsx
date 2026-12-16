@@ -20,11 +20,9 @@ import {
   ChevronDown,
   ExternalLink,
   FileText,
-  Forward,
   Hash,
   HelpCircle,
   Info,
-  Link2,
   Lock,
   LogOut,
   Menu,
@@ -36,7 +34,6 @@ import {
   Pencil,
   Pin,
   Plus,
-  Quote,
   Radio,
   Search,
   Send,
@@ -70,6 +67,7 @@ import { ImageLightbox, type LightboxImage } from "./components/ImageLightbox";
 import { JamPanel } from "./components/JamPanel";
 import { LaterView } from "./components/LaterView";
 import { MarkdownBody, renderEmojiGlyph } from "./components/MarkdownBody";
+import { MessageActionPill } from "./components/MessageActionPill";
 import {
   AddMemberModal,
   CreateChannelModal,
@@ -145,7 +143,6 @@ import {
 
 const SESSION_KEY = "awen_web_session_v1";
 const NOTIFS_KEY = "awen_desktop_notifs_v1";
-const QUICK_REACTIONS = ["👍", "🚀", "🔥", "👀", "✅"];
 
 function formatActorStatus(actor?: Pick<Actor, "status_emoji" | "status_text"> | null): string {
   if (!actor) return "";
@@ -365,6 +362,7 @@ export function App() {
   const [emojiTarget, setEmojiTarget] = useState<
     { kind: "composer" } | { kind: "message"; messageId: string } | null
   >(null);
+  const [openMoreMsgId, setOpenMoreMsgId] = useState<string | null>(null);
   const [notifPrefsByChannel, setNotifPrefsByChannel] = useState<Record<string, ChannelNotifLevel>>({});
   const [starredChannelIds, setStarredChannelIds] = useState<Set<string>>(new Set());
   const [dndUntil, setDndUntil] = useState<number>(0);
@@ -668,6 +666,7 @@ export function App() {
     setTokenDismissed(false);
     setUploadError("");
     setShowNotifMenu(false);
+    setOpenMoreMsgId(null);
     setEmojiTarget((cur) => (cur?.kind === "composer" ? null : cur));
     setDrafts((prev) => pruneBlankDrafts(prev));
     const restored = activeChannelId ? getDraftText(draftsRef.current, channelDraftKey(activeChannelId)) : "";
@@ -3293,6 +3292,10 @@ export function App() {
         setShowWsMenu(false);
         return;
       }
+      if (openMoreMsgId) {
+        setOpenMoreMsgId(null);
+        return;
+      }
       if (emojiTarget) {
         setEmojiTarget(null);
         return;
@@ -4705,118 +4708,47 @@ export function App() {
                       )}
                     </div>
 
-                    <div className={`msg-hover-bar ${isEmojiOpen ? "pinned" : ""}`}>
-                      {QUICK_REACTIONS.map((emoji) => (
-                        <button
-                          key={emoji}
-                          type="button"
-                          className="icon-btn msg-quick-react"
-                          title={`React ${emoji}`}
-                          onClick={() => void toggleReaction(msg.id, emoji)}
-                        >
-                          <span style={{ fontSize: 13 }}>{emoji}</span>
-                        </button>
-                      ))}
-                      <button
-                        type="button"
-                        className="icon-btn"
-                        title="More reactions"
-                        onClick={() =>
-                          setEmojiTarget((cur) =>
-                            cur?.kind === "message" && cur.messageId === msg.id
-                              ? null
-                              : { kind: "message", messageId: msg.id },
-                          )
-                        }
-                      >
-                        <SmilePlus size={14} />
-                      </button>
-                      <button
-                        type="button"
-                        className="icon-btn"
-                        title="Reply in Thread"
-                        onClick={() => {
-                          setJoinedJam(null);
-                          setDetailsTab(null);
-                          setOpenThreadId(msg.id);
-                        }}
-                      >
-                        <MessageSquare size={14} />
-                      </button>
-                      <button
-                        type="button"
-                        className="icon-btn"
-                        title="Forward message"
-                        onClick={() => setForwardingMessage(msg)}
-                      >
-                        <Forward size={14} />
-                      </button>
-                      <button
-                        type="button"
-                        className="icon-btn"
-                        title="Copy link to message"
-                        onClick={() => void copyMessageLink(msg)}
-                      >
-                        <Link2 size={14} />
-                      </button>
-                      <button
-                        type="button"
-                        className="icon-btn"
-                        title="Quote reply"
-                        onClick={() => quoteReplyToComposer(msg)}
-                      >
-                        <Quote size={14} />
-                      </button>
-                      <button
-                        type="button"
-                        className={`icon-btn ${isPinned ? "pin-active" : ""}`}
-                        title={isPinned ? "Unpin Message" : "Pin Message"}
-                        onClick={() => void togglePinMessage(msg.id)}
-                      >
-                        <Pin size={14} />
-                      </button>
-                      <button
-                        type="button"
-                        className={`icon-btn ${isBookmarked ? "bookmarked" : ""}`}
-                        title={isBookmarked ? "Remove from Later" : "Save for later"}
-                        aria-pressed={isBookmarked}
-                        onClick={() => void toggleBookmark(msg.id)}
-                      >
-                        <Bookmark size={14} fill={isBookmarked ? "currentColor" : "none"} />
-                      </button>
-                      {msg.author_id === me?.id && (
-                        <button
-                          type="button"
-                          className="icon-btn"
-                          title="Edit Message"
-                          onClick={() => {
-                            setEditingMsgId(msg.id);
-                            setEditingDraft(msg.body);
-                          }}
-                        >
-                          <Pencil size={13} />
-                        </button>
-                      )}
-                      {(msg.author_id === me?.id || isWorkspaceAdmin) && (
-                        <button
-                          type="button"
-                          className="icon-btn"
-                          title={msg.author_id === me?.id ? "Delete Message" : "Moderate: Delete Message"}
-                          onClick={() => void api?.deleteMessage(msg.id)}
-                        >
-                          <Trash2 size={14} />
-                        </button>
-                      )}
-                      {isEmojiOpen && (
-                        <EmojiPicker
-                          align="right"
-                          customEmoji={customEmoji}
-                          onOpenManageCustom={() => setShowCustomEmoji(true)}
-                          onSelect={(emoji) => void toggleReaction(msg.id, emoji)}
-                          onClose={() => setEmojiTarget(null)}
-                        />
-                      )}
-                    </div>
+                    <MessageActionPill
+                      isEmojiOpen={isEmojiOpen}
+                      onToggleEmoji={() =>
+                        setEmojiTarget((cur) =>
+                          cur?.kind === "message" && cur.messageId === msg.id
+                            ? null
+                            : { kind: "message", messageId: msg.id },
+                        )
+                      }
+                      onCloseEmoji={() => setEmojiTarget(null)}
+                      onSelectEmoji={(emoji) => void toggleReaction(msg.id, emoji)}
+                      customEmoji={customEmoji}
+                      onOpenManageCustomEmoji={() => setShowCustomEmoji(true)}
+                      isMoreOpen={openMoreMsgId === msg.id}
+                      onToggleMore={() =>
+                        setOpenMoreMsgId((cur) => (cur === msg.id ? null : msg.id))
+                      }
+                      onCloseMore={() => setOpenMoreMsgId(null)}
+                      onReplyThread={() => {
+                        setJoinedJam(null);
+                        setDetailsTab(null);
+                        setOpenThreadId(msg.id);
+                      }}
+                      isThreadActive={openThreadId === msg.id}
+                      onForward={() => setForwardingMessage(msg)}
+                      isForwardActive={forwardingMessage?.id === msg.id}
+                      isBookmarked={isBookmarked}
+                      onToggleBookmark={() => void toggleBookmark(msg.id)}
+                      canEdit={msg.author_id === me?.id}
+                      onEdit={() => {
+                        setEditingMsgId(msg.id);
+                        setEditingDraft(msg.body);
+                      }}
+                      isPinned={isPinned}
+                      onTogglePin={() => void togglePinMessage(msg.id)}
+                      onQuoteReply={() => quoteReplyToComposer(msg)}
+                      onCopyLink={() => void copyMessageLink(msg)}
+                      canDelete={msg.author_id === me?.id || isWorkspaceAdmin}
+                      deleteLabel={msg.author_id === me?.id ? "Delete message" : "Moderate: Delete message"}
+                      onDelete={() => void api?.deleteMessage(msg.id)}
+                    />
                   </div>
                 </div>
               );

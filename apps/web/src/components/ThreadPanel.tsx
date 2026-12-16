@@ -10,15 +10,9 @@ import {
   Bot,
   CheckCircle2,
   FileText,
-  Forward,
-  Link2,
   Paperclip,
-  Pencil,
-  Quote,
   Send,
   Smile,
-  SmilePlus,
-  Trash2,
   X,
 } from "lucide-react";
 import type { AwenApi } from "../lib/api";
@@ -42,6 +36,7 @@ import {
   saveFmtBarVisible,
 } from "./FormattingToolbar";
 import { MarkdownBody, renderEmojiGlyph } from "./MarkdownBody";
+import { MessageActionPill } from "./MessageActionPill";
 import { UnfurlCards } from "./UnfurlCards";
 
 interface ThreadPanelProps {
@@ -152,6 +147,7 @@ export function ThreadPanel({
   const [emojiTarget, setEmojiTarget] = useState<{ kind: "composer" } | { kind: "message"; messageId: string } | null>(
     null,
   );
+  const [openMoreMsgId, setOpenMoreMsgId] = useState<string | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const endRef = useRef<HTMLDivElement | null>(null);
@@ -168,6 +164,7 @@ export function ThreadPanel({
 
   useEffect(() => {
     setAlsoSend(false);
+    setOpenMoreMsgId(null);
     setUploadError("");
     setEditingMsgId(null);
     setEmojiTarget(null);
@@ -502,80 +499,32 @@ export function ThreadPanel({
           )}
         </div>
 
-        <div className={`msg-hover-bar ${isEmojiOpen ? "pinned" : ""}`}>
-          <button
-            type="button"
-            className="icon-btn"
-            title="Add Reaction"
-            onClick={() =>
-              setEmojiTarget((cur) =>
-                cur?.kind === "message" && cur.messageId === msg.id ? null : { kind: "message", messageId: msg.id },
-              )
-            }
-          >
-            <SmilePlus size={13} />
-          </button>
-          <button
-            type="button"
-            className="icon-btn"
-            title="Quote reply"
-            onClick={() => quoteReply(msg)}
-          >
-            <Quote size={13} />
-          </button>
-          {onCopyLink && (
-            <button
-              type="button"
-              className="icon-btn"
-              title="Copy link to message"
-              onClick={() => onCopyLink(msg, isRoot ? undefined : root.id)}
-            >
-              <Link2 size={13} />
-            </button>
-          )}
-          {onForwardMessage && (
-            <button
-              type="button"
-              className="icon-btn"
-              title="Forward message"
-              onClick={() => onForwardMessage(msg)}
-            >
-              <Forward size={13} />
-            </button>
-          )}
-          {msg.author_id === meId && (
-            <button
-              type="button"
-              className="icon-btn"
-              title="Edit"
-              onClick={() => {
-                setEditingMsgId(msg.id);
-                setEditingDraft(msg.body);
-              }}
-            >
-              <Pencil size={12} />
-            </button>
-          )}
-          {(msg.author_id === meId || canModerate) && (
-            <button
-              type="button"
-              className="icon-btn"
-              title={msg.author_id === meId ? "Delete" : "Moderate: Delete Message"}
-              onClick={() => void onDeleteMessage(msg.id)}
-            >
-              <Trash2 size={13} />
-            </button>
-          )}
-          {isEmojiOpen && (
-            <EmojiPicker
-              align="right"
-              customEmoji={customEmoji}
-              onOpenManageCustom={onOpenManageCustomEmoji}
-              onSelect={(emoji) => void onToggleReaction(msg.id, emoji)}
-              onClose={() => setEmojiTarget(null)}
-            />
-          )}
-        </div>
+        <MessageActionPill
+          isEmojiOpen={isEmojiOpen}
+          onToggleEmoji={() =>
+            setEmojiTarget((cur) =>
+              cur?.kind === "message" && cur.messageId === msg.id ? null : { kind: "message", messageId: msg.id },
+            )
+          }
+          onCloseEmoji={() => setEmojiTarget(null)}
+          onSelectEmoji={(emoji) => void onToggleReaction(msg.id, emoji)}
+          customEmoji={customEmoji}
+          onOpenManageCustomEmoji={onOpenManageCustomEmoji}
+          isMoreOpen={openMoreMsgId === msg.id}
+          onToggleMore={() => setOpenMoreMsgId((cur) => (cur === msg.id ? null : msg.id))}
+          onCloseMore={() => setOpenMoreMsgId(null)}
+          onForward={onForwardMessage ? () => onForwardMessage(msg) : undefined}
+          canEdit={msg.author_id === meId}
+          onEdit={() => {
+            setEditingMsgId(msg.id);
+            setEditingDraft(msg.body);
+          }}
+          onQuoteReply={() => quoteReply(msg)}
+          onCopyLink={onCopyLink ? () => onCopyLink(msg, isRoot ? undefined : root.id) : undefined}
+          canDelete={msg.author_id === meId || canModerate}
+          deleteLabel={msg.author_id === meId ? "Delete message" : "Moderate: Delete message"}
+          onDelete={() => void onDeleteMessage(msg.id)}
+        />
       </div>
     );
   }
