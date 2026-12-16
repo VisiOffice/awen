@@ -36,6 +36,106 @@ format_and_parse_message_body :: proc(
 	text := parsed.text
 	code_ranges := parsed.code_ranges[:parsed.code_range_count]
 
+	// Preferences Modal: expand @handle mentions to @Display Name when Display_Name mode is active.
+	Expanded_Mention :: struct {
+		start:  int,
+		end:    int,
+		handle: string,
+	}
+	expanded_mentions: [16]Expanded_Mention
+	expanded_mention_n := 0
+	if prefs_name_display(app) == .Display_Name && strings.index_byte(text, '@') >= 0 {
+		has_actors := false
+		sync.mutex_lock(&app.client_state.mu)
+		has_actors = len(app.client_state.actors) > 0
+		sync.mutex_unlock(&app.client_state.mu)
+		if has_actors {
+			src := strings.clone(text, context.temp_allocator)
+			out_n := 0
+			p0 := 0
+			sm := len(src)
+			delta := 0
+			sync.mutex_lock(&app.client_state.mu)
+			for p0 < sm && out_n < len(row_buf.body_buf) {
+				if in_c, skip_to := offset_in_code_ranges(p0 + delta, code_ranges); in_c {
+					// Copy byte directly when inside a code range.
+					_ = skip_to
+					row_buf.body_buf[out_n] = src[p0]
+					out_n += 1
+					p0 += 1
+					continue
+				}
+				if src[p0] == '@' && (p0 == 0 || src[p0 - 1] == ' ' || src[p0 - 1] == '\n' || src[p0 - 1] == '(') {
+					j := p0 + 1
+					for j < sm && is_ident_char(src[j]) {
+						j += 1
+					}
+					for j > p0 + 1 && (src[j - 1] == '.' || src[j - 1] == '-') {
+						j -= 1
+					}
+					if j > p0 + 1 {
+						hdl := src[p0 + 1:j]
+						disp := ""
+						for a in app.client_state.actors {
+							if strings.equal_fold(a.handle, hdl) && a.display_name != "" {
+								disp = a.display_name
+								break
+							}
+						}
+						if disp != "" && disp != hdl && out_n + 1 + len(disp) <= len(row_buf.body_buf) {
+							old_start := p0 + delta
+							old_len := j - p0
+							new_len := 1 + len(disp)
+							diff := new_len - old_len
+							m_start := out_n
+							row_buf.body_buf[out_n] = '@'
+							out_n += 1
+							copy(row_buf.body_buf[out_n:out_n + len(disp)], disp)
+							out_n += len(disp)
+							m_end := out_n
+							// Shift any spans & code ranges after this offset.
+							if diff != 0 {
+								for si in 0 ..< row_buf.span_count {
+									if row_buf.spans[si].start >= old_start + old_len {
+										row_buf.spans[si].start += diff
+										row_buf.spans[si].end += diff
+									} else if row_buf.spans[si].end > old_start {
+										row_buf.spans[si].end += diff
+									}
+								}
+								for ci in 0 ..< len(code_ranges) {
+									if code_ranges[ci].start >= old_start + old_len {
+										code_ranges[ci].start += diff
+										code_ranges[ci].end += diff
+									}
+								}
+								delta += diff
+							}
+							if expanded_mention_n < len(expanded_mentions) {
+								stored_hdl := hdl
+								if app.prefs.mention_handle_n < len(app.prefs.mention_handle_bufs) {
+									hn := min(len(hdl), len(app.prefs.mention_handle_bufs[app.prefs.mention_handle_n]))
+									copy(app.prefs.mention_handle_bufs[app.prefs.mention_handle_n][:hn], hdl[:hn])
+									stored_hdl = string(app.prefs.mention_handle_bufs[app.prefs.mention_handle_n][:hn])
+									app.prefs.mention_handle_n += 1
+								}
+								expanded_mentions[expanded_mention_n] = {start = m_start, end = m_end, handle = stored_hdl}
+								expanded_mention_n += 1
+							}
+							p0 = j
+							continue
+						}
+					}
+				}
+				row_buf.body_buf[out_n] = src[p0]
+				out_n += 1
+				p0 += 1
+			}
+			sync.mutex_unlock(&app.client_state.mu)
+			text = string(row_buf.body_buf[:out_n])
+		}
+	}
+
 	// Pass 2: detect clickable URLs, @mentions, and #channels on the clean display string
 	// (skipping any byte ranges inside inline code or fenced code blocks).
 	m := len(text)
@@ -79,6 +179,41 @@ format_and_parse_message_body :: proc(
 		}
 
 		if text[p] == '@' && (p == 0 || text[p - 1] == ' ' || text[p - 1] == '\n' || text[p - 1] == '(') {
+			// Preferences Modal: check if this @mention was expanded to @Display Name
+			exp_end := -1
+			exp_hdl := ""
+			for ei in 0 ..< expanded_mention_n {
+				if expanded_mentions[ei].start == p {
+					exp_end = expanded_mentions[ei].end
+					exp_hdl = expanded_mentions[ei].handle
+					break
+				}
+			}
+			if exp_end > p {
+				if link_count^ < MAX_TEXT_LINKS && app.inline_target_n < MAX_TEXT_LINKS {
+					aid := ID_INLINE_LINK_BASE + dagda.Object_Id(app.inline_target_n)
+					app.inline_targets[app.inline_target_n] = {
+						action_id = aid,
+						kind      = .Mention,
+						value     = exp_hdl,
+					}
+					app.inline_target_n += 1
+					app.text_links[link_count^] = {
+						id          = elem_id,
+						start       = p,
+						end         = exp_end,
+						action_id   = aid,
+						role        = "msg.mention",
+						kind        = .Entity,
+						style       = {color = t.mention_fg, bold = true, background = t.mention_bg},
+						hover_style = {underline = true, background = t.mention_bg},
+					}
+					link_count^ += 1
+				}
+				p = exp_end
+				continue
+			}
+
 			j := p + 1
 			for j < m && is_ident_char(text[j]) {
 				j += 1

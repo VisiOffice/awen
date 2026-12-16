@@ -537,6 +537,19 @@ build_status_panel :: proc(app: ^Desktop_App, c: ^Builder_Cursor, x, y, w, h: f3
 		corner_radius = 7,
 		font_size     = 12,
 	})
+	cur_y += dnd_h + 14
+
+	// Preferences Modal: subtle Preferences trigger button at bottom of Status & DND panel
+	prefs_lbl := "Preferences…  (⌘,)" when ODIN_OS == .Darwin else "Preferences…  (Ctrl+,)"
+	add_button(app, c, ID_PREFS_STATUS_BTN, "status.preferences_btn", prefs_lbl, {x + pad, cur_y, iw, 34}, {
+		fill          = t.bg_card,
+		hover         = t.bg_hover,
+		border        = t.border,
+		text          = t.text_secondary,
+		corner_radius = 8,
+		font_size     = 13,
+		align         = .Center,
+	})
 }
 
 build_reminders_panel :: proc(app: ^Desktop_App, c: ^Builder_Cursor, x, y, w, h: f32) {
