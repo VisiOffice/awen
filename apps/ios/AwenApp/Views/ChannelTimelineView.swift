@@ -86,8 +86,28 @@ struct ChannelTimelineView: View {
                                 .id(msg.id)
                         }
 
+                        if let cid = store.activeChannelId {
+                            let drafts = store.pendingDrafts(
+                                in: cid,
+                                excludingThreadRootId: store.openThreadRoot?.id
+                            )
+                            ForEach(drafts) { draft in
+                                AgentDraftCardView(
+                                    draft: draft,
+                                    showThreadLink: true,
+                                    onOpenThread: { rootId in
+                                        if let root = store.activeMessages.first(where: { $0.id == rootId }) {
+                                            store.openThreadRoot = root
+                                        }
+                                    }
+                                )
+                                .id("draft-\(draft.id)")
+                            }
+                        }
+
                         if let ch = store.activeChannel,
                            store.messagesByChannel[ch.id]?.isEmpty == true,
+                           store.pendingDrafts(in: ch.id).isEmpty,
                            !store.hasMoreMessages {
                             // Only once the channel has loaded and is truly empty, so it
                             // doesn't flash while messages are still being fetched.
@@ -139,7 +159,11 @@ struct ChannelTimelineView: View {
                 }
             }
 
-            // Typing indicator
+            // Agent live status line & typing indicator
+            if let cid = store.activeChannelId {
+                AgentLiveStatusBar(statuses: store.activeAgentStatuses(in: cid, threadRootId: nil))
+            }
+
             if let cid = store.activeChannelId, let typers = store.typingByChannel[cid], !typers.isEmpty {
                 let names = typers.compactMap { store.actorsById[$0]?.displayName }
                 if !names.isEmpty {
@@ -151,6 +175,8 @@ struct ChannelTimelineView: View {
                         .padding(.vertical, 4)
                 }
             }
+
+            MentionAutocompleteBar(text: $bindableStore.composerDraft)
 
             // Composer
             HStack(spacing: 8) {
@@ -349,24 +375,40 @@ struct ChannelTimelineView: View {
         let isMine = msg.authorId == store.me?.id
 
         HStack(alignment: .top, spacing: 10) {
-            // Avatar with live presence dot
-            avatarView(author: author, fallbackId: msg.authorId)
+            // Avatar with live presence dot (tapping an agent opens its profile sheet)
+            if let author, author.isAgent {
+                Button {
+                    store.inspectedAgent = author
+                } label: {
+                    avatarView(author: author, fallbackId: msg.authorId)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("View \(author.displayName) profile")
+            } else {
+                avatarView(author: author, fallbackId: msg.authorId)
+            }
 
             VStack(alignment: .leading, spacing: 6) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text(author?.displayName ?? msg.authorId)
-                        .font(.subheadline.bold())
+                    if let author, author.isAgent {
+                        Button {
+                            store.inspectedAgent = author
+                        } label: {
+                            Text(author.displayName)
+                                .font(.subheadline.bold())
+                                .foregroundStyle(.primary)
+                        }
+                        .buttonStyle(.plain)
+                    } else {
+                        Text(author?.displayName ?? msg.authorId)
+                            .font(.subheadline.bold())
+                    }
                     if let emoji = author?.statusEmoji, !emoji.isEmpty {
                         Text(emoji)
                             .font(.caption)
                     }
                     if author?.isAgent == true {
-                        Text("AGENT")
-                            .font(.caption2.bold())
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 1)
-                            .background(Color.cyan.opacity(0.2), in: Capsule())
-                            .foregroundStyle(.cyan)
+                        AgentAIBadge()
                     }
                     Text(Date(timeIntervalSince1970: TimeInterval(msg.createdAt)), style: .time)
                         .font(.caption2)
@@ -384,7 +426,7 @@ struct ChannelTimelineView: View {
                     if isSaved {
                         Image(systemName: "bookmark.fill")
                             .font(.caption2)
-                            .foregroundStyle(.indigo)
+                            .foregroundStyle(.secondary)
                     }
                 }
 
@@ -403,6 +445,10 @@ struct ChannelTimelineView: View {
                     Text(.init(msg.body))
                         .font(.body)
                         .textSelection(.enabled)
+                }
+
+                if let approval = msg.approval {
+                    MessageApprovalLabel(approval: approval)
                 }
 
                 // Attachments (clickable images open in-app Lightbox)
@@ -514,6 +560,13 @@ struct ChannelTimelineView: View {
                 store.copyMessageLink(msg)
             } label: {
                 Label("Copy Link", systemImage: "link")
+            }
+            if let author, author.isAgent {
+                Button {
+                    store.inspectedAgent = author
+                } label: {
+                    Label("View Agent Profile", systemImage: "cpu")
+                }
             }
             if isMine {
                 Divider()
