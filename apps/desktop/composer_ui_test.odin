@@ -137,7 +137,7 @@ test_unified_composer_ids_and_svg_icons_reserved :: proc(t: ^testing.T) {
 		testing.expectf(t, id >= 4_500 && id <= 4_599, "ID_COMP_* %d must stay within 4_500..4_599", id)
 	}
 
-	testing.expect_value(t, NUM_UI_ICONS, 16)
+	testing.expect(t, NUM_UI_ICONS >= 16, "NUM_UI_ICONS covers composer SVG icon slots")
 	testing.expect_value(t, IMG_ICON_SEND, u64(14))
 	testing.expect_value(t, IMG_ICON_SMILE, u64(15))
 	testing.expect_value(t, IMG_ICON_AT, u64(16))

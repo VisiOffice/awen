@@ -23,14 +23,18 @@ IMG_ICON_MORE       :: u64(12)
 // Preferences Modal
 IMG_ICON_GEAR       :: u64(13)
 // #40 Unified Composer
-IMG_ICON_SEND       :: u64(14)
-IMG_ICON_SMILE      :: u64(15)
-IMG_ICON_AT         :: u64(16)
+IMG_ICON_SEND          :: u64(14)
+IMG_ICON_SMILE         :: u64(15)
+IMG_ICON_AT            :: u64(16)
 // #41/#42 Header & Responsive
-IMG_ICON_PIN        :: u64(17)
-IMG_ICON_HEADPHONES :: u64(18)
-IMG_ICON_STAR       :: u64(19)
-IMG_ICON_SIDEBAR    :: u64(20)
+IMG_ICON_PIN           :: u64(17)
+IMG_ICON_HEADPHONES    :: u64(18)
+IMG_ICON_STAR          :: u64(19)
+IMG_ICON_SIDEBAR       :: u64(20)
+// #43/#44 Sidebar & Polish (reserved 22..24)
+IMG_ICON_CHEVRON_RIGHT :: u64(22)
+IMG_ICON_HASH          :: u64(23)
+IMG_ICON_USERS         :: u64(24)
 
 // Clean filled/stroked 20x20 Lucide-style SVGs rasterized and tinted by Dagda's SVG engine.
 @(private = "file")
@@ -173,6 +177,28 @@ SVG_SIDEBAR_STR :: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" 
 	`<path fill="none" stroke="#ffffff" stroke-width="2.1" stroke-linecap="round" d="M9 3v18"/>` +
 	`</svg>`
 
+// #43/#44 Sidebar & Polish
+@(private = "file")
+SVG_CHEVRON_RIGHT_STR :: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24">` +
+	`<path fill="none" stroke="#ffffff" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" d="M9 6l6 6-6 6"/>` +
+	`</svg>`
+
+@(private = "file")
+SVG_HASH_STR :: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24">` +
+	`<path fill="none" stroke="#ffffff" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" d="M4 9h16"/>` +
+	`<path fill="none" stroke="#ffffff" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" d="M4 15h16"/>` +
+	`<path fill="none" stroke="#ffffff" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" d="M10 3L8 21"/>` +
+	`<path fill="none" stroke="#ffffff" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" d="M16 3l-2 18"/>` +
+	`</svg>`
+
+@(private = "file")
+SVG_USERS_STR :: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24">` +
+	`<path fill="none" stroke="#ffffff" stroke-width="2.0" stroke-linecap="round" stroke-linejoin="round" d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/>` +
+	`<circle fill="none" stroke="#ffffff" stroke-width="2.0" cx="9" cy="7" r="4"/>` +
+	`<path fill="none" stroke="#ffffff" stroke-width="2.0" stroke-linecap="round" stroke-linejoin="round" d="M22 21v-2a4 4 0 0 0-3-3.87"/>` +
+	`<path fill="none" stroke="#ffffff" stroke-width="2.0" stroke-linecap="round" stroke-linejoin="round" d="M16 3.13a4 4 0 0 1 0 7.75"/>` +
+	`</svg>`
+
 // Populates the reserved trailing slots of app.dagda_images with monochrome SVG icons.
 register_ui_svg_icons :: proc(app: ^Desktop_App) {
 	base := MAX_CACHED_IMAGES
@@ -193,14 +219,18 @@ register_ui_svg_icons :: proc(app: ^Desktop_App) {
 	// Preferences Modal
 	app.dagda_images[base + 12] = {id = IMG_ICON_GEAR,       format = .SVG, bytes = transmute([]byte)string(SVG_GEAR_STR)}
 	// #40 Unified Composer
-	app.dagda_images[base + 13] = {id = IMG_ICON_SEND,       format = .SVG, bytes = transmute([]byte)string(SVG_SEND_STR)}
-	app.dagda_images[base + 14] = {id = IMG_ICON_SMILE,      format = .SVG, bytes = transmute([]byte)string(SVG_SMILE_STR)}
-	app.dagda_images[base + 15] = {id = IMG_ICON_AT,         format = .SVG, bytes = transmute([]byte)string(SVG_AT_STR)}
+	app.dagda_images[base + 13] = {id = IMG_ICON_SEND,          format = .SVG, bytes = transmute([]byte)string(SVG_SEND_STR)}
+	app.dagda_images[base + 14] = {id = IMG_ICON_SMILE,         format = .SVG, bytes = transmute([]byte)string(SVG_SMILE_STR)}
+	app.dagda_images[base + 15] = {id = IMG_ICON_AT,            format = .SVG, bytes = transmute([]byte)string(SVG_AT_STR)}
 	// #41/#42 Header & Responsive
-	app.dagda_images[base + 16] = {id = IMG_ICON_PIN,        format = .SVG, bytes = transmute([]byte)string(SVG_PIN_STR)}
-	app.dagda_images[base + 17] = {id = IMG_ICON_HEADPHONES, format = .SVG, bytes = transmute([]byte)string(SVG_HEADPHONES_STR)}
-	app.dagda_images[base + 18] = {id = IMG_ICON_STAR,       format = .SVG, bytes = transmute([]byte)string(SVG_STAR_STR)}
-	app.dagda_images[base + 19] = {id = IMG_ICON_SIDEBAR,    format = .SVG, bytes = transmute([]byte)string(SVG_SIDEBAR_STR)}
+	app.dagda_images[base + 16] = {id = IMG_ICON_PIN,           format = .SVG, bytes = transmute([]byte)string(SVG_PIN_STR)}
+	app.dagda_images[base + 17] = {id = IMG_ICON_HEADPHONES,    format = .SVG, bytes = transmute([]byte)string(SVG_HEADPHONES_STR)}
+	app.dagda_images[base + 18] = {id = IMG_ICON_STAR,          format = .SVG, bytes = transmute([]byte)string(SVG_STAR_STR)}
+	app.dagda_images[base + 19] = {id = IMG_ICON_SIDEBAR,       format = .SVG, bytes = transmute([]byte)string(SVG_SIDEBAR_STR)}
+	// #43/#44 Sidebar & Polish
+	app.dagda_images[base + 20] = {id = IMG_ICON_CHEVRON_RIGHT, format = .SVG, bytes = transmute([]byte)string(SVG_CHEVRON_RIGHT_STR)}
+	app.dagda_images[base + 21] = {id = IMG_ICON_HASH,          format = .SVG, bytes = transmute([]byte)string(SVG_HASH_STR)}
+	app.dagda_images[base + 22] = {id = IMG_ICON_USERS,         format = .SVG, bytes = transmute([]byte)string(SVG_USERS_STR)}
 }
 
 // Emits a crisp monochrome tinted SVG icon element (non-interactive; safe to layer over buttons).

@@ -34,8 +34,8 @@ TRAY_ICON_SZ  :: 24
 
 // Fixed capacities for Dagda's borrowed App slices (host-thread refreshed in build_canvas).
 MAX_RAIL_WORKSPACES         :: 9
-// Hover Pill (+3) + Preferences (+1) + #40 Composer (+3) + #41/#42 Header (+4)
-NUM_UI_ICONS                :: 20
+// Hover Pill (+3) + Preferences (+1) + #40 Composer (+3) + #41/#42 Header (+4) + #43/#44 Sidebar (+3)
+NUM_UI_ICONS                :: 23
 MAX_TOOLTIPS                :: 36
 MAX_ADMIN_AGENTS            :: 16
 MAX_DM_PICKER_ROWS          :: 32
@@ -585,9 +585,10 @@ Awen_Theme :: struct {
 awen_dark_theme :: proc() -> Awen_Theme {
 	return {
 		is_dark        = true,
-		bg_rail        = {10, 12, 17, 255},
-		bg_main        = {19, 22, 29, 255},
-		bg_sidebar     = {13, 15, 21, 255},
+		// #43/#44 Sidebar & Polish: subtle calm indigo-slate tint on sidebar & deeper rail
+		bg_rail        = {12, 13, 22, 255},
+		bg_main        = {19, 20, 26, 255},
+		bg_sidebar     = {16, 17, 27, 255},
 		bg_header      = {21, 24, 32, 255},
 		bg_surface     = {27, 31, 41, 255},
 		bg_card        = {24, 28, 37, 255},
@@ -618,9 +619,10 @@ awen_dark_theme :: proc() -> Awen_Theme {
 awen_light_theme :: proc() -> Awen_Theme {
 	return {
 		is_dark        = false,
-		bg_rail        = {233, 237, 244, 255},
+		// #43/#44 Sidebar & Polish: crisp cool-indigo tint on sidebar & rail
+		bg_rail        = {232, 235, 246, 255},
 		bg_main        = {255, 255, 255, 255},
-		bg_sidebar     = {245, 247, 251, 255},
+		bg_sidebar     = {241, 243, 250, 255},
 		bg_header      = {252, 253, 255, 255},
 		bg_surface     = {241, 244, 249, 255},
 		bg_card        = {248, 250, 253, 255},
@@ -678,6 +680,14 @@ Desktop_App :: struct {
 	close_to_tray:    bool,
 	muted_global:     bool,
 	sidebar_hidden:   bool,
+	// #43/#44 Sidebar & Polish: collapsible sidebar sections & loading state
+	sidebar_collapse_starred:  bool,
+	sidebar_collapse_channels: bool,
+	sidebar_collapse_dms:      bool,
+	sidebar_collapse_agents:   bool,
+	switching_workspace:       bool,
+	loading_history:           bool,
+	side:                      Sidebar_Polish_State,
 	right_panel:      Right_Panel_Mode,
 	thread_broadcast: bool,
 

@@ -210,10 +210,10 @@ test_header_hit_targets_typography_and_jam_prominence :: proc(t: ^testing.T) {
 	app.hdr.test_win_h = 800
 
 	// Verify all 4 new SVG icons are registered in trailing slots of dagda_images.
-	testing.expect_value(t, app.dagda_images[MAX_CACHED_IMAGES + 13].id, IMG_ICON_PIN)
-	testing.expect_value(t, app.dagda_images[MAX_CACHED_IMAGES + 14].id, IMG_ICON_HEADPHONES)
-	testing.expect_value(t, app.dagda_images[MAX_CACHED_IMAGES + 15].id, IMG_ICON_STAR)
-	testing.expect_value(t, app.dagda_images[MAX_CACHED_IMAGES + 16].id, IMG_ICON_SIDEBAR)
+	testing.expect_value(t, app.dagda_images[MAX_CACHED_IMAGES + 16].id, IMG_ICON_PIN)
+	testing.expect_value(t, app.dagda_images[MAX_CACHED_IMAGES + 17].id, IMG_ICON_HEADPHONES)
+	testing.expect_value(t, app.dagda_images[MAX_CACHED_IMAGES + 18].id, IMG_ICON_STAR)
+	testing.expect_value(t, app.dagda_images[MAX_CACHED_IMAGES + 19].id, IMG_ICON_SIDEBAR)
 
 	canvas := build_canvas(app)
 

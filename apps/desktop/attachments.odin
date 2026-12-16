@@ -591,7 +591,9 @@ att_sync_dagda_images :: proc(app: ^Desktop_App) {
 	sync.mutex_unlock(&app.att_mu)
 
 	if dirty {
-		sdlhost.scroll_invalidate_all(ID_SCROLL_TIMELINE)
+		// #43/#44 Sidebar & Polish: targeted row invalidation in sync_timeline_scroll_stability
+		// preserves scroll anchor stability when attachment dimensions finish loading.
+		app.side.att_dirty_for_scroll = true
 	}
 }
 
