@@ -99,7 +99,7 @@ struct ChannelEmptyStateView: View {
     @ViewBuilder
     private var actions: some View {
         if channel.isDM {
-            actionCard("Start a Jam", systemImage: "waveform", action: startJam)
+            actionCard("Start a Sync", systemImage: "waveform", action: startJam)
         } else {
             VStack(spacing: 10) {
                 HStack(spacing: 10) {
@@ -111,7 +111,7 @@ struct ChannelEmptyStateView: View {
                         showAddPeople = true
                     }
                 }
-                actionCard("Start a Jam", systemImage: "waveform", action: startJam)
+                actionCard("Start a Sync", systemImage: "waveform", action: startJam)
             }
         }
     }
