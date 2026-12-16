@@ -42,6 +42,9 @@ Config :: struct {
 	trigger_claim_timeout_secs: i64,
 	trigger_max_hops:           i32,
 	runtime_secret:             string,
+	proactive_noise_budget:     int,
+	proactive_debounce_secs:    i64,
+	suggestion_ttl_secs:        i64,
 }
 
 Server :: struct {
@@ -135,6 +138,15 @@ server_init :: proc(srv: ^Server, cfg: Config) -> string {
 	}
 	if srv.cfg.trigger_max_hops > 0 {
 		srv.store.trigger_max_hops = srv.cfg.trigger_max_hops
+	}
+	if srv.cfg.proactive_noise_budget > 0 {
+		srv.store.proactive_noise_budget = srv.cfg.proactive_noise_budget
+	}
+	if srv.cfg.proactive_debounce_secs > 0 {
+		srv.store.proactive_debounce_secs = srv.cfg.proactive_debounce_secs
+	}
+	if srv.cfg.suggestion_ttl_secs > 0 {
+		srv.store.suggestion_ttl_secs = srv.cfg.suggestion_ttl_secs
 	}
 	hub_init(&srv.hub)
 	rate_limiter_init(&srv.rate_limiter)

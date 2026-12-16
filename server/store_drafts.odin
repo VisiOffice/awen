@@ -441,14 +441,27 @@ handle_agent_drafts_route :: proc(srv: ^Server, req: Http_Request, actor: protoc
 			channel_id:     string `json:"channel_id"`,
 			body:           string `json:"body"`,
 			thread_root_id: string `json:"thread_root_id"`,
+			proactive:      bool   `json:"proactive"`,
 		}
 		b: Body
 		if err := json.unmarshal(transmute([]byte)req.body, &b, allocator = context.temp_allocator); err != nil {
 			return json_error(400, "invalid JSON body")
 		}
+		is_proactive, pro_err := store_check_proactive_post_allowed(
+			&srv.store,
+			actor,
+			strings.trim_space(b.channel_id),
+			b.proactive || request_has_proactive_header(req),
+		)
+		if pro_err != "" {
+			return json_error(suggestion_error_status(pro_err), pro_err)
+		}
 		draft, evt, serr := store_create_draft(&srv.store, actor, b.channel_id, b.body, b.thread_root_id)
 		if serr != "" {
 			return json_error(draft_error_status(serr), serr)
+		}
+		if is_proactive {
+			store_record_proactive_post(&srv.store, actor, draft.channel_id, draft.thread_root_id, "draft", draft.id, draft.created_at)
 		}
 		if via_hosted_runtime {
 			audit_runtime_draft_create(srv, actor, draft)

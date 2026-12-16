@@ -121,6 +121,9 @@ main :: proc() {
 		trigger_claim_timeout_secs = env_i64_positive("AWEN_TRIGGER_CLAIM_TIMEOUT_SECS", DEFAULT_TRIGGER_CLAIM_TIMEOUT_SECS),
 		trigger_max_hops           = i32(env_i64_positive("AWEN_TRIGGER_MAX_HOPS", i64(DEFAULT_TRIGGER_MAX_HOPS))),
 		runtime_secret             = env_or("AWEN_RUNTIME_SECRET", ""),
+		proactive_noise_budget     = int(env_i64_positive("AWEN_PROACTIVE_NOISE_BUDGET", i64(DEFAULT_PROACTIVE_NOISE_BUDGET))),
+		proactive_debounce_secs    = env_i64_positive("AWEN_PROACTIVE_DEBOUNCE_SECS", DEFAULT_PROACTIVE_DEBOUNCE_SECS),
+		suggestion_ttl_secs        = env_i64_positive("AWEN_SUGGESTION_TTL_SECS", DEFAULT_SUGGESTION_TTL_SECS),
 	}
 
 	srv: Server

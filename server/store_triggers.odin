@@ -70,7 +70,7 @@ trigger_utc_day_start :: proc(ts: i64) -> i64 {
 
 is_valid_trigger_kind :: proc(kind: string) -> bool {
 	switch kind {
-	case "mention", "dm", "thread_reply", "suggestion_accepted", "automation_run":
+	case "mention", "dm", "thread_reply", "suggestion_accepted", "automation_run", "channel_activity":
 		return true
 	}
 	return false
@@ -78,6 +78,13 @@ is_valid_trigger_kind :: proc(kind: string) -> bool {
 
 @(private)
 trigger_clone :: proc(tr: protocol.Agent_Trigger, allocator := context.temp_allocator) -> protocol.Agent_Trigger {
+	cloned_ids: []string
+	if len(tr.message_ids) > 0 {
+		cloned_ids = make([]string, len(tr.message_ids), allocator)
+		for mid, idx in tr.message_ids {
+			cloned_ids[idx] = strings.clone(mid, allocator)
+		}
+	}
 	return protocol.Agent_Trigger{
 		id             = strings.clone(tr.id, allocator),
 		workspace_id   = strings.clone(tr.workspace_id, allocator),
@@ -94,6 +101,8 @@ trigger_clone :: proc(tr: protocol.Agent_Trigger, allocator := context.temp_allo
 		claimed_at     = tr.claimed_at,
 		completed_at   = tr.completed_at,
 		created_at     = tr.created_at,
+		suggestion_id  = strings.clone(tr.suggestion_id, allocator),
+		message_ids    = cloned_ids,
 	}
 }
 
@@ -102,13 +111,19 @@ pg_insert_agent_trigger_locked :: proc(s: ^Store, tr: protocol.Agent_Trigger) {
 	if s.pg == nil {
 		return
 	}
+	mids_param: pq.Param = nil
+	if len(tr.message_ids) > 0 {
+		if mb, merr := json.marshal(tr.message_ids, allocator = context.temp_allocator); merr == nil {
+			mids_param = string(mb)
+		}
+	}
 	_ = pg_exec_checked(
 		s.pg,
 		`INSERT INTO agent_triggers (
 			id, workspace_id, agent_actor_id, kind, channel_id, thread_root_id,
 			message_id, automation_id, prompt, source_seq, hop_count,
-			state, claimed_at, completed_at, created_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+			state, claimed_at, completed_at, created_at, suggestion_id, message_ids
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17::jsonb)
 		ON CONFLICT DO NOTHING`,
 		{
 			tr.id,
@@ -126,6 +141,8 @@ pg_insert_agent_trigger_locked :: proc(s: ^Store, tr: protocol.Agent_Trigger) {
 			fmt.tprintf("%d", tr.claimed_at),
 			fmt.tprintf("%d", tr.completed_at),
 			fmt.tprintf("%d", tr.created_at),
+			pq.opt_str(tr.suggestion_id),
+			mids_param,
 		},
 	)
 }
@@ -138,7 +155,8 @@ hydrate_agent_triggers_from_pg :: proc(s: ^Store) -> string {
 		s.pg,
 		`SELECT id, workspace_id, agent_actor_id, kind, channel_id, thread_root_id,
 		        COALESCE(message_id, ''), COALESCE(automation_id, ''), prompt,
-		        source_seq, hop_count, state, claimed_at, completed_at, created_at
+		        source_seq, hop_count, state, claimed_at, completed_at, created_at,
+		        COALESCE(suggestion_id, ''), COALESCE(message_ids::text, '')
 		 FROM agent_triggers
 		 ORDER BY created_at ASC, source_seq ASC, id ASC`,
 		nil,
@@ -166,6 +184,14 @@ hydrate_agent_triggers_from_pg :: proc(s: ^Store) -> string {
 			claimed_at     = pq.cell_i64(res, i, 12),
 			completed_at   = pq.cell_i64(res, i, 13),
 			created_at     = pq.cell_i64(res, i, 14),
+			suggestion_id  = pq.cell_string(res, i, 15),
+		}
+		raw_mids := pq.cell_string(res, i, 16, context.temp_allocator)
+		if raw_mids != "" {
+			parsed_mids: []string
+			if uerr := json.unmarshal(transmute([]byte)raw_mids, &parsed_mids, allocator = context.allocator); uerr == nil {
+				tr.message_ids = parsed_mids
+			}
 		}
 		s.agent_triggers[tr.id] = tr
 		append(&s.agent_trigger_order, tr.id)
@@ -199,6 +225,8 @@ enqueue_agent_trigger_locked :: proc(
 	automation_id := "",
 	prompt := "",
 	now_override: i64 = 0,
+	suggestion_id := "",
+	message_ids: []string = nil,
 ) -> (
 	tr: protocol.Agent_Trigger,
 	created: bool,
@@ -269,6 +297,13 @@ enqueue_agent_trigger_locked :: proc(
 		}
 	}
 
+	owned_mids: []string
+	if len(message_ids) > 0 {
+		owned_mids = make([]string, len(message_ids), context.allocator)
+		for mid, idx in message_ids {
+			owned_mids[idx] = strings.clone(mid, context.allocator)
+		}
+	}
 	tr = protocol.Agent_Trigger{
 		id             = protocol.new_id("trg"),
 		workspace_id   = strings.clone(ch.workspace_id),
@@ -285,6 +320,8 @@ enqueue_agent_trigger_locked :: proc(
 		claimed_at     = 0,
 		completed_at   = 0,
 		created_at     = now,
+		suggestion_id  = strings.clone(suggestion_id),
+		message_ids    = owned_mids,
 	}
 	s.agent_triggers[tr.id] = tr
 	append(&s.agent_trigger_order, tr.id)
@@ -463,6 +500,7 @@ evaluate_message_triggers_locked :: proc(s: ^Store, msg: protocol.Message, sourc
 			kind = "thread_reply"
 		}
 		if kind == "" {
+			record_proactive_channel_activity_locked(s, ag, ch, msg, source_seq, hop_count)
 			continue
 		}
 
@@ -573,6 +611,7 @@ store_claim_next_trigger :: proc(
 	}
 
 	_ = requeue_expired_triggers_locked(s, actor.id, claim_timeout_secs, now)
+	_ = flush_due_proactive_batches_locked(s, actor.id, now)
 
 	for tid in s.agent_trigger_order {
 		tr, ok := s.agent_triggers[tid]
@@ -612,19 +651,42 @@ store_claim_next_trigger :: proc(
 		}
 
 		ctx := protocol.Agent_Trigger_Context{
-			channel_id     = strings.clone(ch.id, allocator),
-			channel_name   = strings.clone(ch.name, allocator),
-			channel_kind   = strings.clone(ch.kind, allocator),
-			channel_topic  = strings.clone(ch.topic, allocator),
-			thread_root_id = strings.clone(tr.thread_root_id, allocator),
-			prompt         = strings.clone(tr.prompt, allocator),
-			automation_id  = strings.clone(tr.automation_id, allocator),
+			channel_id         = strings.clone(ch.id, allocator),
+			channel_name       = strings.clone(ch.name, allocator),
+			channel_kind       = strings.clone(ch.kind, allocator),
+			channel_topic      = strings.clone(ch.topic, allocator),
+			thread_root_id     = strings.clone(tr.thread_root_id, allocator),
+			prompt             = strings.clone(tr.prompt, allocator),
+			automation_id      = strings.clone(tr.automation_id, allocator),
+			suggestion_id      = strings.clone(tr.suggestion_id, allocator),
+			effective_autonomy = strings.clone(agent_effective_autonomy_locked(s, actor.id, ch.id), allocator),
 		}
 		if tr.message_id != "" {
 			if m, mok := s.messages[tr.message_id]; mok {
 				ctx.message = hydrate_message_locked(s, m, s3_cfg, allocator)
 				if auth, auth_ok := s.actors[m.author_id]; auth_ok {
 					ctx.author = auth
+				}
+			}
+		}
+		if len(tr.message_ids) > 0 {
+			mids_out := make([]string, len(tr.message_ids), allocator)
+			msgs_out := make([dynamic]protocol.Message, 0, len(tr.message_ids), allocator)
+			for mid, idx in tr.message_ids {
+				mids_out[idx] = strings.clone(mid, allocator)
+				if m, mok := s.messages[mid]; mok && m.deleted_at == 0 {
+					append(&msgs_out, hydrate_message_locked(s, m, s3_cfg, allocator))
+				}
+			}
+			ctx.message_ids = mids_out
+			if len(msgs_out) > 0 {
+				ctx.messages = msgs_out[:]
+				if _, has_msg := ctx.message.?; !has_msg {
+					last_m := msgs_out[len(msgs_out) - 1]
+					ctx.message = last_m
+					if auth, auth_ok := s.actors[last_m.author_id]; auth_ok {
+						ctx.author = auth
+					}
 				}
 			}
 		}
@@ -744,6 +806,7 @@ server_notify_triggers_for_seq :: proc(srv: ^Server, source_seq: i64) {
 		return
 	}
 	to_notify := make([dynamic]protocol.Agent_Trigger, 0, 4, context.temp_allocator)
+	has_proactive_batch := false
 	{
 		sync.mutex_lock(&srv.store.mu)
 		defer sync.mutex_unlock(&srv.store.mu)
@@ -757,8 +820,17 @@ server_notify_triggers_for_seq :: proc(srv: ^Server, source_seq: i64) {
 				append(&to_notify, trigger_clone(tr, context.temp_allocator))
 			}
 		}
+		for _, batch in srv.store.proactive_batches {
+			if batch.last_source_seq == source_seq {
+				has_proactive_batch = true
+				break
+			}
+		}
 	}
 	if len(to_notify) == 0 {
+		if has_proactive_batch {
+			trigger_notifier_wake(&srv.trigger_notifier)
+		}
 		return
 	}
 	slice.reverse(to_notify[:])
@@ -868,17 +940,26 @@ handle_agent_triggers_route :: proc(srv: ^Server, req: Http_Request, actor: prot
 				return json_response(200, protocol.Agent_Trigger_Delivery{trigger = nil})
 			}
 
-			// If this agent has an in-flight claim expiring before `deadline`, wake in time to redeliver it.
+			// If this agent has an in-flight claim expiring or a debounced proactive batch due before `deadline`, wake in time.
 			sleep_dur := remaining
+			next_wake: i64 = 0
 			if next_exp := store_next_claim_expiry(&srv.store, actor.id, claim_timeout); next_exp > 0 {
+				next_wake = next_exp
+			}
+			if next_flush := store_next_proactive_flush(&srv.store, actor.id); next_flush > 0 {
+				if next_wake == 0 || next_flush < next_wake {
+					next_wake = next_flush
+				}
+			}
+			if next_wake > 0 {
 				now_unix := protocol.now_unix()
-				if next_exp <= now_unix {
+				if next_wake <= now_unix {
 					continue
 				}
-				diff_secs := next_exp - now_unix
-				until_exp := 200 * time.Millisecond if diff_secs <= 1 else time.Duration(diff_secs) * time.Second
-				if until_exp < sleep_dur {
-					sleep_dur = until_exp
+				diff_secs := next_wake - now_unix
+				until_wake := 200 * time.Millisecond if diff_secs <= 1 else time.Duration(diff_secs) * time.Second
+				if until_wake < sleep_dur {
+					sleep_dur = until_wake
 				}
 			}
 

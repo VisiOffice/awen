@@ -99,6 +99,13 @@ Store :: struct {
 	agent_trigger_order:   [dynamic]string,
 	agent_trigger_dedup:   map[string]string, // key: "<agent_actor_id>:<message_id>" -> trigger_id
 	trigger_max_hops:      i32,
+	agent_suggestions:       map[string]protocol.Agent_Suggestion,
+	agent_channel_autonomy:  map[string]protocol.Agent_Channel_Autonomy, // key: "<agent_actor_id>:<channel_id>"
+	agent_proactive_posts:   [dynamic]Proactive_Post_Record,
+	proactive_batches:       map[string]Proactive_Activity_Batch, // key: "<agent_actor_id>:<channel_id>"
+	proactive_noise_budget:  int,
+	proactive_debounce_secs: i64,
+	suggestion_ttl_secs:     i64,
 	events:                [dynamic]protocol.Event,
 }
 
@@ -141,6 +148,7 @@ store_init :: proc(s: ^Store, database_url := "") -> (err_msg: string) {
 	s.agent_trigger_order = make([dynamic]string)
 	s.agent_trigger_dedup = make(map[string]string)
 	s.trigger_max_hops = DEFAULT_TRIGGER_MAX_HOPS
+	init_proactive_store(s)
 	s.events = make([dynamic]protocol.Event)
 
 	if database_url != "" {
@@ -207,6 +215,7 @@ store_destroy :: proc(s: ^Store) {
 	delete(s.agent_triggers)
 	delete(s.agent_trigger_order)
 	delete(s.agent_trigger_dedup)
+	destroy_proactive_store(s)
 	delete(s.events)
 }
 

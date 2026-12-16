@@ -410,6 +410,9 @@ schedule_delivery_loop :: proc(srv: ^Server) {
 	for sync.atomic_load(&srv.running) {
 		for step := 0; step < 10 && sync.atomic_load(&srv.running); step += 1 {
 			time.sleep(200 * time.Millisecond)
+			if step == 4 && sync.atomic_load(&srv.running) {
+				_ = server_flush_proactive_activity(srv)
+			}
 		}
 		if !sync.atomic_load(&srv.running) {
 			break
@@ -418,6 +421,8 @@ schedule_delivery_loop :: proc(srv: ^Server) {
 		_ = server_expire_stale_agent_statuses(srv)
 		_ = server_deliver_due_automations(srv)
 		_ = server_requeue_expired_triggers(srv)
+		_ = server_flush_proactive_activity(srv)
+		_ = server_expire_stale_suggestions(srv)
 		free_all(context.temp_allocator)
 	}
 }
