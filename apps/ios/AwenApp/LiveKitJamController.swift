@@ -84,6 +84,8 @@ final class LiveKitJamController: NSObject, RoomDelegate {
     var participants: [String] = []
     var videoTiles: [JamVideoTile] = []
     var errorMessage: String?
+    /// When this device joined the call; drives the elapsed timer and transcript hints.
+    var connectedAt: Date?
 
     private var room: Room?
 
@@ -99,6 +101,7 @@ final class LiveKitJamController: NSObject, RoomDelegate {
             try await lkRoom.connect(url: url, token: token)
             isConnected = true
             isConnecting = false
+            connectedAt = Date()
             try await lkRoom.localParticipant.setMicrophone(enabled: true)
             isMicEnabled = true
             isCameraEnabled = false
@@ -158,6 +161,7 @@ final class LiveKitJamController: NSObject, RoomDelegate {
         isScreenShareEnabled = false
         participants = []
         videoTiles = []
+        connectedAt = nil
     }
 
     private func refreshParticipantsAndTracks() {
@@ -249,6 +253,7 @@ final class LiveKitJamController: NSObject, RoomDelegate {
     nonisolated func room(_ room: Room, didDisconnectWithError error: LiveKitError?) {
         Task { @MainActor in
             self.isConnected = false
+            self.connectedAt = nil
             self.isMicEnabled = false
             self.isCameraEnabled = false
             self.isScreenShareEnabled = false
@@ -270,6 +275,8 @@ final class LiveKitJamController {
     var participants: [String] = []
     var videoTiles: [JamVideoTile] = []
     var errorMessage: String?
+    /// When this device joined the call; drives the elapsed timer and transcript hints.
+    var connectedAt: Date?
 
     func connect(url: String, token: String) async {
         isConnecting = false
@@ -304,6 +311,7 @@ final class LiveKitJamController {
         isScreenShareEnabled = false
         participants = []
         videoTiles = []
+        connectedAt = nil
     }
 }
 #endif
