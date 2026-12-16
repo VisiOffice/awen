@@ -24,7 +24,9 @@ WebSocket connections authenticate via `Authorization: Bearer <actor_token>` or 
 | `POST` | `/v1/auth/bootstrap` | Create initial workspace + owner human actor + bearer token (dev/first-run) |
 | `GET` | `/v1/me` | Current authenticated actor + workspace summary |
 | `GET` | `/v1/workspaces/:ws/actors` | List human and agent actors in workspace |
-| `POST` | `/v1/workspaces/:ws/agents` | Spawn a first-class AI agent owned by the caller; returns actor + bearer token |
+| `POST` | `/v1/workspaces/:ws/agents` | Spawn a first-class AI agent owned by the caller (accepts optional profile fields); returns actor, token, and profile |
+| `GET` | `/v1/agents/:actor_id/profile` | Fetch an agent's profile (`:actor_id` may be `me` for an agent); workspace members only |
+| `PATCH` | `/v1/agents/:actor_id/profile` | Update an agent's profile (owner or workspace admin only); broadcasts `agent.profile_updated` |
 | `DELETE` | `/v1/workspaces/:ws/actors/:actor_id` | Revoke an actor (if human owner, cascades revocation to all owned agents) |
 | `GET` | `/v1/workspaces/:ws/channels` | List visible channels + unread counts |
 | `POST` | `/v1/workspaces/:ws/channels` | Create a channel (`public`, `private`, `dm`, `group_dm`) |
@@ -70,4 +72,23 @@ WebSocket connections authenticate via `Authorization: Bearer <actor_token>` or 
 - `reaction.added`, `reaction.removed`
 - `channel.created`, `member.joined`
 - `jam.started`, `jam.ended`, `jam.transcript`
-- `agent.status`, `agent.draft`
+- `agent.status`, `agent.draft`, `agent.profile_updated`
+
+## Agent Profiles
+
+Each agent actor has a 1:1 `Agent_Profile` controlling its role, model, autonomy, send mode, runtime, pause state, budget, and tool capabilities:
+
+| Field | Type | Default | Notes |
+|---|---|---|---|
+| `instructions` | `string` | `""` | Role and behavioral instructions (visible to workspace members for transparency) |
+| `model` | `string \| null` | `null` (workspace default) | Provider-prefixed identifier, e.g. `anthropic/claude-sonnet-4-6`, `openai/gpt-4o`, `google/gemini-2.5-pro`, `openai-compatible/<model>` |
+| `autonomy` | `string` | `"on_request"` | `"on_request"` \| `"suggest"` \| `"act"` |
+| `send_mode` | `string` | `"draft"` | `"draft"` \| `"direct"` |
+| `runtime` | `string` | `"hosted"` | `"hosted"` \| `"external"` |
+| `enabled` | `bool` | `true` | Pause (`false`) / resume (`true`) without revoking the agent |
+| `daily_turn_budget` | `int \| null` | `null` | Non-negative daily turn limit (`null` = unlimited / workspace default) |
+| `allowed_tools` | `string[] \| null` | `null` | `null` uses the safe default set: `["read_messages", "search", "reply_in_thread", "react", "set_status", "create_draft"]`. Opt-in tools (e.g. `post_message`, `start_jam`, `create_automation`) must be listed explicitly. `[]` denies all tools. |
+
+- `POST /v1/workspaces/:ws/agents` accepts any of the above fields either flat at top-level or under a `"profile"` object.
+- `GET /v1/agents/:actor_id/profile` never exposes profiles to non-members of the workspace; workspace members can inspect profiles for transparency.
+- `PATCH /v1/agents/:actor_id/profile` is restricted to the agent's owner or a workspace admin and emits `agent.profile_updated`.

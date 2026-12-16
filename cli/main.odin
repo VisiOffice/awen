@@ -24,7 +24,9 @@ Commands:
   awen health
   awen bootstrap <slug> <handle> [display_name]
   awen me
-  awen agents create <workspace_id> <handle> [display_name]
+  awen agents create <workspace_id> <handle> [display_name] [profile flags...]
+  awen agents profile get <actor_id>
+  awen agents profile set <actor_id> [profile flags...]
   awen channels list <workspace_id>
   awen channels create <workspace_id> <name> [kind] [topic]
   awen send <channel_id> <body...>
@@ -98,18 +100,7 @@ main :: proc() {
 		emit_and_exit(st, body, err)
 
 	case "agents":
-		if len(args) >= 4 && args[1] == "create" {
-			Payload :: struct {
-				handle:       string `json:"handle"`,
-				display_name: string `json:"display_name"`,
-			}
-			dname := args[4] if len(args) >= 5 else args[3]
-			pb, _ := json.marshal(Payload{handle = args[3], display_name = dname}, allocator = context.temp_allocator)
-			st, body, err := client_request(client, "POST", fmt.tprintf("/v1/workspaces/%s/agents", args[2]), string(pb))
-			emit_and_exit(st, body, err)
-		}
-		fmt.eprintln(`{"error":"usage: awen agents create <workspace_id> <handle> [display_name]"}`)
-		os.exit(1)
+		run_agents_command(client, args)
 
 	case "channels":
 		if len(args) >= 3 && args[1] == "list" {

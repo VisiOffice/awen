@@ -171,6 +171,14 @@ infer_workspace_from_path :: proc(srv: ^Server, segs: []string) -> string {
 		if j, ok := srv.store.jams[segs[2]]; ok {
 			return j.workspace_id
 		}
+	case "agents":
+		if segs[2] != "me" {
+			sync.mutex_lock(&srv.store.mu)
+			defer sync.mutex_unlock(&srv.store.mu)
+			if a, ok := srv.store.actors[segs[2]]; ok {
+				return a.workspace_id
+			}
+		}
 	}
 	return ""
 }
@@ -410,6 +418,8 @@ dispatch_api :: proc(srv: ^Server, req: Http_Request) -> Http_Response {
 		return handle_attachments_route(srv, req, actor, segs)
 	case "jams":
 		return handle_jams_route(srv, req, actor, segs)
+	case "agents":
+		return handle_agents_route(srv, req, actor, segs)
 	}
 
 	return json_error(404, "not found")
@@ -654,19 +664,7 @@ handle_workspaces_route :: proc(srv: ^Server, req: Http_Request, actor: protocol
 
 	case "agents":
 		if req.method == "POST" && len(segs) == 4 {
-			Body :: struct {
-				handle:       string `json:"handle"`,
-				display_name: string `json:"display_name"`,
-			}
-			b: Body
-			if err := json.unmarshal(transmute([]byte)req.body, &b, allocator = context.temp_allocator); err != nil {
-				return json_error(400, "invalid JSON body")
-			}
-			res, serr := store_create_agent(&srv.store, actor, ws_id, b.handle, b.display_name)
-			if serr != "" {
-				return json_error(403 if strings.has_prefix(serr, "forbidden") else 400, serr)
-			}
-			return json_response(201, res)
+			return handle_create_agent_request(srv, req, actor, ws_id)
 		}
 
 	case "channels":
