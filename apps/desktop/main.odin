@@ -100,60 +100,11 @@ submit_composer :: proc(app: ^Desktop_App) -> bool {
 		return false
 	}
 	cid := active_channel_id(app)
-	if cid == "" {
-		return false
-	}
 
-	// Dispatch slash commands locally or over REST.
-	if parsed, is_slash := client.parse_slash_command(text, context.temp_allocator); is_slash {
-		switch parsed.command {
-		case "status":
-			if strings.to_lower(parsed.args, context.temp_allocator) == "clear" || parsed.args == "" {
-				enqueue_job(app, {kind = .Update_Status, str1 = "", str2 = ""})
-			} else {
-				enqueue_job(app, {kind = .Update_Status, str1 = parsed.args, str2 = ""})
-			}
-		case "dnd":
-			if strings.to_lower(parsed.args, context.temp_allocator) == "off" || parsed.args == "0" {
-				enqueue_job(app, {kind = .Set_DND, num = 0})
-			} else if secs, ok := client.parse_duration_secs(parsed.args); ok {
-				mins := max(secs / 60, 1)
-				enqueue_job(app, {kind = .Set_DND, num = mins})
-			} else {
-				set_status_banner(app, "Usage: /dnd <minutes|30m|2h|off>")
-			}
-		case "mute":
-			enqueue_job(app, {kind = .Set_Notif_Level, str1 = cid, str2 = "muted"})
-		case "unmute":
-			enqueue_job(app, {kind = .Set_Notif_Level, str1 = cid, str2 = "all"})
-		case "search":
-			app.right_panel = .Search
-			app.search_text = copy_into(app.search_buf[:], parsed.args)
-			if parsed.args != "" {
-				enqueue_job(app, {kind = .Run_Search, str1 = parsed.args})
-			}
-		case "dm", "msg":
-			sp := strings.index_any(parsed.args, " \t")
-			handle := parsed.args if sp < 0 else parsed.args[:sp]
-			msg_body := "" if sp < 0 else strings.trim_space(parsed.args[sp + 1:])
-			if handle != "" {
-				enqueue_job(app, {kind = .Open_DM_By_Handle, str1 = handle, str2 = msg_body})
-			}
-		case "jam":
-			enqueue_job(app, {kind = .Start_Jam, str1 = cid, str2 = parsed.args})
-		case "shrug":
-			out := parsed.args != "" ? fmt.tprintf("%s ¯\\_(ツ)_/¯", parsed.args) : "¯\\_(ツ)_/¯"
-			enqueue_job(app, {kind = .Send_Message, str1 = cid, str2 = out})
-		case "me":
-			if parsed.args != "" {
-				enqueue_job(app, {kind = .Send_Message, str1 = cid, str2 = fmt.tprintf("_%s_", parsed.args)})
-			}
-		case "help":
-			set_status_banner(app, "Commands: /status /dnd /mute /unmute /dm /jam /search /shrug /me (⌘/ for shortcuts)")
-		case:
-			enqueue_job(app, {kind = .Send_Message, str1 = cid, str2 = text})
+	if !dispatch_slash_command(app, cid, text) {
+		if cid == "" {
+			return false
 		}
-	} else {
 		enqueue_job(app, {kind = .Send_Message, str1 = cid, str2 = text})
 	}
 

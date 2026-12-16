@@ -378,3 +378,70 @@ api_schedule_message :: proc(
 	}
 	return sm, ""
 }
+
+Agent_Create_Response :: struct {
+	actor: protocol.Actor `json:"actor"`,
+	token: string         `json:"token"`,
+}
+
+api_create_agent :: proc(
+	c: ^API_Client,
+	workspace_id, handle, display_name: string,
+	allocator := context.allocator,
+) -> (
+	res: Agent_Create_Response,
+	err: string,
+) {
+	Body :: struct {
+		handle:       string `json:"handle"`,
+		display_name: string `json:"display_name"`,
+	}
+	payload, _ := json.marshal(Body{handle = handle, display_name = display_name}, allocator = context.temp_allocator)
+	url := fmt.tprintf("%s/v1/workspaces/%s/agents", c.base_url, workspace_id)
+	resp := httpclient.post(url, string(payload), api_headers(c, workspace_override = workspace_id, has_body = true), 10, context.temp_allocator)
+	if resp.err != "" || (resp.status != 200 && resp.status != 201) {
+		return {}, api_error_message(resp, context.temp_allocator)
+	}
+	if uerr := json.unmarshal(transmute([]byte)resp.body, &res, allocator = allocator); uerr != nil {
+		return {}, "failed to decode agent response"
+	}
+	return res, ""
+}
+
+api_get_active_jam :: proc(
+	c: ^API_Client,
+	channel_id: string,
+	allocator := context.allocator,
+) -> (
+	res: Active_Jam_Response,
+	err: string,
+) {
+	url := fmt.tprintf("%s/v1/channels/%s/jams", c.base_url, channel_id)
+	resp := httpclient.get(url, api_headers(c), 10, context.temp_allocator)
+	if resp.err != "" || resp.status != 200 {
+		return {}, api_error_message(resp, context.temp_allocator)
+	}
+	if uerr := json.unmarshal(transmute([]byte)resp.body, &res, allocator = allocator); uerr != nil {
+		return {}, "failed to decode active jam response"
+	}
+	return res, ""
+}
+
+api_leave_jam :: proc(
+	c: ^API_Client,
+	jam_id: string,
+	allocator := context.allocator,
+) -> (
+	jam: protocol.Jam,
+	err: string,
+) {
+	url := fmt.tprintf("%s/v1/jams/%s/end", c.base_url, jam_id)
+	resp := httpclient.post(url, "{}", api_headers(c, has_body = true), 10, context.temp_allocator)
+	if resp.err != "" || resp.status != 200 {
+		return {}, api_error_message(resp, context.temp_allocator)
+	}
+	if uerr := json.unmarshal(transmute([]byte)resp.body, &jam, allocator = allocator); uerr != nil {
+		return {}, "failed to decode jam response"
+	}
+	return jam, ""
+}

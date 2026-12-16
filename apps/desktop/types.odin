@@ -196,6 +196,13 @@ Net_Job_Kind :: enum {
 	Set_Notif_Level,
 	Open_DM_By_Handle,
 	Start_Jam,
+	Leave_Jam,
+	Create_Channel,
+	Update_Channel_Topic,
+	Rename_Channel,
+	Archive_Channel,
+	Create_Reminder,
+	Create_Agent,
 	Sign_Out,
 }
 

@@ -49,6 +49,130 @@ test_native_auth_urls_and_slash_commands :: proc(t: ^testing.T) {
 	testing.expect_value(t, d3, i64(86400))
 	_, ok_bad := parse_duration_secs("abc")
 	testing.expect(t, !ok_bad)
+
+	rem_matches := match_slash_autocomplete("/reminder")
+	testing.expect_value(t, len(rem_matches), 1)
+	testing.expect_value(t, rem_matches[0].name, "remind")
+}
+
+@(test)
+test_slash_command_arg_parsers :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	// /channel
+	ch_name, ch_kind, ch_ok := parse_channel_args("design")
+	testing.expect(t, ch_ok)
+	testing.expect_value(t, ch_name, "design")
+	testing.expect_value(t, ch_kind, "public")
+
+	ch_name2, ch_kind2, ch_ok2 := parse_channel_args(" #Release Prep  private ")
+	testing.expect(t, ch_ok2)
+	testing.expect_value(t, ch_name2, "release-prep")
+	testing.expect_value(t, ch_kind2, "private")
+
+	ch_name3, ch_kind3, ch_ok3 := parse_channel_args("ops_team --private")
+	testing.expect(t, ch_ok3)
+	testing.expect_value(t, ch_name3, "ops_team")
+	testing.expect_value(t, ch_kind3, "private")
+
+	_, _, ch_bad := parse_channel_args("   ")
+	testing.expect(t, !ch_bad)
+	_, _, ch_bad2 := parse_channel_args("###")
+	testing.expect(t, !ch_bad2)
+
+	// /topic
+	top1, top_ok1 := parse_topic_args("  Ship v0.18 today  ")
+	testing.expect(t, top_ok1)
+	testing.expect_value(t, top1, "Ship v0.18 today")
+
+	top2, top_ok2 := parse_topic_args("CLEAR")
+	testing.expect(t, top_ok2)
+	testing.expect_value(t, top2, "")
+
+	_, top_bad := parse_topic_args("   ")
+	testing.expect(t, !top_bad)
+
+	// /rename
+	ren1, ren_ok1 := parse_rename_args(" #New Release! ")
+	testing.expect(t, ren_ok1)
+	testing.expect_value(t, ren1, "new-release-")
+
+	_, ren_bad := parse_rename_args("#")
+	testing.expect(t, !ren_bad)
+
+	// /open & /join
+	open1, open_ok1 := parse_open_channel_args(" #General ")
+	testing.expect(t, open_ok1)
+	testing.expect_value(t, open1, "general")
+
+	open2, open_ok2 := parse_open_channel_args("eng-ops")
+	testing.expect(t, open_ok2)
+	testing.expect_value(t, open2, "eng-ops")
+
+	_, open_bad := parse_open_channel_args(" # ")
+	testing.expect(t, !open_bad)
+
+	// /remind & /reminder
+	r_secs1, r_txt1, r_ok1 := parse_remind_args("15m check deploy")
+	testing.expect(t, r_ok1)
+	testing.expect_value(t, r_secs1, i64(900))
+	testing.expect_value(t, r_txt1, "check deploy")
+
+	r_secs2, r_txt2, r_ok2 := parse_remind_args("me in 2h review PR #42")
+	testing.expect(t, r_ok2)
+	testing.expect_value(t, r_secs2, i64(7200))
+	testing.expect_value(t, r_txt2, "review PR #42")
+
+	r_secs3, r_txt3, r_ok3 := parse_remind_args("1d standup notes")
+	testing.expect(t, r_ok3)
+	testing.expect_value(t, r_secs3, i64(86400))
+	testing.expect_value(t, r_txt3, "standup notes")
+
+	_, _, r_bad1 := parse_remind_args("15m")
+	testing.expect(t, !r_bad1)
+	_, _, r_bad2 := parse_remind_args("soon check deploy")
+	testing.expect(t, !r_bad2)
+
+	testing.expect_value(t, format_duration_short(900), "15m")
+	testing.expect_value(t, format_duration_short(7200), "2h")
+	testing.expect_value(t, format_duration_short(86400), "1d")
+	testing.expect_value(t, format_duration_short(45), "45s")
+
+	// /agent
+	ah1, ad1, aok1 := parse_agent_args("@CI-Bot  Release Runner ")
+	testing.expect(t, aok1)
+	testing.expect_value(t, ah1, "ci-bot")
+	testing.expect_value(t, ad1, "Release Runner")
+
+	ah2, ad2, aok2 := parse_agent_args("triage.bot")
+	testing.expect(t, aok2)
+	testing.expect_value(t, ah2, "triage.bot")
+	testing.expect_value(t, ad2, "triage.bot")
+
+	_, _, abad1 := parse_agent_args("")
+	testing.expect(t, !abad1)
+	_, _, abad2 := parse_agent_args("@")
+	testing.expect(t, !abad2)
+
+	// /who formatting
+	actors := []protocol.Actor{
+		{id = "a1", kind = "human", handle = "alice", status = "active"},
+		{id = "a2", kind = "human", handle = "bob", status = "active"},
+		{id = "a3", kind = "agent", handle = "helper", status = "active"},
+		{id = "a4", kind = "agent", handle = "oldbot", status = "revoked"},
+	}
+	online := make(map[string]bool, 2, context.temp_allocator)
+	online["a1"] = true
+	online["a3"] = true
+
+	who := format_who_summary(actors, online, max_handles = 8)
+	testing.expect_value(t, who, "Online 2/3 (2 people, 1 agent): ●@alice ●@helper[AI] @bob")
+
+	who_trunc := format_who_summary(actors, online, max_handles = 2)
+	testing.expect_value(t, who_trunc, "Online 2/3 (2 people, 1 agent): ●@alice ●@helper[AI] +1 more")
+
+	who_empty := format_who_summary(nil, online)
+	testing.expect_value(t, who_empty, "No workspace members loaded")
 }
 
 @(test)

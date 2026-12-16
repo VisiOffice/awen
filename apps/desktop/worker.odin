@@ -505,6 +505,7 @@ process_net_job :: proc(app: ^Desktop_App, job: ^Net_Job) {
 			// Open the channel in the browser for full LiveKit WebRTC media until native WebRTC bindings land.
 			ws_slug := ""
 			sync.mutex_lock(&app.client_state.mu)
+			app.client_state.active_jam_by_channel[strings.clone(job.str1)] = res.jam
 			for w in app.client_state.workspaces {
 				if w.id == app.client_state.active_workspace_id {
 					ws_slug = w.slug
@@ -515,6 +516,175 @@ process_net_job :: proc(app: ^Desktop_App, job: ^Net_Job) {
 			web_url := fmt.tprintf("%s/%s/c/%s?jam=%s", app.api.base_url, ws_slug, job.str1, res.jam.id)
 			open_external_url(web_url)
 			set_status_banner(app, "Jam active — opened audio/video session")
+		}
+		_ = sdlhost.request_rebuild(app.rebuild_handle)
+
+	case .Leave_Jam:
+		jam_id := ""
+		jam_ch_id := ""
+		sync.mutex_lock(&app.client_state.mu)
+		if j, ok := app.client_state.active_jam_by_channel[job.str1]; ok && j.id != "" {
+			jam_id = strings.clone(j.id, context.temp_allocator)
+			jam_ch_id = strings.clone(job.str1, context.temp_allocator)
+		} else {
+			for ch_key, j in app.client_state.active_jam_by_channel {
+				if j.id != "" {
+					jam_id = strings.clone(j.id, context.temp_allocator)
+					jam_ch_id = strings.clone(ch_key, context.temp_allocator)
+					break
+				}
+			}
+		}
+		sync.mutex_unlock(&app.client_state.mu)
+
+		if jam_id == "" && job.str1 != "" {
+			if active_res, aerr := client.api_get_active_jam(&app.api, job.str1, context.temp_allocator); aerr == "" && active_res.active && active_res.jam.id != "" {
+				jam_id = active_res.jam.id
+				jam_ch_id = job.str1
+			}
+		}
+		if jam_id == "" {
+			set_status_banner(app, "You are not currently in a Jam")
+		} else {
+			_, err := client.api_leave_jam(&app.api, jam_id, context.temp_allocator)
+			sync.mutex_lock(&app.client_state.mu)
+			delete_key(&app.client_state.active_jam_by_channel, jam_ch_id)
+			sync.mutex_unlock(&app.client_state.mu)
+			if err != "" {
+				set_status_banner(app, "Left Jam locally (server: %s)", err)
+			} else {
+				set_status_banner(app, "Left active Jam")
+			}
+		}
+		_ = sdlhost.request_rebuild(app.rebuild_handle)
+
+	case .Create_Channel:
+		ch, err := client.api_create_channel(&app.api, app.api.workspace_id, job.str1, job.str2, "")
+		if err != "" {
+			set_status_banner(app, "Create channel failed: %s", err)
+		} else {
+			sync.mutex_lock(&app.client_state.mu)
+			exists := false
+			for existing in app.client_state.channels {
+				if existing.id == ch.id {
+					exists = true
+					break
+				}
+			}
+			if !exists {
+				append(&app.client_state.channels, ch)
+			}
+			sync.mutex_unlock(&app.client_state.mu)
+			if app.ws_started {
+				client.ws_client_subscribe(&app.ws, {ch.id})
+			}
+			_ = client.state_select_channel(&app.client_state, &app.api, ch.id)
+			set_status_banner(app, "Created %s channel #%s", ch.kind, ch.name)
+		}
+		_ = sdlhost.request_rebuild(app.rebuild_handle)
+
+	case .Update_Channel_Topic:
+		ch, err := client.api_update_channel(&app.api, job.str1, topic = job.str2)
+		if err != "" {
+			set_status_banner(app, "Topic update failed: %s", err)
+		} else {
+			sync.mutex_lock(&app.client_state.mu)
+			for &existing in app.client_state.channels {
+				if existing.id == ch.id {
+					existing.topic = ch.topic
+					break
+				}
+			}
+			sync.mutex_unlock(&app.client_state.mu)
+			if ch.topic != "" {
+				set_status_banner(app, "Updated topic for #%s", ch.name)
+			} else {
+				set_status_banner(app, "Cleared topic for #%s", ch.name)
+			}
+		}
+		_ = sdlhost.request_rebuild(app.rebuild_handle)
+
+	case .Rename_Channel:
+		ch, err := client.api_update_channel(&app.api, job.str1, name = job.str2)
+		if err != "" {
+			set_status_banner(app, "Rename failed: %s", err)
+		} else {
+			sync.mutex_lock(&app.client_state.mu)
+			for &existing in app.client_state.channels {
+				if existing.id == ch.id {
+					existing.name = ch.name
+					break
+				}
+			}
+			sync.mutex_unlock(&app.client_state.mu)
+			set_status_banner(app, "Renamed channel to #%s", ch.name)
+		}
+		_ = sdlhost.request_rebuild(app.rebuild_handle)
+
+	case .Archive_Channel:
+		ch, err := client.api_update_channel(&app.api, job.str1, archived = true)
+		if err != "" {
+			set_status_banner(app, "Archive failed: %s", err)
+		} else {
+			fallback_id := ""
+			sync.mutex_lock(&app.client_state.mu)
+			for existing, idx in app.client_state.channels {
+				if existing.id == ch.id {
+					ordered_remove(&app.client_state.channels, idx)
+					break
+				}
+			}
+			if app.client_state.active_channel_id == ch.id || app.client_state.active_channel_id == "" {
+				for rem in app.client_state.channels {
+					if fallback_id == "" || rem.name == "general" {
+						fallback_id = strings.clone(rem.id, context.temp_allocator)
+					}
+				}
+				if fallback_id == "" {
+					app.client_state.active_channel_id = ""
+				}
+			}
+			sync.mutex_unlock(&app.client_state.mu)
+			if fallback_id != "" {
+				_ = client.state_select_channel(&app.client_state, &app.api, fallback_id)
+			}
+			set_status_banner(app, "Archived #%s", ch.name)
+		}
+		_ = sdlhost.request_rebuild(app.rebuild_handle)
+
+	case .Create_Reminder:
+		remind_at := protocol.now_unix() + job.num
+		rem, err := client.api_create_reminder(&app.api, job.str1, job.str2, remind_at)
+		if err != "" {
+			set_status_banner(app, "Reminder failed: %s", err)
+		} else {
+			dur_label := client.format_duration_short(job.num, context.temp_allocator)
+			set_status_banner(app, "Reminder set in %s: %s", dur_label, rem.text)
+		}
+		_ = sdlhost.request_rebuild(app.rebuild_handle)
+
+	case .Create_Agent:
+		res, err := client.api_create_agent(&app.api, app.api.workspace_id, job.str1, job.str2)
+		if err != "" {
+			set_status_banner(app, "Agent spawn failed: %s", err)
+		} else {
+			sync.mutex_lock(&app.client_state.mu)
+			exists := false
+			for existing in app.client_state.actors {
+				if existing.id == res.actor.id {
+					exists = true
+					break
+				}
+			}
+			if !exists {
+				append(&app.client_state.actors, res.actor)
+			}
+			sync.mutex_unlock(&app.client_state.mu)
+			if res.token != "" {
+				set_status_banner(app, "Spawned agent @%s — token: %s", res.actor.handle, res.token)
+			} else {
+				set_status_banner(app, "Spawned agent @%s", res.actor.handle)
+			}
 		}
 		_ = sdlhost.request_rebuild(app.rebuild_handle)
 
