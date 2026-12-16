@@ -3,6 +3,7 @@ package client
 import "core:encoding/json"
 import "core:fmt"
 import "core:strings"
+import "core:sync"
 import "core:time"
 
 import "awen:httpclient"
@@ -132,8 +133,25 @@ api_headers :: proc(c: ^API_Client, workspace_override := "", authenticated := t
 	return hdrs[:]
 }
 
+// Set when the server answers 401: the device token was revoked (sign-out in another
+// app, back-channel logout from Accounts, an admin removing the person) or expired.
+// The app polls take_unauthorized() and shows its signed-out screen.
+@(private)
+g_unauthorized: bool
+
+mark_unauthorized :: proc() {
+	sync.atomic_store(&g_unauthorized, true)
+}
+
+take_unauthorized :: proc() -> bool {
+	return sync.atomic_exchange(&g_unauthorized, false)
+}
+
 @(private)
 api_error_message :: proc(resp: httpclient.Response, allocator := context.temp_allocator) -> string {
+	if resp.status == 401 {
+		mark_unauthorized()
+	}
 	if resp.err != "" {
 		return strings.clone(resp.err, allocator)
 	}
@@ -145,6 +163,27 @@ api_error_message :: proc(resp: httpclient.Response, allocator := context.temp_a
 		return fmt.aprintf("HTTP %d: %s", resp.status, env.error, allocator = allocator)
 	}
 	return fmt.aprintf("HTTP %d", resp.status, allocator = allocator)
+}
+
+// Signs this device out on the server (revokes its device token) and returns the
+// Accounts sign-out URL to open in the browser, which ends the Accounts session too.
+api_logout :: proc(c: ^API_Client, allocator := context.allocator) -> (signout_url: string, err: string) {
+	url := fmt.tprintf("%s/auth/logout", c.base_url)
+	resp := httpclient.post(url, "{}", api_headers(c, has_body = true), 10, context.temp_allocator)
+	if resp.err != "" || resp.status != 200 {
+		if resp.status == 401 {
+			return "", "" // already signed out on the server
+		}
+		return "", api_error_message(resp, allocator)
+	}
+	Logout_Resp :: struct {
+		signout_url: string `json:"signout_url"`,
+	}
+	r: Logout_Resp
+	if uerr := json.unmarshal(transmute([]byte)resp.body, &r, allocator = context.temp_allocator); uerr != nil {
+		return "", "failed to decode logout response"
+	}
+	return strings.clone(r.signout_url, allocator), ""
 }
 
 api_health :: proc(c: ^API_Client, allocator := context.temp_allocator) -> (res: Health_Response, err: string) {

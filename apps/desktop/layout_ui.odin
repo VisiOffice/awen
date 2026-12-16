@@ -467,10 +467,13 @@ build_signin_screen :: proc(app: ^Desktop_App, c: ^Builder_Cursor, win: dagda.Si
 	add_label(app, c, ID_SIGNIN_MARK_TXT, "signin.mark_glyph", "A", {cx + pad, y - 1, 44, 44}, {
 		box = .None, color = {255, 255, 255, 255}, font_size = 24, align = .Center, valign = .Middle, inset = 0,
 	})
-	add_label(app, c, ID_SIGNIN_TITLE, "signin.title", "Awen", {cx + pad + 56, y - 4, fw - 56, 30}, {
+	signed_out := app.signed_out_notice
+	title_txt := "You've been signed out" if signed_out else "Awen"
+	subtitle_txt := "Your session ended. Sign in again to continue." if signed_out else "Fast, open-source team chat for humans & AI agents"
+	add_label(app, c, ID_SIGNIN_TITLE, "signin.title", title_txt, {cx + pad + 56, y - 4, fw - 56, 30}, {
 		box = .None, color = t.text_primary, font_size = 22, align = .Left, valign = .Middle, inset = 0,
 	})
-	add_label(app, c, ID_SIGNIN_SUBTITLE, "signin.subtitle", "Fast, open-source team chat for humans & AI agents", {cx + pad + 56, y + 25, fw - 56, 22}, {
+	add_label(app, c, ID_SIGNIN_SUBTITLE, "signin.subtitle", subtitle_txt, {cx + pad + 56, y + 25, fw - 56, 22}, {
 		box = .None, color = t.text_secondary, font_size = 12, align = .Left, valign = .Middle, inset = 0,
 	})
 	y += 66
@@ -483,7 +486,7 @@ build_signin_screen :: proc(app: ^Desktop_App, c: ^Builder_Cursor, win: dagda.Si
 	add_el(app, c, {info = {id = ID_SIGNIN_SERVER_FLD, role = "signin.server"}, kind = .Label, text = app.server_url, bounds = {cx + pad, y, fw, 38}})
 	y += 48
 
-	add_button(app, c, ID_SIGNIN_SSO_BTN, "signin.sso", "Sign in via Browser (SSO)", {cx + pad, y, fw, 42}, {
+	add_button(app, c, ID_SIGNIN_SSO_BTN, "signin.sso", "Sign in again" if signed_out else "Sign in via Browser (SSO)", {cx + pad, y, fw, 42}, {
 		fill = t.accent, hover = t.accent_hover, border = t.accent, text = {255, 255, 255, 255}, corner_radius = 9, font_size = 14,
 	})
 	y += 58

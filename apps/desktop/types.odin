@@ -169,6 +169,7 @@ ID_MENU_SHORTCUTS    :: dagda.Object_Id(108)
 ID_MENU_OPEN         :: dagda.Object_Id(109)
 ID_MENU_QUIT         :: dagda.Object_Id(110)
 ID_MENU_EDIT_FIND    :: dagda.Object_Id(111)
+ID_MENU_ACCOUNT      :: dagda.Object_Id(112)
 
 // Autocomplete popover IDs.
 ID_AUTOCOMPLETE_POP  :: dagda.Object_Id(150)
@@ -667,6 +668,7 @@ Desktop_App :: struct {
 
 	// Connection & sign-in state (written on worker under job_mu or host thread).
 	signed_in:        bool,
+	signed_out_notice: bool, // session ended under us: sign-in screen says "You've been signed out"
 	connecting:       bool,
 	theme_forced:     bool,
 	server_url:       string,
@@ -950,7 +952,7 @@ Desktop_App :: struct {
 
 	// Menus, keymap, command palette, tray, URL scheme.
 	// Preferences Modal (+1 app menu item, +1 action, +1 action control)
-	app_menu_items:    [5]sdlhost.Menu_Item,
+	app_menu_items:    [6]sdlhost.Menu_Item,
 	edit_menu_items:   [1]sdlhost.Menu_Item,
 	view_menu_items:   [5]sdlhost.Menu_Item,
 	help_menu_items:   [1]sdlhost.Menu_Item,
@@ -964,8 +966,8 @@ Desktop_App :: struct {
 	url_schemes:       [1]string,
 	menus_hidden:      bool,
 	// #36 (+3) + #32 (+1) + #33 (+2) + #35 (+11) + #34 (+1) + Preferences (+1) palette actions
-	actions:           [47]dagda.Named_Action,
-	palette_info:      [47]sdlhost.Palette_Action_Info,
+	actions:           [48]dagda.Named_Action,
+	palette_info:      [48]sdlhost.Palette_Action_Info,
 	key_contexts:      [2]sdlhost.Key_Context,
 	palette_modes:     [3]sdlhost.Palette_Mode,
 	palette_rows:      [MAX_PALETTE_ROWS]sdlhost.Palette_Row,
