@@ -81,6 +81,7 @@ Store :: struct {
 	read_cursors:          map[string]protocol.Read_Cursor, // key: "<actor_id>:<channel_id>"
 	attachments:           map[string]protocol.Attachment,
 	jams:                  map[string]protocol.Jam,
+	jam_participants:      map[string]bool, // key: "<jam_id>:<actor_id>"
 	jam_transcripts:       [dynamic]protocol.Jam_Transcript,
 	push_devices:          map[string]protocol.Push_Device,
 	bookmarks:             map[string]Bookmark_Record, // key: "<actor_id>:<message_id>"
@@ -123,6 +124,7 @@ store_init :: proc(s: ^Store, database_url := "") -> (err_msg: string) {
 	s.read_cursors = make(map[string]protocol.Read_Cursor)
 	s.attachments = make(map[string]protocol.Attachment)
 	s.jams = make(map[string]protocol.Jam)
+	s.jam_participants = make(map[string]bool)
 	s.jam_transcripts = make([dynamic]protocol.Jam_Transcript)
 	s.push_devices = make(map[string]protocol.Push_Device)
 	s.bookmarks = make(map[string]Bookmark_Record)
@@ -187,6 +189,7 @@ store_destroy :: proc(s: ^Store) {
 	delete(s.read_cursors)
 	delete(s.attachments)
 	delete(s.jams)
+	delete(s.jam_participants)
 	delete(s.jam_transcripts)
 	delete(s.push_devices)
 	delete(s.bookmarks)
@@ -1800,6 +1803,7 @@ store_start_or_join_jam :: proc(
 
 	for _, existing in s.jams {
 		if existing.channel_id == channel_id && existing.status == "active" {
+			record_jam_participant_locked(s, existing.id, actor.id)
 			return existing, false, {}, ""
 		}
 	}
@@ -1817,6 +1821,7 @@ store_start_or_join_jam :: proc(
 		started_at   = now,
 	}
 	s.jams[jam.id] = jam
+	record_jam_participant_locked(s, jam.id, actor.id)
 
 	if s.pg != nil {
 		if r, _ := pq.exec_params(
@@ -1841,6 +1846,7 @@ store_end_jam_by_room :: proc(s: ^Store, livekit_room: string) -> (jam: protocol
 			updated := j
 			updated.status = "ended"
 			updated.ended_at = protocol.now_unix()
+			updated.transcribing = false
 			s.jams[jid] = updated
 			if s.pg != nil {
 				_ = pg_exec_checked(
@@ -1889,6 +1895,7 @@ store_end_jam :: proc(
 	}
 	j.status = "ended"
 	j.ended_at = protocol.now_unix()
+	j.transcribing = false
 	s.jams[jam_id] = j
 
 	if s.pg != nil {

@@ -285,6 +285,7 @@ Jam :: struct {
 	started_by:   string `json:"started_by"`,
 	started_at:   i64    `json:"started_at"`,
 	ended_at:     i64    `json:"ended_at,omitempty"`,
+	transcribing: bool   `json:"transcribing"`,
 }
 
 Jam_Transcript :: struct {
