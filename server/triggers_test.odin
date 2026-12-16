@@ -992,6 +992,7 @@ test_trigger_long_poll_ws_agent_only_and_automation_run :: proc(t: ^testing.T) {
 test_trigger_postgres_persistence_and_restart_redelivery :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
 
+	pg_test_lock()
 	db_url, has_db := os.lookup_env("AWEN_TEST_DATABASE_URL", context.temp_allocator)
 	if !has_db || db_url == "" {
 		return
