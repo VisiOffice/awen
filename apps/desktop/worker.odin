@@ -207,6 +207,57 @@ worker_main :: proc(data: rawptr) {
 }
 
 @(private = "file")
+apply_local_reaction :: proc(st: ^client.Client_State, msg_id, emoji: string, add: bool) {
+	if msg_id == "" || emoji == "" {
+		return
+	}
+	sync.mutex_lock(&st.mu)
+	defer sync.mutex_unlock(&st.mu)
+	my_id := st.me.id
+	if my_id == "" {
+		return
+	}
+	if add {
+		list, has := st.reactions_by_msg[msg_id]
+		if !has {
+			list = make([dynamic]protocol.Reaction)
+		}
+		dup := false
+		for r in list {
+			if r.actor_id == my_id && r.emoji == emoji {
+				dup = true
+				break
+			}
+		}
+		if !dup {
+			append(&list, protocol.Reaction{
+				message_id = strings.clone(msg_id),
+				actor_id   = strings.clone(my_id),
+				emoji      = strings.clone(emoji),
+				created_at = protocol.now_unix(),
+			})
+			if !has {
+				st.reactions_by_msg[strings.clone(msg_id)] = list
+			} else {
+				st.reactions_by_msg[msg_id] = list
+			}
+			sync.atomic_add(&st.version, 1)
+		}
+	} else {
+		if list, has := st.reactions_by_msg[msg_id]; has {
+			for r, idx in list {
+				if r.actor_id == my_id && r.emoji == emoji {
+					ordered_remove(&list, idx)
+					st.reactions_by_msg[msg_id] = list
+					sync.atomic_add(&st.version, 1)
+					break
+				}
+			}
+		}
+	}
+}
+
+@(private = "file")
 process_net_job :: proc(app: ^Desktop_App, job: ^Net_Job) {
 	switch job.kind {
 	case .None:
@@ -468,6 +519,10 @@ process_net_job :: proc(app: ^Desktop_App, job: ^Net_Job) {
 		_ = sdlhost.request_rebuild(app.rebuild_handle)
 
 	case .Toggle_Reaction:
+		// Optimistically apply reaction locally so toggles feel instantaneous before WS echo.
+		apply_local_reaction(&app.client_state, job.str1, job.str2, job.flag)
+		_ = sdlhost.request_rebuild(app.rebuild_handle)
+
 		err: string
 		if job.flag {
 			err = client.api_add_reaction(&app.api, job.str1, job.str2)
@@ -475,9 +530,11 @@ process_net_job :: proc(app: ^Desktop_App, job: ^Net_Job) {
 			err = client.api_remove_reaction(&app.api, job.str1, job.str2)
 		}
 		if err != "" {
+			// Revert optimistic update if the server rejected the toggle.
+			apply_local_reaction(&app.client_state, job.str1, job.str2, !job.flag)
 			set_status_banner(app, "Reaction failed: %s", err)
+			_ = sdlhost.request_rebuild(app.rebuild_handle)
 		}
-		_ = sdlhost.request_rebuild(app.rebuild_handle)
 
 	case .Run_Search:
 		ws_id := app.api.workspace_id

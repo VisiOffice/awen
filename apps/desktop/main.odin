@@ -277,6 +277,26 @@ step_channel :: proc(app: ^Desktop_App, delta: int) -> bool {
 	return false
 }
 
+@(private = "file")
+toggle_message_reaction :: proc(app: ^Desktop_App, msg_id, emoji: string) {
+	if msg_id == "" || emoji == "" {
+		return
+	}
+	sync.mutex_lock(&app.client_state.mu)
+	my_id := app.client_state.me.id
+	has_mine := false
+	if rlist, ok := app.client_state.reactions_by_msg[msg_id]; ok {
+		for r in rlist {
+			if r.actor_id == my_id && r.emoji == emoji {
+				has_mine = true
+				break
+			}
+		}
+	}
+	sync.mutex_unlock(&app.client_state.mu)
+	enqueue_job(app, {kind = .Toggle_Reaction, str1 = msg_id, str2 = emoji, flag = !has_mine})
+}
+
 on_handle :: proc(ud: rawptr, id: dagda.Object_Id, action: dagda.Action) -> bool {
 	if action != .Activate {
 		return false
@@ -474,7 +494,7 @@ on_handle :: proc(ud: rawptr, id: dagda.Object_Id, action: dagda.Action) -> bool
 		}
 	}
 
-	// Message quick action buttons (Edit / Del / Reply / Pin / Save / 👍 React).
+	// Message quick action buttons (Edit / Del / Thread / Pin / Save / React), clickable reaction pills, and thread reply pill.
 	for i in 0 ..< MAX_VISIBLE_MSGS {
 		rb := &app.row_bufs[i]
 		if rb.msg_id == "" {
@@ -529,7 +549,7 @@ on_handle :: proc(ud: rawptr, id: dagda.Object_Id, action: dagda.Action) -> bool
 			enqueue_job(app, {kind = .Delete_Message, str1 = cid, str2 = mid})
 			return true
 		}
-		if id == rb.reply_btn_id {
+		if id == rb.reply_btn_id || (rb.thread_btn_id != 0 && id == rb.thread_btn_id) {
 			app.right_panel = .Thread
 			enqueue_job(app, {kind = .Load_Thread, str1 = rb.channel_id, str2 = rb.msg_id})
 			return true
@@ -557,20 +577,23 @@ on_handle :: proc(ud: rawptr, id: dagda.Object_Id, action: dagda.Action) -> bool
 			return true
 		}
 		if id == rb.react_btn_id {
-			sync.mutex_lock(&app.client_state.mu)
-			my_id := app.client_state.me.id
-			has_mine := false
-			if rlist, ok := app.client_state.reactions_by_msg[rb.msg_id]; ok {
-				for r in rlist {
-					if r.actor_id == my_id && r.emoji == "👍" {
-						has_mine = true
-						break
-					}
-				}
+			if app.emoji_picker_open && app.emoji_picker_msg_id == rb.msg_id {
+				app.emoji_picker_open = false
+				app.emoji_picker_msg_id = ""
+			} else {
+				app.emoji_picker_open = true
+				app.emoji_picker_msg_id = copy_into(app.emoji_picker_msg_buf[:], rb.msg_id)
+				app.composer_dismiss = app.ac_token_at
 			}
-			sync.mutex_unlock(&app.client_state.mu)
-			enqueue_job(app, {kind = .Toggle_Reaction, str1 = rb.msg_id, str2 = "👍", flag = !has_mine})
 			return true
+		}
+		for k in 0 ..< rb.rx_pill_count {
+			pill := &rb.rx_pills[k]
+			if id == pill.btn_id && pill.emoji_len > 0 {
+				emoji := string(pill.emoji_buf[:pill.emoji_len])
+				toggle_message_reaction(app, rb.msg_id, emoji)
+				return true
+			}
 		}
 	}
 
@@ -749,6 +772,11 @@ on_text_selection :: proc(ud: rawptr, sel: sdlhost.Text_Selection) -> bool {
 	changed := focused != app.composer_focused || sel.caret != app.composer_caret
 	app.composer_focused = focused
 	app.composer_caret = sel.caret
+	if focused && app.emoji_picker_open {
+		app.emoji_picker_open = false
+		app.emoji_picker_msg_id = ""
+		changed = true
+	}
 	if app.composer_dismiss >= 0 {
 		kind, at, _ := detect_composer_token(app.composer_text, app.composer_caret)
 		if kind == .None || at != app.composer_dismiss {
@@ -760,6 +788,26 @@ on_text_selection :: proc(ud: rawptr, sel: sdlhost.Text_Selection) -> bool {
 
 on_popover :: proc(ud: rawptr, ev: sdlhost.Popover_Event) -> bool {
 	app := (^Desktop_App)(ud)
+	if ev.popover_id == ID_EMOJI_POP {
+		switch ev.kind {
+		case .Highlight:
+			return false
+		case .Dismiss:
+			app.emoji_picker_open = false
+			app.emoji_picker_msg_id = ""
+			return true
+		case .Accept:
+			idx := int(ev.item_id - ID_EMOJI_ITEM_BASE)
+			msg_id := app.emoji_picker_msg_id
+			app.emoji_picker_open = false
+			app.emoji_picker_msg_id = ""
+			if idx >= 0 && idx < len(EMOJI_PICKER_LIST) && msg_id != "" {
+				toggle_message_reaction(app, msg_id, EMOJI_PICKER_LIST[idx])
+			}
+			return true
+		}
+		return false
+	}
 	if ev.popover_id != ID_AUTOCOMPLETE_POP {
 		return false
 	}
@@ -993,11 +1041,13 @@ main :: proc() {
 	app.search_hits = make([dynamic]protocol.Search_Hit)
 	app.timeline_items = make([dynamic]Timeline_Item)
 	app.timeline_id_to_idx = make(map[dagda.Object_Id]int)
+	app.timeline_row_had_footer = make(map[dagda.Object_Id]bool)
 	defer {
 		delete(app.jobs)
 		delete(app.search_hits)
 		delete(app.timeline_items)
 		delete(app.timeline_id_to_idx)
+		delete(app.timeline_row_had_footer)
 		client.api_client_destroy(&app.api)
 	}
 

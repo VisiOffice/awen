@@ -32,18 +32,28 @@ TRAY_ICON_SZ  :: 24
 MAX_SIDEBAR_CHANNELS :: 64
 MAX_VISIBLE_MSGS     :: 48
 MAX_RIGHT_ITEMS      :: 40
-MAX_ELEMENTS         :: 1200
-MAX_GRAPHICS         :: 400
-MAX_LABEL_STYLES     :: 520
-MAX_BUTTON_STYLES    :: 420
+MAX_ELEMENTS         :: 1600
+MAX_GRAPHICS         :: 420
+MAX_LABEL_STYLES     :: 540
+MAX_BUTTON_STYLES    :: 768
 MAX_SELECTABLE       :: 64
 MAX_WRAP             :: 128
 MAX_TEXT_LINKS       :: 256
 MAX_STYLED_TEXTS     :: 144
 MAX_SPANS_PER_MSG    :: 12
 MAX_POPOVER_ITEMS    :: 8
+MAX_RX_PILLS_PER_MSG :: 6
+EMOJI_PICKER_COUNT   :: 24
 MAX_PALETTE_ROWS     :: 64
 MAX_MSG_BODY_BUF     :: 2048
+
+// Curated common workplace reaction emojis for the anchored emoji picker popover (#29).
+EMOJI_PICKER_LIST := [EMOJI_PICKER_COUNT]string{
+	"👍", "👎", "❤️", "🚀", "🎉", "👀",
+	"🔥", "✅", "😂", "🙌", "💡", "🙏",
+	"💯", "⚡", "🤔", "👏", "😎", "✨",
+	"🐛", "🛠️", "📌", "💬", "❤️‍🔥", "🥳",
+}
 
 // Stable Object_Id allocations (never derived from transient loop indexes).
 ID_BG_MAIN           :: dagda.Object_Id(1)
@@ -151,6 +161,11 @@ ID_EDIT_BANNER_BG    :: dagda.Object_Id(200)
 ID_EDIT_BANNER_LBL   :: dagda.Object_Id(201)
 ID_EDIT_CANCEL_BTN   :: dagda.Object_Id(202)
 
+// Emoji reaction picker popover IDs (220..270).
+ID_EMOJI_POP         :: dagda.Object_Id(220)
+ID_EMOJI_HEADER      :: dagda.Object_Id(221)
+ID_EMOJI_ITEM_BASE   :: dagda.Object_Id(230) // 230..270
+
 // Real-time typing indicator & unread divider IDs (350..369).
 ID_TYPING_LABEL      :: dagda.Object_Id(350)
 ID_UNREAD_DIV_L      :: dagda.Object_Id(351)
@@ -167,6 +182,8 @@ ID_INLINE_LINK_BASE  :: dagda.Object_Id(5_000)      // 5000..5255 clickable link
 ID_MSG_ACTION_BASE   :: dagda.Object_Id(10_000)     // per visible msg actions: reply/pin/save/react
 ID_MSG_EDIT_BASE     :: dagda.Object_Id(12_000)     // per visible own msg edit pill
 ID_MSG_DEL_BASE      :: dagda.Object_Id(12_200)     // per visible own msg delete pill
+ID_RX_PILL_BASE      :: dagda.Object_Id(14_000)     // up to 6 reaction pills * MAX_VISIBLE_MSGS
+ID_THREAD_PILL_BASE  :: dagda.Object_Id(15_000)     // 1 clickable thread reply pill per visible msg
 ID_MSG_CARD_BASE     :: dagda.Object_Id(20_000)     // 12 sub-elements per visible message row
 ID_MSG_ROW_BASE      :: dagda.Object_Id(1_000_000)  // stable virtual-list row IDs (hash of msg.id)
 
@@ -245,26 +262,43 @@ Inline_Link_Target :: struct {
 	value:     string,
 }
 
+Reaction_Pill_Data :: struct {
+	emoji:    string,
+	count:    int,
+	has_mine: bool,
+}
+
+Msg_Rx_Pill_Buf :: struct {
+	btn_id:    dagda.Object_Id,
+	emoji_buf: [32]u8,
+	emoji_len: int,
+	label_buf: [48]u8,
+	has_mine:  bool,
+}
+
 // A single visible message row's UI backing strings (keeps borrowed slices valid across rebuild).
 Msg_Row_Buf :: struct {
-	msg_id:        string,
-	channel_id:    string,
-	initials_buf:  [4]u8,
-	author_buf:    [96]u8,
-	author_span:   [1]dagda.Text_Style_Span,
-	meta_buf:      [64]u8,
-	body_buf:      [MAX_MSG_BODY_BUF]u8,
-	footer_buf:    [160]u8,
-	unfurl_site:   [64]u8,
-	unfurl_title:  [140]u8,
-	spans:         [MAX_SPANS_PER_MSG]dagda.Text_Style_Span,
-	span_count:    int,
-	reply_btn_id:  dagda.Object_Id,
-	pin_btn_id:    dagda.Object_Id,
-	save_btn_id:   dagda.Object_Id,
-	react_btn_id:  dagda.Object_Id,
-	edit_btn_id:   dagda.Object_Id,
-	del_btn_id:    dagda.Object_Id,
+	msg_id:         string,
+	channel_id:     string,
+	initials_buf:   [4]u8,
+	author_buf:     [96]u8,
+	author_span:    [1]dagda.Text_Style_Span,
+	meta_buf:       [64]u8,
+	body_buf:       [MAX_MSG_BODY_BUF]u8,
+	unfurl_site:    [64]u8,
+	unfurl_title:   [140]u8,
+	spans:          [MAX_SPANS_PER_MSG]dagda.Text_Style_Span,
+	span_count:     int,
+	reply_btn_id:   dagda.Object_Id,
+	pin_btn_id:     dagda.Object_Id,
+	save_btn_id:    dagda.Object_Id,
+	react_btn_id:   dagda.Object_Id,
+	edit_btn_id:    dagda.Object_Id,
+	del_btn_id:     dagda.Object_Id,
+	rx_pills:       [MAX_RX_PILLS_PER_MSG]Msg_Rx_Pill_Buf,
+	rx_pill_count:  int,
+	thread_btn_id:  dagda.Object_Id,
+	thread_lbl_buf: [32]u8,
 }
 
 // Snapshot of active channel messages taken on the host thread during build_canvas.
@@ -276,7 +310,8 @@ Timeline_Item :: struct {
 	is_pinned:           bool,
 	is_saved:            bool,
 	show_unread_divider: bool,
-	reactions:           string,
+	rx_pills:            [MAX_RX_PILLS_PER_MSG]Reaction_Pill_Data,
+	rx_count:            int,
 }
 
 Awen_Theme :: struct {
@@ -424,8 +459,9 @@ Desktop_App :: struct {
 	search_mu:         sync.Mutex,
 
 	// Host-thread snapshot of active timeline for O(1) virtual list lookup.
-	timeline_items:     [dynamic]Timeline_Item,
-	timeline_id_to_idx: map[dagda.Object_Id]int,
+	timeline_items:          [dynamic]Timeline_Item,
+	timeline_id_to_idx:      map[dagda.Object_Id]int,
+	timeline_row_had_footer: map[dagda.Object_Id]bool,
 	last_notif_seq:     u64,
 	last_badge_count:   int,
 	unread_below:         int,
@@ -459,6 +495,13 @@ Desktop_App :: struct {
 	ac_labels:         [MAX_POPOVER_ITEMS][96]u8,
 	ac_inserts:        [MAX_POPOVER_ITEMS][96]u8,
 	ac_content:        [MAX_POPOVER_ITEMS]dagda.Object_Id,
+
+	// Emoji reaction picker popover state (#29).
+	emoji_picker_open:    bool,
+	emoji_picker_msg_id:  string,
+	emoji_picker_msg_buf: [128]u8,
+	emoji_picker_content: [EMOJI_PICKER_COUNT + 1]dagda.Object_Id,
+	emoji_picker_items:   [EMOJI_PICKER_COUNT]dagda.Object_Id,
 
 	// Inline link targets for the current frame.
 	inline_targets:    [MAX_TEXT_LINKS]Inline_Link_Target,
@@ -501,9 +544,9 @@ Desktop_App :: struct {
 	placeholders:      [5]sdlhost.Text_Placeholder,
 	text_links:        [MAX_TEXT_LINKS]dagda.Text_Link,
 	styled_texts:      [MAX_STYLED_TEXTS]dagda.Styled_Text_Entry,
-	popovers:          [1]dagda.Popover,
+	popovers:          [2]dagda.Popover,
 	scroll_containers: [1]dagda.Scroll_Container,
-	scroll_child_ids:  [MAX_VISIBLE_MSGS * 24 + 4]dagda.Object_Id,
+	scroll_child_ids:  [MAX_VISIBLE_MSGS * 28 + 4]dagda.Object_Id,
 
 	// Menus, keymap, command palette, tray, URL scheme.
 	app_menu_items:    [4]sdlhost.Menu_Item,

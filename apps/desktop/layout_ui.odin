@@ -165,6 +165,7 @@ snapshot_timeline :: proc(app: ^Desktop_App) -> (active_ch: protocol.Channel, ha
 		}
 	}
 
+	my_id := app.client_state.me.id
 	if msgs, ok := app.client_state.messages_by_channel[cid]; ok {
 		for m in msgs {
 			if m.deleted_at > 0 {
@@ -175,24 +176,31 @@ snapshot_timeline :: proc(app: ^Desktop_App) -> (active_ch: protocol.Channel, ha
 			if author == "" {
 				author = m.author_id
 			}
-			rx_summary := ""
+			rx_pills: [MAX_RX_PILLS_PER_MSG]Reaction_Pill_Data
+			rx_count := 0
 			if rlist, rh := app.client_state.reactions_by_msg[m.id]; rh && len(rlist) > 0 {
-				counts := make(map[string]int, 8, context.temp_allocator)
-				order := make([dynamic]string, 0, 8, context.temp_allocator)
 				for r in rlist {
-					if !(r.emoji in counts) {
-						append(&order, r.emoji)
+					found_idx := -1
+					for k in 0 ..< rx_count {
+						if rx_pills[k].emoji == r.emoji {
+							found_idx = k
+							break
+						}
 					}
-					counts[r.emoji] = counts[r.emoji] + 1
-				}
-				b := strings.builder_make(0, 64, context.temp_allocator)
-				for em, idx in order {
-					if idx > 0 {
-						strings.write_string(&b, "  ")
+					if found_idx >= 0 {
+						rx_pills[found_idx].count += 1
+						if my_id != "" && r.actor_id == my_id {
+							rx_pills[found_idx].has_mine = true
+						}
+					} else if rx_count < MAX_RX_PILLS_PER_MSG {
+						rx_pills[rx_count] = {
+							emoji    = strings.clone(r.emoji, context.temp_allocator),
+							count    = 1,
+							has_mine = my_id != "" && r.actor_id == my_id,
+						}
+						rx_count += 1
 					}
-					fmt.sbprintf(&b, "%s %d", em, counts[em])
 				}
-				rx_summary = strings.to_string(b)
 			}
 
 			idx := len(app.timeline_items)
@@ -211,7 +219,8 @@ snapshot_timeline :: proc(app: ^Desktop_App) -> (active_ch: protocol.Channel, ha
 					is_pinned           = pinned_set[m.id],
 					is_saved            = app.client_state.bookmarked_message_ids[m.id],
 					show_unread_divider = show_div,
-					reactions           = rx_summary,
+					rx_pills            = rx_pills,
+					rx_count            = rx_count,
 				},
 			)
 			app.timeline_id_to_idx[rid] = idx
@@ -258,7 +267,7 @@ vlist_measure_row :: proc(data: rawptr, row_index: int, id: dagda.Object_Id) -> 
 	vis_h := max(math.ceil(m.height) + 6, lines * 22 + 4)
 
 	unfurl_h: f32 = len(item.msg.unfurls) > 0 ? 54 : 0
-	footer_h: f32 = (item.msg.reply_count > 0 || len(item.reactions) > 0) ? 26 : 0
+	footer_h: f32 = (item.msg.reply_count > 0 || item.rx_count > 0) ? 30 : 0
 	div_h: f32 = item.show_unread_divider ? UNREAD_DIV_H : 0
 	// Author header (32) + visible body height + unfurl + footer + bottom breathing room (16) + optional unread divider
 	return clamp(32 + vis_h + unfurl_h + footer_h + 16, 74, 560) + div_h, true
@@ -697,7 +706,10 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 	sync.mutex_unlock(&app.job_mu)
 
 	if !signed_in {
+		app.emoji_picker_open = false
+		app.emoji_picker_msg_id = ""
 		app.popovers[0] = {}
+		app.popovers[1] = {}
 		app.scroll_containers[0] = {}
 		build_signin_screen(app, &c, win, top_y)
 		return {size = win, elements = app.elements[:c.el_n]}
@@ -1080,6 +1092,15 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 	app.last_timeline_w = row_w
 	app.last_unread_div_row = unread_div_row
 
+	// Re-measure any row whose reaction/thread footer appeared or disappeared.
+	for item, idx in app.timeline_items {
+		has_footer := item.msg.reply_count > 0 || item.rx_count > 0
+		if prev, had := app.timeline_row_had_footer[item.row_id]; had && prev != has_footer {
+			sdlhost.scroll_invalidate_row(ID_SCROLL_TIMELINE, idx)
+		}
+		app.timeline_row_had_footer[item.row_id] = has_footer
+	}
+
 	vis := sdlhost.scroll_virtual_rows(ID_SCROLL_TIMELINE, tl_vp.height, vspec, overscan = 1)
 	vis_n := min(vis.count, MAX_VISIBLE_MSGS)
 	pinned := sdlhost.scroll_is_pinned(ID_SCROLL_TIMELINE)
@@ -1104,6 +1125,8 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 		})
 	}
 
+	emoji_anchor_id := dagda.Object_Id(0)
+
 	for i in 0 ..< vis_n {
 		row_idx := vis.first + i
 		if row_idx < 0 || row_idx >= len(app.timeline_items) {
@@ -1114,6 +1137,8 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 		rb := &app.row_bufs[i]
 		rb.msg_id = item.msg.id
 		rb.channel_id = item.msg.channel_id
+		rb.rx_pill_count = 0
+		rb.thread_btn_id = 0
 
 		row_id := item.row_id
 		base := ID_MSG_CARD_BASE + dagda.Object_Id(i * 12)
@@ -1127,7 +1152,6 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 		unfurl_bg_id  := base + 7
 		unfurl_bar_id := base + 8
 		unfurl_txt_id := base + 9
-		footer_id     := base + 10
 		hairline_id   := base + 11
 
 		is_own := my_id != "" && item.msg.author_id == my_id
@@ -1226,8 +1250,13 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 		// Quiet borderless message action pills at top-right.
 		ax := row_w - 10
 		ax -= 30
-		add_button(app, &c, rb.react_btn_id, "message.react", "👍", {ax, msg_y + 8, 28, 22}, {
-			fill = row_bg, hover = t.bg_hover, border = row_bg, text = t.text_secondary, corner_radius = 6, font_size = 12,
+		react_open := app.emoji_picker_open && app.emoji_picker_msg_id == item.msg.id
+		if react_open {
+			emoji_anchor_id = rb.react_btn_id
+		}
+		react_bg := react_open ? t.accent_soft : row_bg
+		add_button(app, &c, rb.react_btn_id, "message.react", "😀", {ax, msg_y + 8, 28, 22}, {
+			fill = react_bg, hover = t.bg_hover, border = react_open ? t.accent : react_bg, text = t.text_secondary, corner_radius = 6, font_size = 13,
 		})
 		append_scroll_child(app, &child_n, rb.react_btn_id)
 		ax -= 46
@@ -1267,9 +1296,9 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 		// so offset bounds by (-16, -12, +32, +24) so line 1 starts flush at (content_x, msg_y+32).
 		body_s := format_and_parse_message_body(app, body_id, item.msg.body, rb, &c.link_n)
 		has_unfurl := len(item.msg.unfurls) > 0
-		has_footer := item.msg.reply_count > 0 || len(item.reactions) > 0
+		has_footer := item.msg.reply_count > 0 || item.rx_count > 0
 		unfurl_h: f32 = has_unfurl ? 54 : 0
-		footer_h: f32 = has_footer ? 26 : 0
+		footer_h: f32 = has_footer ? 30 : 0
 		vis_h := max(msg_h - 32 - unfurl_h - footer_h - 16, 24)
 		body_h := vis_h + 24
 
@@ -1308,17 +1337,71 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 			cur_sub_y += 54
 		}
 
-		// Reaction & reply summary strip.
+		// Clickable reaction pills & thread reply pill in message footer (#29).
 		if has_footer {
-			rep_s := item.msg.reply_count > 0 ? fmt.tprintf("💬 %d %s", item.msg.reply_count, item.msg.reply_count == 1 ? "reply" : "replies") : ""
-			parts := make([dynamic]string, 0, 2, context.temp_allocator)
-			if len(item.reactions) > 0 { append(&parts, item.reactions) }
-			if rep_s != "" { append(&parts, rep_s) }
-			ft := fmt.bprintf(rb.footer_buf[:], "%s", strings.join(parts[:], "    ·    ", context.temp_allocator))
-			add_label(app, &c, footer_id, "message.footer", ft, {content_x, cur_sub_y + 2, content_w, 20}, {
-				box = .None, color = t.accent_hover, font_size = 12, align = .Left, valign = .Middle, inset = 0,
-			})
-			append_scroll_child(app, &child_n, footer_id)
+			px := content_x
+			max_px := content_x + content_w
+			pill_y := cur_sub_y + 2
+			pill_h: f32 = 24
+
+			for k in 0 ..< item.rx_count {
+				rx := item.rx_pills[k]
+				pill := &rb.rx_pills[rb.rx_pill_count]
+				lbl := fmt.bprintf(pill.label_buf[:], "%s %d", rx.emoji, rx.count)
+				pill_w := max(math.ceil(sdlhost.measure_text(lbl, 12).width) + 18, 44)
+				if px + pill_w > max_px && rb.rx_pill_count > 0 {
+					break
+				}
+				pill_w = min(pill_w, max_px - px)
+				en := min(len(rx.emoji), len(pill.emoji_buf))
+				copy(pill.emoji_buf[:en], rx.emoji[:en])
+				pill.emoji_len = en
+				pill.has_mine = rx.has_mine
+				pill.btn_id = ID_RX_PILL_BASE + dagda.Object_Id(i * MAX_RX_PILLS_PER_MSG + k)
+
+				pill_style: dagda.Button_Style
+				if rx.has_mine {
+					pill_style = {
+						fill          = t.accent_soft,
+						hover         = t.bg_active,
+						border        = t.accent,
+						text          = t.accent_hover,
+						corner_radius = 12,
+						font_size     = 12,
+					}
+				} else {
+					pill_style = {
+						fill          = t.bg_surface,
+						hover         = t.bg_hover,
+						border        = t.border,
+						text          = t.text_secondary,
+						corner_radius = 12,
+						font_size     = 12,
+					}
+				}
+				add_button(app, &c, pill.btn_id, "message.reaction_pill", lbl, {px, pill_y, pill_w, pill_h}, pill_style)
+				append_scroll_child(app, &child_n, pill.btn_id)
+				px += pill_w + 6
+				rb.rx_pill_count += 1
+			}
+
+			if item.msg.reply_count > 0 {
+				rep_lbl := fmt.bprintf(rb.thread_lbl_buf[:], "💬 %d %s", item.msg.reply_count, item.msg.reply_count == 1 ? "reply" : "replies")
+				rep_w := max(math.ceil(sdlhost.measure_text(rep_lbl, 12).width) + 20, 76)
+				if px + rep_w <= max_px || rb.rx_pill_count == 0 {
+					rep_w = min(rep_w, max(max_px - px, 64))
+					rb.thread_btn_id = ID_THREAD_PILL_BASE + dagda.Object_Id(i)
+					add_button(app, &c, rb.thread_btn_id, "message.thread_pill", rep_lbl, {px, pill_y, rep_w, pill_h}, {
+						fill          = t.bg_surface,
+						hover         = t.bg_hover,
+						border        = t.border,
+						text          = t.accent_hover,
+						corner_radius = 12,
+						font_size     = 12,
+					})
+					append_scroll_child(app, &child_n, rb.thread_btn_id)
+				}
+			}
 		}
 
 		// Subtle 1px row hairline separator.
@@ -1330,6 +1413,13 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 		app.row_bufs[i].channel_id = ""
 		app.row_bufs[i].edit_btn_id = 0
 		app.row_bufs[i].del_btn_id = 0
+	}
+
+	for i in vis_n ..< MAX_VISIBLE_MSGS {
+		app.row_bufs[i].msg_id = ""
+		app.row_bufs[i].channel_id = ""
+		app.row_bufs[i].rx_pill_count = 0
+		app.row_bufs[i].thread_btn_id = 0
 	}
 
 	app.scroll_containers[0] = {
@@ -1411,6 +1501,51 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 		}
 	} else {
 		app.popovers[0] = {}
+	}
+
+	// 5b. Element-anchored Emoji Reaction Picker Popover (#29).
+	if app.emoji_picker_open && emoji_anchor_id != 0 {
+		cols :: 6
+		rows :: (EMOJI_PICKER_COUNT + cols - 1) / cols
+		cell_w: f32 = 36
+		cell_h: f32 = 34
+		pad: f32 = 8
+		hdr_h: f32 = 22
+		pop_w := f32(cols) * cell_w + 2 * pad
+		pop_h := hdr_h + f32(rows) * cell_h + 2 * pad
+
+		add_label(app, &c, ID_EMOJI_HEADER, "emoji_picker.header", "Add reaction", {pad + 2, pad, pop_w - 2 * pad - 4, hdr_h - 2}, {
+			box = .None, color = t.text_muted, font_size = 11, align = .Left, valign = .Middle, inset = 0,
+		})
+		app.emoji_picker_content[0] = ID_EMOJI_HEADER
+
+		for k in 0 ..< EMOJI_PICKER_COUNT {
+			col := k % cols
+			row := k / cols
+			eid := ID_EMOJI_ITEM_BASE + dagda.Object_Id(k)
+			ex := pad + f32(col) * cell_w
+			ey := pad + hdr_h + f32(row) * cell_h
+			add_label(app, &c, eid, "emoji_picker.option", EMOJI_PICKER_LIST[k], {ex, ey, cell_w, cell_h}, {
+				box = .None, color = t.text_primary, font_size = 18, align = .Center, valign = .Middle, inset = 0,
+			})
+			app.emoji_picker_content[k + 1] = eid
+			app.emoji_picker_items[k] = eid
+		}
+		app.popovers[1] = {
+			info      = {id = ID_EMOJI_POP, role = "message.emoji_picker"},
+			anchor    = .Element,
+			anchor_id = emoji_anchor_id,
+			side      = .Below,
+			size      = {pop_w, pop_h},
+			content   = app.emoji_picker_content[:],
+			items     = app.emoji_picker_items[:],
+		}
+	} else {
+		if app.emoji_picker_open && emoji_anchor_id == 0 {
+			app.emoji_picker_open = false
+			app.emoji_picker_msg_id = ""
+		}
+		app.popovers[1] = {}
 	}
 
 	// 6. Optional Right Panel.
