@@ -51,7 +51,7 @@ ALL_TOOL_SPECS: dict[str, ToolSpec] = {
     "search": ToolSpec(
         name="search",
         description=(
-            "Full-text search across Awen messages and Jam transcripts in channels "
+            "Full-text search across Awen messages and Sync transcripts in channels "
             "the agent is a member of."
         ),
         input_schema={
@@ -185,7 +185,7 @@ ALL_TOOL_SPECS: dict[str, ToolSpec] = {
     ),
     "start_jam": ToolSpec(
         name="start_jam",
-        description="Start or join an active Jam call in a channel (opt-in capability).",
+        description="Start or join an active Sync (live audio/video call) in a channel (opt-in capability).",
         input_schema={
             "type": "object",
             "properties": {
@@ -195,7 +195,7 @@ ALL_TOOL_SPECS: dict[str, ToolSpec] = {
                 },
                 "title": {
                     "type": "string",
-                    "description": "Optional Jam title.",
+                    "description": "Optional Sync title.",
                 },
             },
             "required": ["channel_id"],
