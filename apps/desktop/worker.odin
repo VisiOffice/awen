@@ -625,12 +625,18 @@ process_net_job :: proc(app: ^Desktop_App, job: ^Net_Job) {
 		_ = sdlhost.request_rebuild(app.rebuild_handle)
 
 	case .Set_DND:
-		actor, err := client.api_set_dnd(&app.api, minutes = int(job.num), dnd_until = 0)
+		// #33 Status & Reminders: flag=true uses job.num as exact dnd_until unix ts; flag=false uses minutes.
+		actor, err := client.api_set_dnd(
+			&app.api,
+			minutes   = 0 if job.flag else int(job.num),
+			dnd_until = job.num if job.flag else 0,
+		)
 		if err != "" {
 			set_status_banner(app, "DND update failed: %s", err)
 		} else {
 			sync.mutex_lock(&app.client_state.mu)
 			app.client_state.dnd_until = actor.dnd_until
+			app.client_state.me.dnd_until = actor.dnd_until
 			sync.mutex_unlock(&app.client_state.mu)
 			set_status_banner(app, job.num > 0 ? "Do Not Disturb enabled" : "Do Not Disturb cleared")
 		}
@@ -882,13 +888,48 @@ process_net_job :: proc(app: ^Desktop_App, job: ^Net_Job) {
 		_ = sdlhost.request_rebuild(app.rebuild_handle)
 
 	case .Create_Reminder:
-		remind_at := protocol.now_unix() + job.num
+		// #33 Status & Reminders: flag=true treats job.num as exact unix timestamp; flag=false treats as relative seconds.
+		now_ts := protocol.now_unix()
+		remind_at := job.num if job.flag else (now_ts + job.num)
 		rem, err := client.api_create_reminder(&app.api, job.str1, job.str2, remind_at)
 		if err != "" {
 			set_status_banner(app, "Reminder failed: %s", err)
 		} else {
-			dur_label := client.format_duration_short(job.num, context.temp_allocator)
-			set_status_banner(app, "Reminder set in %s: %s", dur_label, rem.text)
+			sync.mutex_lock(&app.client_state.mu)
+			upsert_reminder_sorted(&app.client_state.reminders, rem)
+			sync.mutex_unlock(&app.client_state.mu)
+			due_buf: [48]u8
+			due_label := format_reminder_due(due_buf[:], rem.remind_at, now_ts)
+			set_status_banner(app, "Reminder set (%s): %s", due_label, rem.text)
+		}
+		_ = sdlhost.request_rebuild(app.rebuild_handle)
+
+	// #33 Status & Reminders
+	case .Load_Reminders_List:
+		if items, err := client.api_list_reminders(&app.api); err == "" {
+			sync.mutex_lock(&app.client_state.mu)
+			clear(&app.client_state.reminders)
+			for r in items {
+				append(&app.client_state.reminders, r)
+			}
+			sync.mutex_unlock(&app.client_state.mu)
+		}
+		_ = sdlhost.request_rebuild(app.rebuild_handle)
+
+	case .Delete_Reminder:
+		err := client.api_delete_reminder(&app.api, job.str1)
+		if err != "" {
+			set_status_banner(app, "Dismiss reminder failed: %s", err)
+		} else {
+			sync.mutex_lock(&app.client_state.mu)
+			for existing, idx in app.client_state.reminders {
+				if existing.id == job.str1 {
+					ordered_remove(&app.client_state.reminders, idx)
+					break
+				}
+			}
+			sync.mutex_unlock(&app.client_state.mu)
+			set_status_banner(app, "Reminder dismissed")
 		}
 		_ = sdlhost.request_rebuild(app.rebuild_handle)
 

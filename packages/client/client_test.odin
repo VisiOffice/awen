@@ -664,12 +664,26 @@ mock_admin_http_loop :: proc(ms: ^Mock_Admin_HTTP_Server) {
 			return
 		}
 		buf: [4096]u8
-		n, rerr := net.recv_tcp(sock, buf[:])
-		if rerr != nil || n <= 0 {
+		total := 0
+		for total < len(buf) {
+			n, rerr := net.recv_tcp(sock, buf[total:])
+			if rerr != nil || n <= 0 {
+				break
+			}
+			total += n
+			req_so_far := string(buf[:total])
+			if sep := strings.index(req_so_far, "\r\n\r\n"); sep >= 0 {
+				// Check if body is already present or not expected (GET/DELETE).
+				if strings.has_prefix(req_so_far, "GET ") || strings.has_prefix(req_so_far, "DELETE ") || len(req_so_far) > sep + 4 {
+					break
+				}
+			}
+		}
+		if total <= 0 {
 			net.close(sock)
 			continue
 		}
-		req := string(buf[:n])
+		req := string(buf[:total])
 		first_line := req
 		if idx := strings.index(req, "\r\n"); idx >= 0 {
 			first_line = req[:idx]
@@ -777,4 +791,147 @@ test_admin_rest_helpers_and_accounts_console_url :: proc(t: ^testing.T) {
 	testing.expect_value(t, werr, "")
 	testing.expect_value(t, ws.name, "RegAtlas HQ")
 	testing.expect(t, sync.atomic_load(&ms.got_rename))
+}
+
+// #33 Status & Reminders
+Mock_Reminders_HTTP_Server :: struct {
+	listen_sock: net.TCP_Socket,
+	bound_port:  int,
+	thr:         ^thread.Thread,
+	got_create:  bool,
+	got_list:    bool,
+	got_delete:  bool,
+	got_status:  bool,
+	got_dnd:     bool,
+}
+
+@(private = "file")
+mock_reminders_http_loop :: proc(ms: ^Mock_Reminders_HTTP_Server) {
+	for {
+		sock, _, aerr := net.accept_tcp(ms.listen_sock)
+		if aerr != nil {
+			return
+		}
+		buf: [4096]u8
+		total := 0
+		for total < len(buf) {
+			n, rerr := net.recv_tcp(sock, buf[total:])
+			if rerr != nil || n <= 0 {
+				break
+			}
+			total += n
+			req_so_far := string(buf[:total])
+			if sep := strings.index(req_so_far, "\r\n\r\n"); sep >= 0 {
+				// Check if body is already present or not expected (GET/DELETE).
+				if strings.has_prefix(req_so_far, "GET ") || strings.has_prefix(req_so_far, "DELETE ") || len(req_so_far) > sep + 4 {
+					break
+				}
+			}
+		}
+		if total <= 0 {
+			net.close(sock)
+			continue
+		}
+		req := string(buf[:total])
+		first_line := req
+		if idx := strings.index(req, "\r\n"); idx >= 0 {
+			first_line = req[:idx]
+		}
+		body := ""
+		if sep := strings.index(req, "\r\n\r\n"); sep >= 0 {
+			body = req[sep + 4:]
+		}
+
+		resp_status := "200 OK"
+		resp_body := "{}"
+		if strings.has_prefix(first_line, "POST /v1/me/reminders ") {
+			sync.atomic_store(&ms.got_create, true)
+			resp_status = "201 Created"
+			resp_body = `{"id":"rem_1","workspace_id":"ws1","channel_id":"ch1","actor_id":"u1","text":"Review PR","remind_at":1800000900,"created_at":1800000000}`
+		} else if strings.has_prefix(first_line, "GET /v1/me/reminders ") {
+			sync.atomic_store(&ms.got_list, true)
+			resp_body = `{"reminders":[{"id":"rem_1","workspace_id":"ws1","channel_id":"ch1","actor_id":"u1","text":"Review PR","remind_at":1800000900,"created_at":1800000000}]}`
+		} else if strings.has_prefix(first_line, "DELETE /v1/me/reminders/rem_1 ") {
+			sync.atomic_store(&ms.got_delete, true)
+			resp_body = `{"ok":true}`
+		} else if strings.has_prefix(first_line, "PATCH /v1/me/status ") {
+			sync.atomic_store(&ms.got_status, true)
+			resp_body = `{"id":"u1","kind":"human","handle":"alice","display_name":"Alice","status":"active","status_text":"Deep focus","status_emoji":"🎧"}`
+		} else if strings.has_prefix(first_line, "PATCH /v1/me/dnd ") {
+			if strings.contains(body, `"minutes":60`) || strings.contains(body, `"dnd_until":0`) {
+				sync.atomic_store(&ms.got_dnd, true)
+				if strings.contains(body, `"dnd_until":0`) {
+					resp_body = `{"id":"u1","kind":"human","handle":"alice","display_name":"Alice","status":"active","dnd_until":0}`
+				} else {
+					resp_body = `{"id":"u1","kind":"human","handle":"alice","display_name":"Alice","status":"active","dnd_until":1800003600}`
+				}
+			} else {
+				resp_status = "400 Bad Request"
+				resp_body = `{"error":"unexpected dnd payload"}`
+			}
+		}
+
+		wire := fmt.tprintf(
+			"HTTP/1.1 %s\r\nContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s",
+			resp_status,
+			len(resp_body),
+			resp_body,
+		)
+		_ = protocol.send_all(sock, transmute([]byte)wire)
+		net.close(sock)
+	}
+}
+
+@(test)
+test_status_dnd_and_reminders_rest_helpers :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	ms := new(Mock_Reminders_HTTP_Server)
+	defer free(ms)
+	lsock, lerr := net.listen_tcp(net.Endpoint{address = net.IP4_Loopback, port = 0})
+	testing.expect(t, lerr == nil)
+	ms.listen_sock = lsock
+	bep, _ := net.bound_endpoint(lsock)
+	ms.bound_port = bep.port
+	ms.thr = thread.create_and_start_with_poly_data(ms, mock_reminders_http_loop)
+	defer {
+		_ = net.shutdown(ms.listen_sock, .Both)
+		net.close(ms.listen_sock)
+		thread.join(ms.thr)
+		thread.destroy(ms.thr)
+	}
+
+	api := api_client_init(fmt.tprintf("http://127.0.0.1:%d", ms.bound_port), "tok_rem_test", "ws1")
+	defer api_client_destroy(&api)
+
+	actor, serr := api_update_my_status(&api, "Deep focus", "🎧", allocator = context.temp_allocator)
+	testing.expect_value(t, serr, "")
+	testing.expect_value(t, actor.status_text, "Deep focus")
+	testing.expect_value(t, actor.status_emoji, "🎧")
+	testing.expect(t, sync.atomic_load(&ms.got_status))
+
+	dnd_actor, derr := api_set_dnd(&api, minutes = 60, allocator = context.temp_allocator)
+	testing.expect_value(t, derr, "")
+	testing.expect_value(t, dnd_actor.dnd_until, i64(1800003600))
+	testing.expect(t, sync.atomic_load(&ms.got_dnd))
+
+	dnd_off, doff_err := api_set_dnd(&api, minutes = 0, dnd_until = 0, allocator = context.temp_allocator)
+	testing.expect_value(t, doff_err, "")
+	testing.expect_value(t, dnd_off.dnd_until, i64(0))
+
+	created, cerr := api_create_reminder(&api, "ch1", "Review PR", 1800000900, allocator = context.temp_allocator)
+	testing.expect_value(t, cerr, "")
+	testing.expect_value(t, created.id, "rem_1")
+	testing.expect_value(t, created.text, "Review PR")
+	testing.expect(t, sync.atomic_load(&ms.got_create))
+
+	list, lerr2 := api_list_reminders(&api, allocator = context.temp_allocator)
+	testing.expect_value(t, lerr2, "")
+	testing.expect_value(t, len(list), 1)
+	testing.expect_value(t, list[0].id, "rem_1")
+	testing.expect(t, sync.atomic_load(&ms.got_list))
+
+	del_err := api_delete_reminder(&api, "rem_1")
+	testing.expect_value(t, del_err, "")
+	testing.expect(t, sync.atomic_load(&ms.got_delete))
 }

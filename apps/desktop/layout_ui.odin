@@ -497,6 +497,9 @@ build_right_panel :: proc(app: ^Desktop_App, c: ^Builder_Cursor, x, y, w, h: f32
 	case .Admin:       title = "Workspace & Agents"
 	case .New_Channel: title = "Create Channel"
 	case .New_DM:      title = "New Direct Message"
+	// #33 Status & Reminders
+	case .Status:      title = "Status & Do Not Disturb"
+	case .Reminders:   title = "Reminders"
 	}
 	title_s := fmt.bprintf(app.right_title_buf[:], "%s", title)
 	add_label(app, c, ID_RIGHT_TITLE, "panel.title", title_s, {x + 16, y + 13, w - 60, 32}, {
@@ -516,6 +519,15 @@ build_right_panel :: proc(app: ^Desktop_App, c: ^Builder_Cursor, x, y, w, h: f32
 	}
 	if app.right_panel == .New_DM {
 		build_new_dm_panel(app, c, x, y, w, h)
+		return
+	}
+	// #33 Status & Reminders
+	if app.right_panel == .Status {
+		build_status_panel(app, c, x, y, w, h)
+		return
+	}
+	if app.right_panel == .Reminders {
+		build_reminders_panel(app, c, x, y, w, h)
 		return
 	}
 
@@ -733,7 +745,7 @@ build_right_panel :: proc(app: ^Desktop_App, c: ^Builder_Cursor, x, y, w, h: f32
 			cur_y += 54
 			app.right_item_count += 1
 		}
-	case .None, .Thread, .Search, .Admin, .New_Channel, .New_DM:
+	case .None, .Thread, .Search, .Admin, .New_Channel, .New_DM, .Status, .Reminders:
 	}
 }
 
@@ -890,15 +902,29 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 		me_display := app.client_state.me.display_name if app.client_state.me.display_name != "" else app.client_state.me.handle
 		me_init_s := format_initials(app.me_init_buf[:], me_display)
 		me_name_s := fmt.bprintf(app.me_name_buf[:], "%s", me_display)
-		me_stat_s := fmt.bprintf(
+		// #33 Status & Reminders
+		now_me_ts := protocol.now_unix()
+		me_dnd_until := app.client_state.dnd_until
+		if me_dnd_until <= 0 && app.client_state.me.dnd_until > 0 {
+			me_dnd_until = app.client_state.me.dnd_until
+		}
+		me_dnd_active := me_dnd_until > now_me_ts
+		me_stat_s := format_me_card_status(
 			app.me_status_buf[:],
-			"%s%s",
-			app.client_state.me.status_emoji != "" ? fmt.tprintf("%s ", app.client_state.me.status_emoji) : "",
-			app.client_state.me.status_text != "" ? app.client_state.me.status_text : "Online",
+			app.client_state.me.status_emoji,
+			app.client_state.me.status_text,
+			me_dnd_until,
+			now_me_ts,
 		)
 		bm_count := len(app.client_state.bookmarks)
 		th_count := len(app.client_state.threads)
 		act_count := len(app.client_state.activity)
+		rem_count := 0
+		for rem in app.client_state.reminders {
+			if rem.delivered_at == 0 {
+				rem_count += 1
+			}
+		}
 		agent_count := 0
 		for a in app.client_state.actors {
 			if a.kind == "agent" && a.status == "active" {
@@ -975,6 +1001,15 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 			fill = lat_bg, hover = t.bg_hover, border = lat_bg, text = lat_fg, corner_radius = 7, font_size = 13, align = .Left, inset = 34,
 		})
 		add_svg_icon(app, &c, ID_NAV_ICON_LATER, "nav.later_icon", IMG_ICON_LATER, {side_x + 20, sy + 8, 15, 15}, lat_fg)
+		sy += 32
+		// #33 Status & Reminders
+		rem_lbl := fmt.bprintf(app.sr.nav_rem_buf[:], "Reminders (%d)", rem_count) if rem_count > 0 else "Reminders"
+		rem_bg := app.right_panel == .Reminders ? t.bg_active : t.bg_sidebar
+		rem_fg := app.right_panel == .Reminders ? t.text_primary : t.text_secondary
+		add_button(app, &c, ID_NAV_REMINDERS, "nav.reminders", rem_lbl, {side_x + 10, sy, side_w - 20, 30}, {
+			fill = rem_bg, hover = t.bg_hover, border = rem_bg, text = rem_fg, corner_radius = 7, font_size = 13, align = .Left, inset = 34,
+		})
+		add_svg_icon(app, &c, ID_NAV_ICON_REMINDERS, "nav.reminders_icon", IMG_ICON_CLOCK, {side_x + 20, sy + 8, 15, 15}, rem_fg)
 		sy += 32
 		add_button(app, &c, ID_NAV_AGENTS, "nav.agents", ag_lbl, {side_x + 10, sy, side_w - 20, 30}, {
 			fill = ag_bg, hover = t.bg_hover, border = ag_bg, text = ag_fg, corner_radius = 7, font_size = 13, align = .Left, inset = 34,
@@ -1133,19 +1168,57 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 		}
 		sync.mutex_unlock(&app.client_state.mu)
 
-		// Bottom current-user profile card with circular initials avatar + ringed presence dot.
+		// #33 Status & Reminders: Clickable bottom current-user profile card -> Status & DND panel.
+		// All interactive text/avatar regions are .Button elements (never .Label over .Button)
+		// so real mouse clicks anywhere on the card trigger Status & Do Not Disturb.
 		me_y := win.height - 64
-		add_rect(app, &c, ID_ME_PILL_BG, "sidebar.me_card", {side_x + 10, me_y, side_w - 20, 50}, t.bg_surface, t.border, 1, 10)
-		add_rect(app, &c, ID_ME_AVATAR_BG, "sidebar.me_avatar", {side_x + 18, me_y + 10, 30, 30}, avatar_color_for_name(me_display), radius = 15)
-		add_label(app, &c, ID_ME_AVATAR_TXT, "sidebar.me_initials", me_init_s, {side_x + 18, me_y + 9, 30, 30}, {
-			box = .None, color = {255, 255, 255, 255}, font_size = 12, align = .Center, valign = .Middle, inset = 0,
+		me_active := app.right_panel == .Status
+		me_card_bg := me_active ? t.bg_active : t.bg_surface
+		me_card_border := me_active ? t.accent : t.border
+		add_button(app, &c, ID_ME_PILL_BG, "sidebar.me_card", "", {side_x + 10, me_y, side_w - 20, 50}, {
+			fill          = me_card_bg,
+			hover         = t.bg_hover,
+			border        = me_card_border,
+			text          = t.text_primary,
+			corner_radius = 10,
+			font_size     = 13,
 		})
-		add_rect(app, &c, ID_ME_DOT, "sidebar.me_dot", {side_x + 39, me_y + 31, 10, 10}, t.online_green, t.bg_surface, 2, 5)
-		add_label(app, &c, ID_ME_NAME, "sidebar.me_name", me_name_s, {side_x + 56, me_y + 6, side_w - 74, 20}, {
-			box = .None, color = t.text_primary, font_size = 13, align = .Left, valign = .Middle, inset = 0,
+		if tip_n < MAX_TOOLTIPS {
+			app.tooltips[tip_n] = {id = ID_ME_PILL_BG, text = "Set Status & Do Not Disturb"}
+			tip_n += 1
+		}
+		me_av_col := avatar_color_for_name(me_display)
+		add_button(app, &c, ID_ME_AVATAR_BG, "sidebar.me_avatar", me_init_s, {side_x + 18, me_y + 10, 30, 30}, {
+			fill          = me_av_col,
+			hover         = me_av_col,
+			border        = me_av_col,
+			text          = {255, 255, 255, 255},
+			corner_radius = 15,
+			font_size     = 12,
+			align         = .Center,
 		})
-		add_label(app, &c, ID_ME_STATUS, "sidebar.me_status", me_stat_s, {side_x + 56, me_y + 26, side_w - 74, 18}, {
-			box = .None, color = t.text_muted, font_size = 11, align = .Left, valign = .Middle, inset = 0,
+		me_dot_col := t.amber_star if me_dnd_active else t.online_green
+		add_rect(app, &c, ID_ME_DOT, "sidebar.me_dot", {side_x + 39, me_y + 31, 10, 10}, me_dot_col, me_card_bg, 2, 5)
+		clear_col := dagda.Color{0, 0, 0, 0}
+		add_button(app, &c, ID_ME_NAME, "sidebar.me_name", me_name_s, {side_x + 56, me_y + 6, side_w - 74, 20}, {
+			fill          = clear_col,
+			hover         = clear_col,
+			border        = clear_col,
+			text          = t.text_primary,
+			corner_radius = 4,
+			font_size     = 13,
+			align         = .Left,
+			inset         = 0,
+		})
+		add_button(app, &c, ID_ME_STATUS, "sidebar.me_status", me_stat_s, {side_x + 56, me_y + 26, side_w - 74, 18}, {
+			fill          = clear_col,
+			hover         = clear_col,
+			border        = clear_col,
+			text          = me_dnd_active ? t.amber_star : t.text_muted,
+			corner_radius = 4,
+			font_size     = 11,
+			align         = .Left,
+			inset         = 0,
 		})
 	}
 

@@ -47,6 +47,8 @@ Client_State :: struct {
 	threads:                    [dynamic]protocol.Thread_Summary,
 	activity:                   [dynamic]protocol.Activity_Item,
 	bookmarks:                  [dynamic]protocol.Bookmark_Item,
+	// #33 Status & Reminders
+	reminders:                  [dynamic]protocol.Reminder,
 	dnd_until:                  i64,
 	visioffice_orgs:            bool,
 	accounts_console_url:       string,
@@ -81,6 +83,8 @@ state_init :: proc(st: ^Client_State) {
 	st.threads = make([dynamic]protocol.Thread_Summary)
 	st.activity = make([dynamic]protocol.Activity_Item)
 	st.bookmarks = make([dynamic]protocol.Bookmark_Item)
+	// #33 Status & Reminders
+	st.reminders = make([dynamic]protocol.Reminder)
 }
 
 state_destroy :: proc(st: ^Client_State) {
@@ -121,6 +125,8 @@ state_destroy :: proc(st: ^Client_State) {
 	delete(st.threads)
 	delete(st.activity)
 	delete(st.bookmarks)
+	// #33 Status & Reminders
+	delete(st.reminders)
 	if st.accounts_console_url != "" {
 		delete(st.accounts_console_url)
 	}
@@ -268,6 +274,8 @@ state_load_workspace :: proc(st: ^Client_State, api: ^API_Client, workspace_id :
 	starred_ids, _ := api_list_stars(api)
 	notif_prefs, _ := api_get_notification_prefs(api)
 	bookmarks, _ := api_list_bookmarks(api)
+	// #33 Status & Reminders
+	reminders, _ := api_list_reminders(api)
 	custom_emoji, _ := api_list_custom_emoji(api, ws_id)
 	auth_sess, _ := api_auth_session(api, context.temp_allocator)
 	resolved_acc_url := resolve_accounts_console_url(
@@ -339,6 +347,12 @@ state_load_workspace :: proc(st: ^Client_State, api: ^API_Client, workspace_id :
 	for bm in bookmarks {
 		append(&st.bookmarks, bm)
 		st.bookmarked_message_ids[bm.message_id] = true
+	}
+
+	// #33 Status & Reminders
+	clear(&st.reminders)
+	for rem in reminders {
+		append(&st.reminders, rem)
 	}
 
 	clear(&st.custom_emoji)
@@ -970,6 +984,13 @@ state_apply_ws_frame :: proc(st: ^Client_State, raw_json: string) {
 		rem: protocol.Reminder
 		if json.unmarshal(transmute([]byte)evt.payload_json, &rem, allocator = context.temp_allocator) == nil && rem.id != "" {
 			if !st.has_me || rem.actor_id == "" || rem.actor_id == st.me.id {
+				// #33 Status & Reminders: remove delivered reminder from pending list.
+				for existing, idx in st.reminders {
+					if existing.id == rem.id {
+						ordered_remove(&st.reminders, idx)
+						break
+					}
+				}
 				ch_name := ""
 				if rem.channel_id != "" {
 					for ch in st.channels {

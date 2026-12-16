@@ -34,7 +34,8 @@ TRAY_ICON_SZ  :: 24
 
 // Fixed capacities for Dagda's borrowed App slices (host-thread refreshed in build_canvas).
 MAX_RAIL_WORKSPACES         :: 9
-NUM_UI_ICONS                :: 8
+// #33 Status & Reminders
+NUM_UI_ICONS                :: 9
 MAX_TOOLTIPS                :: 24
 MAX_ADMIN_AGENTS            :: 16
 MAX_DM_PICKER_ROWS          :: 32
@@ -326,6 +327,9 @@ Right_Panel_Mode :: enum {
 	Admin,
 	New_Channel,
 	New_DM,
+	// #33 Status & Reminders
+	Status,
+	Reminders,
 }
 
 Admin_Tab :: enum {
@@ -373,6 +377,9 @@ Net_Job_Kind :: enum {
 	Rename_Channel,
 	Archive_Channel,
 	Create_Reminder,
+	// #33 Status & Reminders
+	Load_Reminders_List,
+	Delete_Reminder,
 	Create_Agent,
 	Revoke_Actor,
 	Rename_Workspace,
@@ -686,6 +693,9 @@ Desktop_App :: struct {
 	new_dm_sel_buf:            [64]u8,
 	new_dm_start_buf:          [48]u8,
 
+	// #33 Status & Reminders
+	sr:                        Status_Reminders_State,
+
 	// Sidebar channel lookup (slot index -> channel ID).
 	sidebar_ch_ids:         [MAX_SIDEBAR_CHANNELS]string,
 	sidebar_ch_labels:      [MAX_SIDEBAR_CHANNELS][96]u8,
@@ -765,13 +775,14 @@ Desktop_App :: struct {
 	graphics:          [MAX_GRAPHICS]sdlhost.Graphic,
 	label_styles:      [MAX_LABEL_STYLES]dagda.Label_Style_Entry,
 	button_styles:     [MAX_BUTTON_STYLES]dagda.Button_Style_Entry,
-	editable_targets:  [11]dagda.Object_Id,
+	// #33 Status & Reminders (+3 editable fields)
+	editable_targets:  [14]dagda.Object_Id,
 	multiline_targets: [2]dagda.Object_Id,
 	wrap_targets:      [MAX_WRAP]dagda.Object_Id,
 	selectable_targets:[MAX_SELECTABLE]dagda.Object_Id,
-	field_styles:      [11]dagda.Field_Style,
+	field_styles:      [14]dagda.Field_Style,
 	masked_fields:     [1]dagda.Masked_Field,
-	placeholders:      [11]sdlhost.Text_Placeholder,
+	placeholders:      [14]sdlhost.Text_Placeholder,
 	text_links:        [MAX_TEXT_LINKS]dagda.Text_Link,
 	styled_texts:      [MAX_STYLED_TEXTS]dagda.Styled_Text_Entry,
 	popovers:          [3]dagda.Popover,
@@ -792,8 +803,9 @@ Desktop_App :: struct {
 	tray_unread_rgba:  [TRAY_ICON_SZ * TRAY_ICON_SZ * 4]u8,
 	url_schemes:       [1]string,
 	menus_hidden:      bool,
-	actions:           [28]dagda.Named_Action,
-	palette_info:      [28]sdlhost.Palette_Action_Info,
+	// #33 Status & Reminders (+2 palette actions)
+	actions:           [30]dagda.Named_Action,
+	palette_info:      [30]sdlhost.Palette_Action_Info,
 	key_contexts:      [1]sdlhost.Key_Context,
 	palette_modes:     [3]sdlhost.Palette_Mode,
 	palette_rows:      [MAX_PALETTE_ROWS]sdlhost.Palette_Row,

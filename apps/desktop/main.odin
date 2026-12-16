@@ -404,6 +404,21 @@ on_handle :: proc(ud: rawptr, id: dagda.Object_Id, action: dagda.Action) -> bool
 			open_admin_panel(app, .Agents)
 		}
 		return true
+	// #33 Status & Reminders
+	case ID_ME_PILL_BG, ID_ME_AVATAR_BG, ID_ME_AVATAR_TXT, ID_ME_DOT, ID_ME_NAME, ID_ME_STATUS:
+		if app.right_panel == .Status {
+			app.right_panel = .None
+		} else {
+			open_status_panel(app)
+		}
+		return true
+	case ID_NAV_REMINDERS, ID_NAV_ICON_REMINDERS:
+		if app.right_panel == .Reminders {
+			app.right_panel = .None
+		} else {
+			open_reminders_panel(app)
+		}
+		return true
 	case ID_BTN_NEW_CH:
 		if app.right_panel == .New_Channel {
 			app.right_panel = .None
@@ -756,6 +771,10 @@ on_handle :: proc(ud: rawptr, id: dagda.Object_Id, action: dagda.Action) -> bool
 	if handle_attachment_click(app, id) {
 		return true
 	}
+	// #33 Status & Reminders
+	if handle_status_reminders_click(app, id) {
+		return true
+	}
 
 	return false
 }
@@ -793,6 +812,21 @@ on_action :: proc(ud: rawptr, inv: sdlhost.Action_Invocation) -> bool {
 		return true
 	case "awen.invite_people":
 		open_people_and_invites(app)
+		return true
+	// #33 Status & Reminders
+	case "awen.status_picker":
+		if app.right_panel == .Status {
+			app.right_panel = .None
+		} else {
+			open_status_panel(app)
+		}
+		return true
+	case "awen.reminders":
+		if app.right_panel == .Reminders {
+			app.right_panel = .None
+		} else {
+			open_reminders_panel(app)
+		}
 		return true
 	case "awen.toggle_sidebar":
 		app.sidebar_hidden = !app.sidebar_hidden
@@ -976,6 +1010,10 @@ on_text_before_commit :: proc(ud: rawptr, prop: sdlhost.Text_Edit_Proposal) -> s
 		}
 		return {kind = .Refuse}
 	}
+	// #33 Status & Reminders
+	if dec, handled := status_reminders_before_commit(app, prop); handled {
+		return dec
+	}
 	return {kind = .Accept}
 }
 
@@ -1030,6 +1068,10 @@ on_text_commit :: proc(ud: rawptr, id: dagda.Object_Id, new_text: string) -> boo
 		return true
 	case ID_NEW_DM_FILTER_FLD:
 		app.new_dm_filter_text = copy_into(app.new_dm_filter_buf[:], new_text)
+		return true
+	}
+	// #33 Status & Reminders
+	if status_reminders_text_commit(app, id, new_text) {
 		return true
 	}
 	return false
@@ -1286,6 +1328,9 @@ init_menus_and_actions :: proc(app: ^Desktop_App) {
 		{name = "awen.new_channel",       label = "Create Channel"},
 		{name = "awen.new_dm",            label = "New Direct Message"},
 		{name = "awen.invite_people",     label = "Manage People & Invites"},
+		// #33 Status & Reminders
+		{name = "awen.status_picker",     label = "Set Status & Do Not Disturb"},
+		{name = "awen.reminders",         label = "Reminders"},
 	}
 	app.palette_info = {
 		{name = "awen.search",            category = "Navigation"},
@@ -1316,6 +1361,9 @@ init_menus_and_actions :: proc(app: ^Desktop_App) {
 		{name = "awen.new_channel",       category = "Workspace"},
 		{name = "awen.new_dm",            category = "Navigation"},
 		{name = "awen.invite_people",     category = "Workspace"},
+		// #33 Status & Reminders
+		{name = "awen.status_picker",     category = "Account"},
+		{name = "awen.reminders",         category = "Navigation"},
 	}
 	app.key_contexts = {
 		{id = ID_COMPOSER_FIELD, name = "composer"},
@@ -1451,6 +1499,10 @@ main :: proc() {
 		ID_NEW_CH_NAME_FLD,
 		ID_NEW_CH_TOPIC_FLD,
 		ID_NEW_DM_FILTER_FLD,
+		// #33 Status & Reminders
+		ID_STATUS_EMOJI_FLD,
+		ID_STATUS_TEXT_FLD,
+		ID_REM_TEXT_FLD,
 	}
 	app.multiline_targets = {ID_COMPOSER_FIELD, ID_THREAD_FIELD}
 	app.field_styles = {
@@ -1465,6 +1517,10 @@ main :: proc() {
 		{id = ID_NEW_CH_NAME_FLD,   font_size = 13},
 		{id = ID_NEW_CH_TOPIC_FLD,  font_size = 13},
 		{id = ID_NEW_DM_FILTER_FLD, font_size = 13},
+		// #33 Status & Reminders
+		{id = ID_STATUS_EMOJI_FLD,  font_size = 14},
+		{id = ID_STATUS_TEXT_FLD,   font_size = 13},
+		{id = ID_REM_TEXT_FLD,      font_size = 13},
 	}
 	app.placeholders = {
 		{id = ID_SIGNIN_SERVER_FLD, text = "https://chat.visioffice.app"},
@@ -1478,6 +1534,10 @@ main :: proc() {
 		{id = ID_NEW_CH_NAME_FLD,   text = "engineering"},
 		{id = ID_NEW_CH_TOPIC_FLD,  text = "What happens in this room?"},
 		{id = ID_NEW_DM_FILTER_FLD, text = "Search people or AI agents…"},
+		// #33 Status & Reminders
+		{id = ID_STATUS_EMOJI_FLD,  text = "😀"},
+		{id = ID_STATUS_TEXT_FLD,   text = "In a meeting, Deep focus…"},
+		{id = ID_REM_TEXT_FLD,      text = "Follow up on deploy…"},
 	}
 	app.url_schemes = {URL_SCHEME}
 
