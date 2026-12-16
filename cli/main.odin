@@ -78,6 +78,7 @@ main :: proc() {
 		fmt.eprintln(`{"error":"invalid AWEN_URL (local CLI expects http://host:port)"}`)
 		os.exit(1)
 	}
+	client.client_name = env_or("AWEN_CLIENT_NAME", "")
 
 	cmd := args[0]
 	switch cmd {

@@ -8,10 +8,11 @@ import "core:strings"
 import "awen:protocol"
 
 Client :: struct {
-	base_url: string,
-	host:     string,
-	port:     int,
-	token:    string,
+	base_url:    string,
+	host:        string,
+	port:        int,
+	token:       string,
+	client_name: string,
 }
 
 client_init :: proc(base_url, token: string, allocator := context.allocator) -> (c: Client, ok: bool) {
@@ -63,13 +64,16 @@ client_request :: proc(
 	defer net.close(sock)
 
 	auth_hdr := fmt.tprintf("Authorization: Bearer %s\r\n", c.token) if c.token != "" else ""
+	clean_client := sanitize_client_header(c.client_name, context.temp_allocator)
+	client_hdr := fmt.tprintf("X-Awen-Client: %s\r\n", clean_client) if clean_client != "" else ""
 	req := fmt.tprintf(
-		"%s %s HTTP/1.1\r\nHost: %s:%d\r\n%sContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s",
+		"%s %s HTTP/1.1\r\nHost: %s:%d\r\n%s%sContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s",
 		method,
 		path,
 		c.host,
 		c.port,
 		auth_hdr,
+		client_hdr,
 		len(body),
 		body,
 	)
