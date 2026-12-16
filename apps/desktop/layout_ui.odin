@@ -367,34 +367,75 @@ sync_host_notifications_and_tray :: proc(app: ^Desktop_App) {
 	notif_title := ""
 	notif_body := ""
 	notif_ch := ""
-	dnd_until: i64 = 0
+	notif_author := ""
+	notif_ch_name := ""
+	notif_ch_override := ""
+	notif_is_dm := false
+	notif_is_mention := false
+	notif_is_thread_reply := false
+	notif_is_jam := false
+	notif_is_reminder := false
 	sync.mutex_lock(&app.client_state.mu)
 	notif_seq = app.client_state.notification_seq
 	if notif_seq > app.last_notif_seq {
 		notif_title = strings.clone(app.client_state.notification_title, context.temp_allocator)
 		notif_body = strings.clone(app.client_state.notification_body, context.temp_allocator)
 		notif_ch = strings.clone(app.client_state.notification_channel_id, context.temp_allocator)
-		dnd_until = app.client_state.dnd_until
+		notif_author = strings.clone(app.client_state.notification_author_name, context.temp_allocator)
+		notif_is_dm = app.client_state.notification_is_dm
+		notif_is_mention = app.client_state.notification_is_mention
+		notif_is_thread_reply = app.client_state.notification_is_thread_reply
+		notif_is_jam = app.client_state.notification_is_jam
+		notif_is_reminder = app.client_state.notification_kind == .Reminder || strings.has_prefix(notif_title, "⏰ Reminder")
+		if notif_ch != "" {
+			if ov, has_ov := app.client_state.notif_level_by_channel[notif_ch]; has_ov {
+				notif_ch_override = strings.clone(ov, context.temp_allocator)
+			}
+			for ch in app.client_state.channels {
+				if ch.id == notif_ch {
+					notif_ch_name = strings.clone(ch.name, context.temp_allocator)
+					break
+				}
+			}
+		}
 	}
 	sync.mutex_unlock(&app.client_state.mu)
 
 	if notif_seq > app.last_notif_seq {
 		app.last_notif_seq = notif_seq
 		now_ts := protocol.now_unix()
-		is_reminder := strings.has_prefix(notif_title, "⏰ Reminder")
-		if is_reminder && notif_body != "" {
+		if notif_is_reminder && notif_body != "" {
 			set_status_banner(app, "%s — %s", notif_title, truncate_preview(notif_body, 110))
 		}
-		if !app.muted_global && notif_body != "" && (is_reminder || dnd_until == 0 || dnd_until <= now_ts) {
-			nid := fmt.tprintf("awen-msg-%d-%s", notif_seq, notif_ch)
-			_ = sdlhost.post_notification({
-				id    = nid,
-				title = notif_title != "" ? notif_title : "Awen",
-				body  = notif_body,
-			})
-			// Preferences Modal: honor "Flash taskbar / bounce dock on mentions"
-			if prefs_flash_on_mention(app) {
-				_ = sdlhost.request_attention(.Briefly)
+		if notif_body != "" || notif_is_jam {
+			if notif_author == "" && !notif_is_reminder {
+				notif_author = notif_title
+			}
+			should_send, should_flash, preview_text := should_notify_desktop(
+				app,
+				notif_ch,
+				notif_is_dm,
+				notif_is_mention,
+				notif_is_thread_reply,
+				notif_is_jam,
+				notif_body,
+				notif_ch_override,
+				current_local_clock(now_ts),
+				author_name  = notif_author,
+				channel_name = notif_ch_name,
+				is_reminder  = notif_is_reminder,
+				allocator    = context.temp_allocator,
+			)
+			if should_send {
+				nid := fmt.tprintf("awen-msg-%d-%s", notif_seq, notif_ch)
+				_ = sdlhost.post_notification({
+					id    = nid,
+					title = notif_title != "" ? notif_title : "Awen",
+					body  = preview_text,
+				})
+				if should_flash {
+					_ = sdlhost.request_attention(.Briefly)
+				}
 			}
 		}
 	}

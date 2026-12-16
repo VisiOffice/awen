@@ -101,19 +101,29 @@ test_preferences_json_roundtrip_and_reset :: proc(t: ^testing.T) {
 
 	// Customize every field away from default and save to disk.
 	app.prefs.data = {
-		theme_mode          = .Light,
-		density             = .Compact,
-		show_fmt_toolbar    = false,
-		show_menu_bar       = true,
-		name_display        = .Handle,
-		time_format         = .Hour_24,
-		show_image_previews = false,
-		show_link_previews  = false,
-		enter_sends_message = false,
-		mute_all_notifs     = true,
-		flash_on_mention    = false,
-		read_behavior       = .Manual_Esc,
-		close_to_tray       = false,
+		theme_mode               = .Light,
+		density                  = .Compact,
+		show_fmt_toolbar         = false,
+		show_menu_bar            = true,
+		name_display             = .Handle,
+		time_format              = .Hour_24,
+		show_image_previews      = false,
+		show_link_previews       = false,
+		enter_sends_message      = false,
+		mute_all_notifs          = true,
+		flash_on_mention         = false,
+		notif_default_rule       = .Nothing,
+		notif_thread_replies     = false,
+		notif_new_jams           = false,
+		notif_keywords           = "outage, invoice, deploy",
+		notif_include_preview    = false,
+		notif_mute_sounds        = true,
+		notif_schedule_enabled   = true,
+		notif_schedule_days      = .Weekdays,
+		notif_schedule_start_min = 9 * 60 + 30,
+		notif_schedule_end_min   = 17 * 60,
+		read_behavior            = .Manual_Esc,
+		close_to_tray            = false,
 	}
 	testing.expect(t, save_preferences_to_disk(app))
 	testing.expect(t, os.exists(tmp_path))
@@ -134,6 +144,16 @@ test_preferences_json_roundtrip_and_reset :: proc(t: ^testing.T) {
 	testing.expect_value(t, app2.prefs.data.enter_sends_message, false)
 	testing.expect_value(t, app2.prefs.data.mute_all_notifs, true)
 	testing.expect_value(t, app2.prefs.data.flash_on_mention, false)
+	testing.expect_value(t, app2.prefs.data.notif_default_rule, Prefs_Notif_Rule.Nothing)
+	testing.expect_value(t, app2.prefs.data.notif_thread_replies, false)
+	testing.expect_value(t, app2.prefs.data.notif_new_jams, false)
+	testing.expect_value(t, app2.prefs.data.notif_keywords, "outage, invoice, deploy")
+	testing.expect_value(t, app2.prefs.data.notif_include_preview, false)
+	testing.expect_value(t, app2.prefs.data.notif_mute_sounds, true)
+	testing.expect_value(t, app2.prefs.data.notif_schedule_enabled, true)
+	testing.expect_value(t, app2.prefs.data.notif_schedule_days, Prefs_Notif_Schedule_Days.Weekdays)
+	testing.expect_value(t, app2.prefs.data.notif_schedule_start_min, 9 * 60 + 30)
+	testing.expect_value(t, app2.prefs.data.notif_schedule_end_min, 17 * 60)
 	testing.expect_value(t, app2.prefs.data.read_behavior, Prefs_Read_Behavior.Manual_Esc)
 	testing.expect_value(t, app2.prefs.data.close_to_tray, false)
 
@@ -152,6 +172,16 @@ test_preferences_json_roundtrip_and_reset :: proc(t: ^testing.T) {
 	testing.expect_value(t, app2.prefs.data.name_display, Prefs_Name_Display.Display_Name)
 	testing.expect_value(t, app2.prefs.data.time_format, Prefs_Time_Format.Hour_12)
 	testing.expect_value(t, app2.prefs.data.enter_sends_message, true)
+	testing.expect_value(t, app2.prefs.data.notif_default_rule, Prefs_Notif_Rule.Mentions_And_DMs)
+	testing.expect_value(t, app2.prefs.data.notif_thread_replies, true)
+	testing.expect_value(t, app2.prefs.data.notif_new_jams, true)
+	testing.expect_value(t, app2.prefs.data.notif_keywords, "")
+	testing.expect_value(t, app2.prefs.data.notif_include_preview, true)
+	testing.expect_value(t, app2.prefs.data.notif_mute_sounds, false)
+	testing.expect_value(t, app2.prefs.data.notif_schedule_enabled, false)
+	testing.expect_value(t, app2.prefs.data.notif_schedule_days, Prefs_Notif_Schedule_Days.Every_Day)
+	testing.expect_value(t, app2.prefs.data.notif_schedule_start_min, 8 * 60)
+	testing.expect_value(t, app2.prefs.data.notif_schedule_end_min, 18 * 60)
 	testing.expect_value(t, app2.prefs.data.read_behavior, Prefs_Read_Behavior.Immediate)
 	testing.expect_value(t, app2.prefs.data.close_to_tray, true)
 	testing.expect(t, !app2.muted_global)
@@ -455,4 +485,389 @@ test_preferences_live_interactions_names_sending_and_mark_read :: proc(t: ^testi
 	testing.expect(t, !app.prefs.open)
 	testing.expect_value(t, len(app.jobs), 1)
 	testing.expect_value(t, app.jobs[0].kind, Net_Job_Kind.Sign_Out)
+}
+
+// ============================================================================
+// #45 Notifications Preferences v2 Unit Tests
+// ============================================================================
+
+@(test)
+test_notif_v2_keywords_matching :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	// Empty inputs never match.
+	testing.expect(t, !message_matches_keywords("", "outage, deploy"))
+	testing.expect(t, !message_matches_keywords("outage right now", ""))
+	testing.expect(t, !message_matches_keywords("outage right now", " , ,   "))
+
+	// Case-insensitive, whitespace-trimmed CSV tokens.
+	testing.expect(t, message_matches_keywords("URGENT: Outage in us-west!", " outage , invoice , deploy "))
+	testing.expect(t, message_matches_keywords("Please pay Invoice #42 today.", "outage, invoice, deploy"))
+	testing.expect(t, message_matches_keywords("Ready to DEPLOY?", "outage,,deploy,"))
+
+	// Word-boundary precision: avoid false positives inside longer words, while still finding a later valid match.
+	testing.expect(t, !message_matches_keywords("We are redeploying the service", "deploy"))
+	testing.expect(t, !message_matches_keywords("Deployment finished cleanly", "deploy"))
+	testing.expect(t, message_matches_keywords("Redeploying before final deploy!", "deploy"))
+
+	// Multi-word phrases & non-alphanumeric prefixes.
+	testing.expect(t, message_matches_keywords("Heads up: prod outage on EU node", "prod outage, p0"))
+	testing.expect(t, message_matches_keywords("Ticket #sev1 opened", "#sev1"))
+	testing.expect(t, !message_matches_keywords("Nothing to see here", "outage, invoice, deploy"))
+}
+
+@(test)
+test_notif_v2_schedule_windows :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	p := default_preferences()
+
+	// Disabled schedule always allows notifications regardless of day or hour.
+	p.notif_schedule_enabled = false
+	testing.expect(t, is_within_notification_schedule(p, 0, 3, 15))
+	testing.expect(t, is_within_notification_schedule(p, 6, 23, 59))
+
+	// Daytime window Every_Day: 08:00 .. 18:00 (inclusive start, exclusive end).
+	p.notif_schedule_enabled = true
+	p.notif_schedule_days = .Every_Day
+	p.notif_schedule_start_min = 8 * 60
+	p.notif_schedule_end_min = 18 * 60
+	testing.expect(t, !is_within_notification_schedule(p, 1, 7, 59))
+	testing.expect(t, is_within_notification_schedule(p, 1, 8, 0))
+	testing.expect(t, is_within_notification_schedule(p, 0, 12, 30)) // Sunday allowed on Every_Day
+	testing.expect(t, is_within_notification_schedule(p, 6, 17, 59)) // Saturday allowed on Every_Day
+	testing.expect(t, !is_within_notification_schedule(p, 1, 18, 0))
+	testing.expect(t, !is_within_notification_schedule(p, 3, 22, 0))
+
+	// Weekdays (Mon=1 .. Fri=5) blocks Sun=0 and Sat=6 even during daytime hours.
+	p.notif_schedule_days = .Weekdays
+	testing.expect(t, !is_within_notification_schedule(p, 0, 10, 0)) // Sunday
+	testing.expect(t, is_within_notification_schedule(p, 1, 10, 0))  // Monday
+	testing.expect(t, is_within_notification_schedule(p, 5, 17, 30)) // Friday
+	testing.expect(t, !is_within_notification_schedule(p, 6, 10, 0)) // Saturday
+
+	// Overnight wraparound window: 22:00 .. 06:00.
+	p.notif_schedule_days = .Every_Day
+	p.notif_schedule_start_min = 22 * 60
+	p.notif_schedule_end_min = 6 * 60
+	testing.expect(t, !is_within_notification_schedule(p, 2, 21, 59))
+	testing.expect(t, is_within_notification_schedule(p, 2, 22, 0))
+	testing.expect(t, is_within_notification_schedule(p, 2, 23, 45))
+	testing.expect(t, is_within_notification_schedule(p, 3, 0, 0))
+	testing.expect(t, is_within_notification_schedule(p, 3, 5, 59))
+	testing.expect(t, !is_within_notification_schedule(p, 3, 6, 0))
+	testing.expect(t, !is_within_notification_schedule(p, 3, 14, 0))
+
+	// Equal start == end acts as an unrestricted 24h window.
+	p.notif_schedule_start_min = 9 * 60
+	p.notif_schedule_end_min = 9 * 60
+	testing.expect(t, is_within_notification_schedule(p, 3, 3, 0))
+}
+
+@(test)
+test_notif_v2_should_notify_desktop_matrix :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	app := make_prefs_test_app()
+	defer destroy_prefs_test_app(app)
+
+	now_work := Local_Clock{unix_ts = 1_700_000_000, wday = 3, hour = 11, minute = 0} // Wed 11:00
+	now_late := Local_Clock{unix_ts = 1_700_040_000, wday = 3, hour = 21, minute = 30} // Wed 21:30
+
+	// 1. Default rule = Mentions_And_DMs: normal channel msg suppressed; mention & DM allowed.
+	n, att, prev := should_notify_desktop(app, "ch1", false, false, false, false, "Hello team", "", now_work, author_name = "Alice")
+	testing.expect(t, !n && !att && prev == "")
+
+	n, att, prev = should_notify_desktop(app, "ch1", false, true, false, false, "Hey @robert check this", "", now_work, author_name = "Alice")
+	testing.expect(t, n && att)
+	testing.expect_value(t, prev, "Hey @robert check this")
+
+	n, att, prev = should_notify_desktop(app, "ch_dm", true, false, false, false, "Secret DM", "", now_work, author_name = "Alice")
+	testing.expect(t, n && att)
+	testing.expect_value(t, prev, "Secret DM")
+
+	// 2. Default rule = All: normal channel message notifies.
+	app.prefs.data.notif_default_rule = .All
+	n, att, prev = should_notify_desktop(app, "ch1", false, false, false, false, "Regular update", "", now_work, author_name = "Alice")
+	testing.expect(t, n && att)
+	testing.expect_value(t, prev, "Regular update")
+
+	// 3. Default rule = Nothing: suppresses normal, mention, DM, thread reply, and Jam (unless channel override).
+	app.prefs.data.notif_default_rule = .Nothing
+	n, _, _ = should_notify_desktop(app, "ch1", true, true, true, false, "Hey @robert", "", now_work, author_name = "Alice")
+	testing.expect(t, !n)
+	n, _, _ = should_notify_desktop(app, "ch1", false, false, false, true, "Standup Jam", "", now_work, author_name = "Alice")
+	testing.expect(t, !n)
+	// Explicit channel override "all" overrides default Nothing.
+	n, _, _ = should_notify_desktop(app, "ch1", false, false, false, false, "Alert", "all", now_work, author_name = "Alice")
+	testing.expect(t, n)
+
+	// 4. Thread replies & New Jams individual toggles under default Mentions_And_DMs.
+	app.prefs.data.notif_default_rule = .Mentions_And_DMs
+	app.prefs.data.notif_thread_replies = true
+	n, _, _ = should_notify_desktop(app, "ch1", false, false, true, false, "Follow-up reply", "", now_work, author_name = "Alice")
+	testing.expect(t, n)
+	app.prefs.data.notif_thread_replies = false
+	n, _, _ = should_notify_desktop(app, "ch1", false, false, true, false, "Follow-up reply", "", now_work, author_name = "Alice")
+	testing.expect(t, !n)
+	app.prefs.data.notif_thread_replies = true
+
+	app.prefs.data.notif_new_jams = true
+	n, _, _ = should_notify_desktop(app, "ch1", false, false, false, true, "Design Jam", "", now_work, author_name = "Alice")
+	testing.expect(t, n)
+	app.prefs.data.notif_new_jams = false
+	n, _, _ = should_notify_desktop(app, "ch1", false, false, false, true, "Design Jam", "", now_work, author_name = "Alice")
+	testing.expect(t, !n)
+	app.prefs.data.notif_new_jams = true
+
+	// 5. Channel keywords trigger desktop notification + attention just like @mention!
+	prefs_set_keywords(app, "outage, invoice, deploy")
+	n, att, prev = should_notify_desktop(app, "ch1", false, false, false, false, "Production OUTAGE detected!", "", now_work, author_name = "Alice")
+	testing.expect(t, n && att)
+	testing.expect_value(t, prev, "Production OUTAGE detected!")
+	// Also works on a channel overridden to "mentions", but NEVER on a "muted" channel.
+	n, att, _ = should_notify_desktop(app, "ch1", false, false, false, false, "Please approve invoice #9", "mentions", now_work, author_name = "Alice")
+	testing.expect(t, n && att)
+	n, att, _ = should_notify_desktop(app, "ch1", false, true, false, false, "OUTAGE @robert", "muted", now_work, author_name = "Alice")
+	testing.expect(t, !n && !att)
+
+	// 6. Quiet hours schedule suppresses outside working hours, allows inside.
+	app.prefs.data.notif_schedule_enabled = true
+	app.prefs.data.notif_schedule_days = .Weekdays
+	app.prefs.data.notif_schedule_start_min = 8 * 60
+	app.prefs.data.notif_schedule_end_min = 18 * 60
+	n, att, _ = should_notify_desktop(app, "ch1", true, true, false, false, "Late DM", "", now_late, author_name = "Alice")
+	testing.expect(t, !n && !att)
+	n, att, _ = should_notify_desktop(app, "ch1", true, true, false, false, "Workday DM", "", now_work, author_name = "Alice")
+	testing.expect(t, n && att)
+	app.prefs.data.notif_schedule_enabled = false
+
+	// 7. Message preview privacy redaction hides message body cleanly.
+	app.prefs.data.notif_include_preview = false
+	n, _, prev = should_notify_desktop(app, "ch1", false, true, false, false, "Top secret salary $500k", "", now_work, author_name = "Alice")
+	testing.expect(t, n)
+	testing.expect(t, !strings.contains(prev, "salary"))
+	testing.expect_value(t, prev, "New message from Alice in #general")
+
+	n, _, prev = should_notify_desktop(app, "ch_dm", true, false, false, false, "Confidential DM", "", now_work, author_name = "Alice")
+	testing.expect(t, n)
+	testing.expect(t, !strings.contains(prev, "Confidential"))
+	testing.expect_value(t, prev, "New direct message from Alice")
+
+	n, _, prev = should_notify_desktop(app, "ch1", false, false, false, true, "Private Sync", "", now_work, author_name = "Alice")
+	testing.expect(t, n)
+	testing.expect_value(t, prev, "New Jam started in #general")
+	app.prefs.data.notif_include_preview = true
+
+	// 8. Flash taskbar / bounce dock toggle controls attention return value.
+	app.prefs.data.flash_on_mention = false
+	n, att, _ = should_notify_desktop(app, "ch1", true, false, false, false, "Ping", "", now_work, author_name = "Alice")
+	testing.expect(t, n && !att)
+	app.prefs.data.flash_on_mention = true
+
+	// 9. DND & Global Mute suppression (and Reminder bypasses DND but not Global Mute).
+	app.client_state.dnd_until = now_work.unix_ts + 3600
+	n, _, _ = should_notify_desktop(app, "ch1", true, true, false, false, "During DND", "", now_work, author_name = "Alice")
+	testing.expect(t, !n)
+	n, _, prev = should_notify_desktop(app, "ch1", false, true, false, false, "Call client", "", now_work, is_reminder = true)
+	testing.expect(t, n)
+	testing.expect_value(t, prev, "Call client")
+
+	app.muted_global = true
+	n, _, _ = should_notify_desktop(app, "ch1", false, true, false, false, "Call client", "", now_work, is_reminder = true)
+	testing.expect(t, !n)
+}
+
+@(test)
+test_notif_v2_exceptions_reset_and_test_notification :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	app := make_prefs_test_app()
+	defer destroy_prefs_test_app(app)
+
+	// Add 2 more channels and configure per-channel overrides.
+	append(&app.client_state.channels, protocol.Channel{id = "ch2", workspace_id = "ws1", kind = "public", name = "engineering"})
+	append(&app.client_state.channels, protocol.Channel{id = "ch3", workspace_id = "ws1", kind = "public", name = "random"})
+	app.client_state.notif_level_by_channel["ch1"] = "muted"
+	app.client_state.notif_level_by_channel["ch2"] = "all"
+	app.client_state.notif_level_by_channel["ch3"] = "mentions" // matches default Mentions_And_DMs -> NOT an exception
+
+	exs := collect_channel_notif_exceptions(app)
+	testing.expect_value(t, len(exs), 2)
+	testing.expect_value(t, exs[0].channel_id, "ch1")
+	testing.expect_value(t, exs[0].level, "muted")
+	testing.expect_value(t, exs[1].channel_id, "ch2")
+	testing.expect_value(t, exs[1].level, "all")
+
+	// Open Notifications → Schedule & Exceptions subtab and build canvas to bind exception row buttons.
+	open_preferences_modal(app, .Notifications)
+	testing.expect(t, on_handle(app, ID_PREFS_NOTIF_SUB_SCHEDULE, .Activate))
+	testing.expect_value(t, app.prefs.notif_subtab, Prefs_Notif_Subtab.Schedule)
+	_ = build_canvas(app)
+	testing.expect_value(t, app.prefs.notif_ex_count, 2)
+
+	// Click single-row reset button on first exception (#general · Muted).
+	prefs_test_free_jobs(app)
+	testing.expect(t, on_handle(app, ID_PREFS_NOTIF_EX_RESET_BASE, .Activate))
+	testing.expect_value(t, app.client_state.notif_level_by_channel["ch1"], "mentions")
+	testing.expect_value(t, len(app.jobs), 1)
+	testing.expect_value(t, app.jobs[0].kind, Net_Job_Kind.Set_Notif_Level)
+	testing.expect_value(t, app.jobs[0].str1, "ch1")
+	testing.expect_value(t, app.jobs[0].str2, "mentions")
+
+	// Remaining exception count is 1; Reset All clears it.
+	exs2 := collect_channel_notif_exceptions(app)
+	testing.expect_value(t, len(exs2), 1)
+	prefs_test_free_jobs(app)
+	testing.expect(t, on_handle(app, ID_PREFS_NOTIF_EX_RESET_ALL, .Activate))
+	testing.expect_value(t, app.client_state.notif_level_by_channel["ch2"], "mentions")
+	testing.expect_value(t, len(app.jobs), 1)
+	testing.expect_value(t, app.jobs[0].str1, "ch2")
+	testing.expect_value(t, len(collect_channel_notif_exceptions(app)), 0)
+
+	// Schedule controls & 30-min steppers.
+	testing.expect(t, on_handle(app, ID_PREFS_NOTIF_SCHED_TOGGLE, .Activate))
+	testing.expect(t, app.prefs.data.notif_schedule_enabled)
+	testing.expect(t, on_handle(app, ID_PREFS_NOTIF_SCHED_WEEKDAYS, .Activate))
+	testing.expect_value(t, app.prefs.data.notif_schedule_days, Prefs_Notif_Schedule_Days.Weekdays)
+	testing.expect(t, on_handle(app, ID_PREFS_NOTIF_SCHED_START_INC, .Activate))
+	testing.expect_value(t, app.prefs.data.notif_schedule_start_min, 8 * 60 + 30)
+	testing.expect(t, on_handle(app, ID_PREFS_NOTIF_SCHED_END_DEC, .Activate))
+	testing.expect_value(t, app.prefs.data.notif_schedule_end_min, 17 * 60 + 30)
+
+	// Switch back to General subtab: test keywords commit, toggles & Send Test Notification (preview ON & OFF).
+	testing.expect(t, on_handle(app, ID_PREFS_NOTIF_SUB_GENERAL, .Activate))
+	testing.expect(t, on_text_commit(app, ID_PREFS_NOTIF_KEYWORDS_FLD, "outage, deploy"))
+	testing.expect_value(t, app.prefs.data.notif_keywords, "outage, deploy")
+	testing.expect(t, on_handle(app, ID_PREFS_NOTIF_SOUND_TOGGLE, .Activate))
+	testing.expect(t, app.prefs.data.notif_mute_sounds)
+
+	testing.expect(t, on_handle(app, ID_PREFS_NOTIF_TEST_BTN, .Activate))
+	testing.expect_value(t, app.prefs.test_notif_seq, u64(1))
+	testing.expect(t, strings.contains(string(app.prefs.last_test_notif_buf[:app.prefs.last_test_notif_len]), "Test notification"))
+	testing.expect_value(t, app.status_banner, "Test notification sent")
+
+	testing.expect(t, on_handle(app, ID_PREFS_NOTIF_PREV_TOGGLE, .Activate))
+	testing.expect(t, !app.prefs.data.notif_include_preview)
+	testing.expect(t, on_handle(app, ID_PREFS_NOTIF_TEST_BTN, .Activate))
+	testing.expect_value(t, app.prefs.test_notif_seq, u64(2))
+	testing.expect_value(t, string(app.prefs.last_test_notif_buf[:app.prefs.last_test_notif_len]), "New message from Alice in #general")
+}
+
+@(test)
+test_notif_v2_all_subtabs_no_overlap_and_no_clipping :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	app := make_prefs_test_app()
+	defer destroy_prefs_test_app(app)
+
+	// Seed 4 overridden channels to exercise overflow caption too.
+	append(&app.client_state.channels, protocol.Channel{id = "ch2", workspace_id = "ws1", kind = "public", name = "engineering"})
+	append(&app.client_state.channels, protocol.Channel{id = "ch3", workspace_id = "ws1", kind = "public", name = "random"})
+	append(&app.client_state.channels, protocol.Channel{id = "ch4", workspace_id = "ws1", kind = "dm", name = "Maya Chen"})
+	app.client_state.notif_level_by_channel["ch1"] = "muted"
+	app.client_state.notif_level_by_channel["ch2"] = "all"
+	app.client_state.notif_level_by_channel["ch3"] = "muted"
+	app.client_state.notif_level_by_channel["ch4"] = "all"
+
+	open_preferences_modal(app, .Notifications)
+	prefs_set_keywords(app, "outage, invoice, deploy")
+
+	Scenario :: struct {
+		name:     string,
+		subtab:   Prefs_Notif_Subtab,
+		sched_on: bool,
+		with_ex:  bool,
+		light:    bool,
+	}
+	scenarios := [6]Scenario{
+		{"General Dark",                    .General,  false, true,  false},
+		{"General Light",                   .General,  false, true,  true},
+		{"Schedule ON + 4 Exceptions Dark", .Schedule, true,  true,  false},
+		{"Schedule ON + 4 Exceptions Light",.Schedule, true,  true,  true},
+		{"Schedule OFF + 4 Exceptions Dark",.Schedule, false, true,  false},
+		{"Schedule OFF + 0 Exceptions Dark",.Schedule, false, false, false},
+	}
+
+	for sc in scenarios {
+		app.prefs.notif_subtab = sc.subtab
+		app.prefs.data.notif_schedule_enabled = sc.sched_on
+		app.theme = awen_light_theme() if sc.light else awen_dark_theme()
+		if sc.with_ex {
+			app.client_state.notif_level_by_channel["ch1"] = "muted"
+			app.client_state.notif_level_by_channel["ch2"] = "all"
+			app.client_state.notif_level_by_channel["ch3"] = "muted"
+			app.client_state.notif_level_by_channel["ch4"] = "all"
+		} else {
+			app.client_state.notif_level_by_channel["ch1"] = "mentions"
+			app.client_state.notif_level_by_channel["ch2"] = "mentions"
+			app.client_state.notif_level_by_channel["ch3"] = "mentions"
+			app.client_state.notif_level_by_channel["ch4"] = "mentions"
+		}
+
+		canvas := build_canvas(app)
+		seen := make(map[dagda.Object_Id]bool, len(canvas.elements), context.temp_allocator)
+		modal_start := -1
+		card_bounds: dagda.Rect
+		for el, i in canvas.elements {
+			testing.expectf(t, !(el.info.id in seen), "%s: duplicate Object_Id %d (%s)", sc.name, el.info.id, el.info.role)
+			seen[el.info.id] = true
+			if el.info.id == ID_PREFS_SCRIM {
+				modal_start = i
+			}
+			if el.info.id == ID_PREFS_CARD {
+				card_bounds = el.bounds
+			}
+		}
+		testing.expect(t, modal_start >= 0)
+		testing.expect(t, card_bounds.width > 0 && card_bounds.height > 0)
+
+		modal_els := canvas.elements[modal_start:]
+		for bi := 0; bi < len(modal_els); bi += 1 {
+			el := modal_els[bi]
+			// Verify IDs stay within reserved Preferences range 4_200..4_499.
+			testing.expectf(
+				t,
+				el.info.id >= dagda.Object_Id(4_200) && el.info.id <= dagda.Object_Id(4_499),
+				"%s: out-of-range id %d (%s)", sc.name, el.info.id, el.info.role,
+			)
+			// Verify zero clipping outside the modal card (skip full-window scrim & backdrop buttons).
+			if el.info.id > ID_PREFS_CARD {
+				testing.expectf(
+					t,
+					el.bounds.x >= card_bounds.x &&
+					el.bounds.y >= card_bounds.y &&
+					el.bounds.x + el.bounds.width <= card_bounds.x + card_bounds.width + 0.5 &&
+					el.bounds.y + el.bounds.height <= card_bounds.y + card_bounds.height + 0.5,
+					"%s: element %s (%d) clips outside modal card (%v vs %v)",
+					sc.name, el.info.role, el.info.id, el.bounds, card_bounds,
+				)
+			}
+			if el.kind != .Button {
+				continue
+			}
+			for oi := 0; oi < len(modal_els); oi += 1 {
+				if oi == bi {
+					continue
+				}
+				o := modal_els[oi]
+				if o.kind == .Label {
+					testing.expectf(
+						t,
+						!prefs_rects_overlap(el.bounds, o.bounds),
+						"%s: Label %s (%d) overlaps Button %s (%d)",
+						sc.name, o.info.role, o.info.id, el.info.role, el.info.id,
+					)
+				}
+				if oi > bi && (o.kind == .Rectangle || o.kind == .Image || o.kind == .Label) {
+					testing.expectf(
+						t,
+						!prefs_rects_overlap(el.bounds, o.bounds),
+						"%s: %v %s (%d) drawn on top of Button %s (%d)",
+						sc.name, o.kind, o.info.role, o.info.id, el.info.role, el.info.id,
+					)
+				}
+			}
+		}
+	}
 }

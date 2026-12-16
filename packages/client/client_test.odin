@@ -1163,3 +1163,48 @@ test_status_dnd_and_reminders_rest_helpers :: proc(t: ^testing.T) {
 	testing.expect_value(t, del_err, "")
 	testing.expect(t, sync.atomic_load(&ms.got_delete))
 }
+
+@(test)
+test_state_notification_metadata_mentions_threads_jams :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	// Pure mention matching check (zero leaks).
+	testing.expect(t, client_body_mentions_actor_or_broadcast("Hey @ryan check this", "ryan"))
+	testing.expect(t, client_body_mentions_actor_or_broadcast("Heads up @HERE!", "ryan"))
+	testing.expect(t, client_body_mentions_actor_or_broadcast("Alert @channel", "ryan"))
+	testing.expect(t, !client_body_mentions_actor_or_broadcast("Email test@ryan.dev", "ryan"))
+	testing.expect(t, !client_body_mentions_actor_or_broadcast("Hello @ryansmith", "ryan"))
+
+	st: Client_State
+	state_init(&st)
+	defer state_destroy(&st)
+
+	st.me = protocol.Actor{id = "a_me", handle = "ryan", display_name = "Ryan"}
+	st.has_me = true
+	append(&st.actors, st.me)
+	append(&st.actors, protocol.Actor{id = "a_alice", handle = "alice", display_name = "Alice"})
+	append(&st.channels, protocol.Channel{id = "ch_gen", workspace_id = "ws1", kind = "public", name = "general"})
+	append(&st.channels, protocol.Channel{id = "ch_dm", workspace_id = "ws1", kind = "dm", name = "Alice"})
+
+	// 1. User posts root message, then Alice replies in thread -> notification_is_thread_reply == true.
+	state_apply_ws_frame(&st, `{"op":"event","event":{"seq":1,"id":"e1","workspace_id":"ws1","channel_id":"ch_gen","actor_id":"a_me","type":"message.created","payload_json":"{\"id\":\"m_root\",\"seq\":1,\"workspace_id\":\"ws1\",\"channel_id\":\"ch_gen\",\"author_id\":\"a_me\",\"body\":\"Starting thread\"}","created_at":1}}`)
+	state_apply_ws_frame(&st, `{"op":"event","event":{"seq":2,"id":"e2","workspace_id":"ws1","channel_id":"ch_gen","actor_id":"a_alice","type":"message.created","payload_json":"{\"id\":\"m_rep\",\"seq\":2,\"workspace_id\":\"ws1\",\"channel_id\":\"ch_gen\",\"thread_root_id\":\"m_root\",\"author_id\":\"a_alice\",\"body\":\"Great idea!\"}","created_at":2}}`)
+	testing.expect_value(t, st.notification_kind, Client_Notification_Kind.Thread_Reply)
+	testing.expect(t, st.notification_is_thread_reply)
+	testing.expect(t, !st.notification_is_dm)
+	testing.expect(t, !st.notification_is_mention)
+	testing.expect(t, !st.notification_is_jam)
+
+	// 2. DM message from Alice -> notification_is_dm == true.
+	state_apply_ws_frame(&st, `{"op":"event","event":{"seq":3,"id":"e3","workspace_id":"ws1","channel_id":"ch_dm","actor_id":"a_alice","type":"message.created","payload_json":"{\"id\":\"m_dm\",\"seq\":3,\"workspace_id\":\"ws1\",\"channel_id\":\"ch_dm\",\"author_id\":\"a_alice\",\"body\":\"Hi @ryan\"}","created_at":3}}`)
+	testing.expect_value(t, st.notification_kind, Client_Notification_Kind.Message)
+	testing.expect(t, st.notification_is_dm)
+	testing.expect(t, st.notification_is_mention)
+
+	// 3. jam.started from Alice -> notification_is_jam == true.
+	state_apply_ws_frame(&st, `{"op":"event","event":{"seq":4,"id":"e4","workspace_id":"ws1","channel_id":"ch_gen","actor_id":"a_alice","type":"jam.started","payload_json":"{\"id\":\"j1\",\"workspace_id\":\"ws1\",\"channel_id\":\"ch_gen\",\"title\":\"Morning Standup\",\"status\":\"active\",\"started_by\":\"a_alice\"}","created_at":4}}`)
+	testing.expect_value(t, st.notification_kind, Client_Notification_Kind.Jam_Started)
+	testing.expect(t, st.notification_is_jam)
+	testing.expect_value(t, st.notification_body, "Morning Standup")
+	testing.expect_value(t, st.notification_title, "Alice")
+}

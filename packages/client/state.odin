@@ -14,6 +14,13 @@ Typing_Entry :: struct {
 	expires_at: i64,
 }
 
+Client_Notification_Kind :: enum {
+	Message,
+	Thread_Reply,
+	Jam_Started,
+	Reminder,
+}
+
 // Thread-safe desktop client state store designed for 60fps UI loops (Dagda).
 // Mutated by REST loaders and the background WebSocket thread; `version` increments
 // on every mutation so the UI only re-lays out when data actually changes.
@@ -55,10 +62,16 @@ Client_State :: struct {
 	ws_status:                  WS_Status,
 	last_error:                 string,
 	// Latest incoming notification event for desktop OS toast delivery.
-	notification_seq:           u64,
-	notification_title:         string,
-	notification_body:          string,
-	notification_channel_id:    string,
+	notification_seq:             u64,
+	notification_kind:            Client_Notification_Kind,
+	notification_title:           string,
+	notification_body:            string,
+	notification_channel_id:      string,
+	notification_author_name:     string,
+	notification_is_dm:           bool,
+	notification_is_mention:      bool,
+	notification_is_thread_reply: bool,
+	notification_is_jam:          bool,
 }
 
 state_init :: proc(st: ^Client_State) {
@@ -795,6 +808,11 @@ state_apply_ws_frame :: proc(st: ^Client_State, raw_json: string) {
 				delete_key(&st.channel_unread_divider_seq, msg.channel_id)
 				bump_version_locked(st)
 			}
+			is_other := !st.has_me || msg.author_id != st.me.id
+			is_dm := channel_is_dm_locked(st, msg.channel_id)
+			is_mention := st.has_me && client_body_mentions_actor_or_broadcast(msg.body, st.me.handle)
+			thread_emitted_notif := false
+
 			if msg.thread_root_id != "" {
 				// Append to thread reply list & bump parent reply_count.
 				tlist, thas := st.thread_messages_by_root[msg.thread_root_id]
@@ -809,6 +827,7 @@ state_apply_ws_frame :: proc(st: ^Client_State, raw_json: string) {
 					}
 				}
 				if !tdup {
+					participated := user_participates_in_thread_locked(st, msg.channel_id, msg.thread_root_id)
 					append(&tlist, msg)
 					if !thas {
 						st.thread_messages_by_root[strings.clone(msg.thread_root_id)] = tlist
@@ -823,6 +842,20 @@ state_apply_ws_frame :: proc(st: ^Client_State, raw_json: string) {
 								break
 							}
 						}
+					}
+					if is_other && !msg.also_send_to_channel && st.notif_level_by_channel[msg.channel_id] != "muted" {
+						author_name := lookup_actor_name_locked(st, msg.author_id)
+						st.notification_seq += 1
+						st.notification_kind = .Thread_Reply
+						st.notification_title = strings.clone(author_name)
+						st.notification_author_name = st.notification_title
+						st.notification_body = strings.clone(msg.body)
+						st.notification_channel_id = strings.clone(msg.channel_id)
+						st.notification_is_dm = is_dm
+						st.notification_is_mention = is_mention
+						st.notification_is_thread_reply = participated
+						st.notification_is_jam = false
+						thread_emitted_notif = true
 					}
 					bump_version_locked(st)
 				}
@@ -846,7 +879,6 @@ state_apply_ws_frame :: proc(st: ^Client_State, raw_json: string) {
 					} else {
 						st.messages_by_channel[msg.channel_id] = list
 					}
-					is_other := !st.has_me || msg.author_id != st.me.id
 					if msg.channel_id != st.active_channel_id && is_other {
 						if msg.channel_id in st.unread_by_channel {
 							st.unread_by_channel[msg.channel_id] = st.unread_by_channel[msg.channel_id] + 1
@@ -854,18 +886,19 @@ state_apply_ws_frame :: proc(st: ^Client_State, raw_json: string) {
 							st.unread_by_channel[strings.clone(msg.channel_id)] = 1
 						}
 					}
-					if is_other && st.notif_level_by_channel[msg.channel_id] != "muted" {
-						author_name := msg.author_id
-						for a in st.actors {
-							if a.id == msg.author_id {
-								author_name = a.display_name if a.display_name != "" else a.handle
-								break
-							}
-						}
+					if !thread_emitted_notif && is_other && st.notif_level_by_channel[msg.channel_id] != "muted" {
+						author_name := lookup_actor_name_locked(st, msg.author_id)
+						participated := msg.thread_root_id != "" && user_participates_in_thread_locked(st, msg.channel_id, msg.thread_root_id)
 						st.notification_seq += 1
+						st.notification_kind = .Thread_Reply if msg.thread_root_id != "" else .Message
 						st.notification_title = strings.clone(author_name)
+						st.notification_author_name = st.notification_title
 						st.notification_body = strings.clone(msg.body)
 						st.notification_channel_id = strings.clone(msg.channel_id)
+						st.notification_is_dm = is_dm
+						st.notification_is_mention = is_mention
+						st.notification_is_thread_reply = participated
+						st.notification_is_jam = false
 					}
 					bump_version_locked(st)
 				}
@@ -1054,13 +1087,19 @@ state_apply_ws_frame :: proc(st: ^Client_State, raw_json: string) {
 					}
 				}
 				st.notification_seq += 1
+				st.notification_kind = .Reminder
 				if ch_name != "" {
 					st.notification_title = fmt.aprintf("⏰ Reminder · #%s", ch_name)
 				} else {
 					st.notification_title = strings.clone("⏰ Reminder")
 				}
+				st.notification_author_name = ""
 				st.notification_body = strings.clone(rem.text)
 				st.notification_channel_id = strings.clone(rem.channel_id)
+				st.notification_is_dm = false
+				st.notification_is_mention = true
+				st.notification_is_thread_reply = false
+				st.notification_is_jam = false
 				bump_version_locked(st)
 			}
 		}
@@ -1237,6 +1276,21 @@ state_apply_ws_frame :: proc(st: ^Client_State, raw_json: string) {
 		jam: protocol.Jam
 		if json.unmarshal(transmute([]byte)evt.payload_json, &jam) == nil {
 			st.active_jam_by_channel[strings.clone(jam.channel_id)] = jam
+			is_other := !st.has_me || (jam.started_by != "" && jam.started_by != st.me.id)
+			if is_other && st.notif_level_by_channel[jam.channel_id] != "muted" {
+				starter := lookup_actor_name_locked(st, jam.started_by) if jam.started_by != "" else "Jam"
+				body_txt := jam.title if jam.title != "" else "Started a new Jam"
+				st.notification_seq += 1
+				st.notification_kind = .Jam_Started
+				st.notification_title = strings.clone(starter)
+				st.notification_author_name = st.notification_title
+				st.notification_body = strings.clone(body_txt)
+				st.notification_channel_id = strings.clone(jam.channel_id)
+				st.notification_is_dm = channel_is_dm_locked(st, jam.channel_id)
+				st.notification_is_mention = false
+				st.notification_is_thread_reply = false
+				st.notification_is_jam = true
+			}
 			bump_version_locked(st)
 		}
 
@@ -1247,4 +1301,99 @@ state_apply_ws_frame :: proc(st: ^Client_State, raw_json: string) {
 			bump_version_locked(st)
 		}
 	}
+}
+
+@(private = "file")
+lookup_actor_name_locked :: proc(st: ^Client_State, actor_id: string) -> string {
+	for a in st.actors {
+		if a.id == actor_id {
+			return a.display_name if a.display_name != "" else a.handle
+		}
+	}
+	return actor_id
+}
+
+@(private = "file")
+channel_is_dm_locked :: proc(st: ^Client_State, channel_id: string) -> bool {
+	for ch in st.channels {
+		if ch.id == channel_id {
+			return ch.kind == "dm" || ch.kind == "group_dm"
+		}
+	}
+	return false
+}
+
+@(private = "file")
+user_participates_in_thread_locked :: proc(st: ^Client_State, channel_id, root_id: string) -> bool {
+	if !st.has_me || root_id == "" {
+		return false
+	}
+	if st.active_thread_root_id == root_id {
+		return true
+	}
+	if clist, chas := st.messages_by_channel[channel_id]; chas {
+		for cm in clist {
+			if cm.id == root_id {
+				if cm.author_id == st.me.id {
+					return true
+				}
+				break
+			}
+		}
+	}
+	if tlist, thas := st.thread_messages_by_root[root_id]; thas {
+		for tm in tlist {
+			if tm.author_id == st.me.id {
+				return true
+			}
+		}
+	}
+	for ts in st.threads {
+		if ts.root.id == root_id {
+			return true
+		}
+	}
+	return false
+}
+
+@(private = "file")
+is_mention_word_char :: proc(b: u8) -> bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '-' || b == '.'
+}
+
+@(private = "file")
+body_contains_at_token :: proc(lower_body, lower_token: string) -> bool {
+	if lower_body == "" || lower_token == "" {
+		return false
+	}
+	needle := fmt.tprintf("@%s", lower_token)
+	pos := 0
+	for pos <= len(lower_body) - len(needle) {
+		idx := strings.index(lower_body[pos:], needle)
+		if idx < 0 {
+			return false
+		}
+		abs := pos + idx
+		end := abs + len(needle)
+		left_ok := abs == 0 || !is_mention_word_char(lower_body[abs - 1])
+		right_ok := end >= len(lower_body) || !is_mention_word_char(lower_body[end])
+		if left_ok && right_ok {
+			return true
+		}
+		pos = abs + 1
+	}
+	return false
+}
+
+client_body_mentions_actor_or_broadcast :: proc(body, handle: string) -> bool {
+	if body == "" || strings.index_byte(body, '@') < 0 {
+		return false
+	}
+	lower_body := strings.to_lower(body, context.temp_allocator)
+	lower_handle := strings.to_lower(strings.trim_space(handle), context.temp_allocator)
+	return(
+		body_contains_at_token(lower_body, lower_handle) ||
+		body_contains_at_token(lower_body, "here") ||
+		body_contains_at_token(lower_body, "channel")
+	)
 }

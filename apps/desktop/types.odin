@@ -929,16 +929,16 @@ Desktop_App :: struct {
 	graphics:          [MAX_GRAPHICS]sdlhost.Graphic,
 	label_styles:      [MAX_LABEL_STYLES]dagda.Label_Style_Entry,
 	button_styles:     [MAX_BUTTON_STYLES]dagda.Button_Style_Entry,
-	// #36 (+1) + #32 (+2) + #33 (+3) + #34 (+3) editable fields
-	editable_targets:  [20]dagda.Object_Id,
+	// #36 (+1) + #32 (+2) + #33 (+3) + #34 (+3) + #45 (+1) editable fields
+	editable_targets:  [21]dagda.Object_Id,
 	multiline_targets: [2]dagda.Object_Id,
 	wrap_targets:      [MAX_WRAP]dagda.Object_Id,
 	selectable_targets:[MAX_SELECTABLE]dagda.Object_Id,
-	field_styles:      [20]dagda.Field_Style,
+	field_styles:      [21]dagda.Field_Style,
 	// #40 Unified Composer: per-field seamless transparent styling for ID_COMPOSER_FIELD
 	composer_field_colors: [1]sdlhost.Field_Editing_Colors,
 	masked_fields:     [1]dagda.Masked_Field,
-	placeholders:      [20]sdlhost.Text_Placeholder,
+	placeholders:      [21]sdlhost.Text_Placeholder,
 	text_links:        [MAX_TEXT_LINKS]dagda.Text_Link,
 	styled_texts:      [MAX_STYLED_TEXTS]dagda.Styled_Text_Entry,
 	// Hover Pill + #41/#42 Header & Responsive (popovers[5] = narrow header overflow menu)

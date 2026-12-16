@@ -124,20 +124,38 @@ ID_PREFS_ENTER_ROW_BG     :: dagda.Object_Id(4_320)
 ID_PREFS_ENTER_ROW_LBL    :: dagda.Object_Id(4_321)
 ID_PREFS_ENTER_TOGGLE     :: dagda.Object_Id(4_322)
 
-// Tab 3: Notifications (4_350 .. 4_379)
-ID_PREFS_NOTIF_HDR        :: dagda.Object_Id(4_350)
-ID_PREFS_MUTE_ROW_BG      :: dagda.Object_Id(4_351)
-ID_PREFS_MUTE_ROW_LBL     :: dagda.Object_Id(4_352)
-ID_PREFS_MUTE_ROW_SUB     :: dagda.Object_Id(4_353)
-ID_PREFS_MUTE_TOGGLE      :: dagda.Object_Id(4_354)
-ID_PREFS_FLASH_ROW_BG     :: dagda.Object_Id(4_355)
-ID_PREFS_FLASH_ROW_LBL    :: dagda.Object_Id(4_356)
-ID_PREFS_FLASH_ROW_SUB    :: dagda.Object_Id(4_357)
-ID_PREFS_FLASH_TOGGLE     :: dagda.Object_Id(4_358)
-ID_PREFS_DND_HDR          :: dagda.Object_Id(4_359)
-ID_PREFS_DND_CARD         :: dagda.Object_Id(4_360)
-ID_PREFS_DND_DESC         :: dagda.Object_Id(4_361)
-ID_PREFS_OPEN_STATUS_BTN  :: dagda.Object_Id(4_362)
+// Tab 3: Notifications (4_350 .. 4_379 and 4_440 .. 4_499)
+ID_PREFS_NOTIF_HDR             :: dagda.Object_Id(4_350)
+ID_PREFS_MUTE_ROW_BG           :: dagda.Object_Id(4_351)
+ID_PREFS_MUTE_ROW_LBL          :: dagda.Object_Id(4_352)
+ID_PREFS_MUTE_ROW_SUB          :: dagda.Object_Id(4_353)
+ID_PREFS_MUTE_TOGGLE           :: dagda.Object_Id(4_354)
+ID_PREFS_FLASH_ROW_BG          :: dagda.Object_Id(4_355)
+ID_PREFS_FLASH_ROW_LBL         :: dagda.Object_Id(4_356)
+ID_PREFS_FLASH_ROW_SUB         :: dagda.Object_Id(4_357)
+ID_PREFS_FLASH_TOGGLE          :: dagda.Object_Id(4_358)
+ID_PREFS_DND_HDR               :: dagda.Object_Id(4_359)
+ID_PREFS_DND_CARD              :: dagda.Object_Id(4_360)
+ID_PREFS_DND_DESC              :: dagda.Object_Id(4_361)
+ID_PREFS_OPEN_STATUS_BTN       :: dagda.Object_Id(4_362)
+// #45 Notifications Preferences v2 (4_363 .. 4_379)
+ID_PREFS_NOTIF_SUB_GENERAL     :: dagda.Object_Id(4_363)
+ID_PREFS_NOTIF_SUB_SCHEDULE    :: dagda.Object_Id(4_364)
+ID_PREFS_NOTIF_RULE_ALL        :: dagda.Object_Id(4_365)
+ID_PREFS_NOTIF_RULE_MENTIONS   :: dagda.Object_Id(4_366)
+ID_PREFS_NOTIF_RULE_NOTHING    :: dagda.Object_Id(4_367)
+ID_PREFS_NOTIF_THREAD_BG       :: dagda.Object_Id(4_368)
+ID_PREFS_NOTIF_THREAD_LBL      :: dagda.Object_Id(4_369)
+ID_PREFS_NOTIF_THREAD_TOGGLE   :: dagda.Object_Id(4_370)
+ID_PREFS_NOTIF_JAM_BG          :: dagda.Object_Id(4_371)
+ID_PREFS_NOTIF_JAM_LBL         :: dagda.Object_Id(4_372)
+ID_PREFS_NOTIF_JAM_TOGGLE      :: dagda.Object_Id(4_373)
+ID_PREFS_NOTIF_KW_HDR          :: dagda.Object_Id(4_374)
+ID_PREFS_NOTIF_KEYWORDS_FLD    :: dagda.Object_Id(4_375)
+ID_PREFS_NOTIF_KW_HINT         :: dagda.Object_Id(4_376)
+ID_PREFS_NOTIF_DELIV_HDR       :: dagda.Object_Id(4_377)
+ID_PREFS_NOTIF_PREV_BG         :: dagda.Object_Id(4_378)
+ID_PREFS_NOTIF_PREV_LBL        :: dagda.Object_Id(4_379)
 
 // Tab 4: Mark as Read (4_380 .. 4_419)
 ID_PREFS_READ_HDR         :: dagda.Object_Id(4_380)
@@ -164,6 +182,40 @@ ID_PREFS_INFO_CFG_VAL     :: dagda.Object_Id(4_430)
 ID_PREFS_ADV_ACT_HDR      :: dagda.Object_Id(4_431)
 ID_PREFS_RESET_BTN        :: dagda.Object_Id(4_432)
 ID_PREFS_SIGNOUT_BTN      :: dagda.Object_Id(4_433)
+
+// #45 Notifications Preferences v2 continued (4_440 .. 4_499)
+ID_PREFS_NOTIF_PREV_TOGGLE     :: dagda.Object_Id(4_440)
+ID_PREFS_NOTIF_SOUND_BG        :: dagda.Object_Id(4_441)
+ID_PREFS_NOTIF_SOUND_LBL       :: dagda.Object_Id(4_442)
+ID_PREFS_NOTIF_SOUND_TOGGLE    :: dagda.Object_Id(4_443)
+ID_PREFS_NOTIF_TEST_BTN        :: dagda.Object_Id(4_444)
+ID_PREFS_NOTIF_SCHED_HDR       :: dagda.Object_Id(4_445)
+ID_PREFS_NOTIF_SCHED_BG        :: dagda.Object_Id(4_446)
+ID_PREFS_NOTIF_SCHED_LBL       :: dagda.Object_Id(4_447)
+ID_PREFS_NOTIF_SCHED_TOGGLE    :: dagda.Object_Id(4_448)
+ID_PREFS_NOTIF_SCHED_CARD      :: dagda.Object_Id(4_449)
+ID_PREFS_NOTIF_SCHED_HINT      :: dagda.Object_Id(4_450)
+ID_PREFS_NOTIF_SCHED_DAYS_LBL  :: dagda.Object_Id(4_451)
+ID_PREFS_NOTIF_SCHED_EVERYDAY  :: dagda.Object_Id(4_452)
+ID_PREFS_NOTIF_SCHED_WEEKDAYS  :: dagda.Object_Id(4_453)
+ID_PREFS_NOTIF_SCHED_HOURS_LBL :: dagda.Object_Id(4_454)
+ID_PREFS_NOTIF_SCHED_START_DEC :: dagda.Object_Id(4_455)
+ID_PREFS_NOTIF_SCHED_START_VAL :: dagda.Object_Id(4_456)
+ID_PREFS_NOTIF_SCHED_START_INC :: dagda.Object_Id(4_457)
+ID_PREFS_NOTIF_SCHED_TO_LBL    :: dagda.Object_Id(4_458)
+ID_PREFS_NOTIF_SCHED_END_DEC   :: dagda.Object_Id(4_459)
+ID_PREFS_NOTIF_SCHED_END_VAL   :: dagda.Object_Id(4_460)
+ID_PREFS_NOTIF_SCHED_END_INC   :: dagda.Object_Id(4_461)
+ID_PREFS_NOTIF_EX_HDR          :: dagda.Object_Id(4_462)
+ID_PREFS_NOTIF_EX_RESET_ALL    :: dagda.Object_Id(4_463)
+ID_PREFS_NOTIF_EX_EMPTY_CARD   :: dagda.Object_Id(4_464)
+ID_PREFS_NOTIF_EX_EMPTY_LBL    :: dagda.Object_Id(4_465)
+ID_PREFS_NOTIF_EX_MORE_LBL     :: dagda.Object_Id(4_466)
+ID_PREFS_NOTIF_EX_BG_BASE      :: dagda.Object_Id(4_470) // 4_470..4_475 (6 rows)
+ID_PREFS_NOTIF_EX_LBL_BASE     :: dagda.Object_Id(4_478) // 4_478..4_483 (6 rows)
+ID_PREFS_NOTIF_EX_RESET_BASE   :: dagda.Object_Id(4_486) // 4_486..4_491 (6 rows)
+
+MAX_PREFS_NOTIF_EX_ROWS :: 6
 
 // ============================================================================
 // Data Types & Defaults
@@ -203,58 +255,129 @@ Prefs_Read_Behavior :: enum {
 	Manual_Esc,
 }
 
-Preferences :: struct {
-	theme_mode:          Prefs_Theme_Mode,
-	density:             Prefs_Density,
-	show_fmt_toolbar:    bool,
-	show_menu_bar:       bool,
-	name_display:        Prefs_Name_Display,
-	time_format:         Prefs_Time_Format,
-	show_image_previews: bool,
-	show_link_previews:  bool,
-	enter_sends_message: bool,
-	mute_all_notifs:     bool,
-	flash_on_mention:    bool,
-	read_behavior:       Prefs_Read_Behavior,
-	close_to_tray:       bool,
+// #45 Notifications Preferences v2
+Prefs_Notif_Rule :: enum {
+	All,
+	Mentions_And_DMs,
+	Nothing,
 }
 
+Prefs_Notif_Schedule_Days :: enum {
+	Every_Day,
+	Weekdays,
+}
+
+Prefs_Notif_Subtab :: enum {
+	General,
+	Schedule,
+}
+
+Local_Clock :: struct {
+	unix_ts: i64,
+	wday:    int, // 0=Sun, 1=Mon..5=Fri, 6=Sat
+	hour:    int, // 0..23
+	minute:  int, // 0..59
+}
+
+Channel_Notif_Exception :: struct {
+	channel_id:   string,
+	channel_name: string,
+	channel_kind: string,
+	level:        string,
+}
+
+Preferences :: struct {
+	theme_mode:               Prefs_Theme_Mode,
+	density:                  Prefs_Density,
+	show_fmt_toolbar:         bool,
+	show_menu_bar:            bool,
+	name_display:             Prefs_Name_Display,
+	time_format:              Prefs_Time_Format,
+	show_image_previews:      bool,
+	show_link_previews:       bool,
+	enter_sends_message:      bool,
+	mute_all_notifs:          bool,
+	flash_on_mention:         bool,
+	// #45 Notifications Preferences v2
+	notif_default_rule:       Prefs_Notif_Rule,
+	notif_thread_replies:     bool,
+	notif_new_jams:           bool,
+	notif_keywords:           string,
+	notif_include_preview:    bool,
+	notif_mute_sounds:        bool,
+	notif_schedule_enabled:   bool,
+	notif_schedule_days:      Prefs_Notif_Schedule_Days,
+	notif_schedule_start_min: int, // minutes since midnight (0..1410, 30-min steps)
+	notif_schedule_end_min:   int, // minutes since midnight (0..1410, 30-min steps)
+	read_behavior:            Prefs_Read_Behavior,
+	close_to_tray:            bool,
+}
+
+User_Preferences :: Preferences
+
 Prefs_State :: struct {
-	initialized:         bool,
-	open:                bool,
-	tab:                 Prefs_Tab,
-	data:                Preferences,
-	persist_disabled:    bool,
-	path_override:       string,
+	initialized:             bool,
+	open:                    bool,
+	tab:                     Prefs_Tab,
+	notif_subtab:            Prefs_Notif_Subtab,
+	data:                    Preferences,
+	persist_disabled:        bool,
+	path_override:           string,
+
+	// Stable backing buffer for editable comma-separated notification keywords.
+	keywords_buf:            [256]u8,
 
 	// Per-frame formatted string buffers for Preferences modal & mention handles.
-	server_info_buf:     [192]u8,
-	config_path_buf:     [256]u8,
-	prev_t1_buf:         [24]u8,
-	prev_t2_buf:         [24]u8,
-	prev_t3_buf:         [24]u8,
-	prev_msg_auth_buf:   [64]u8,
-	prev_msg_time_buf:   [24]u8,
-	prev_msg_body_buf:   [128]u8,
-	mention_handle_bufs: [64][64]u8,
-	mention_handle_n:    int,
+	server_info_buf:         [192]u8,
+	config_path_buf:         [256]u8,
+	prev_t1_buf:             [24]u8,
+	prev_t2_buf:             [24]u8,
+	prev_t3_buf:             [24]u8,
+	prev_msg_auth_buf:       [64]u8,
+	prev_msg_time_buf:       [24]u8,
+	prev_msg_body_buf:       [128]u8,
+	mention_handle_bufs:     [64][64]u8,
+	mention_handle_n:        int,
+
+	// #45 Notifications Preferences v2 buffers & test notification tracking.
+	notif_sub_sched_buf:     [40]u8,
+	sched_start_buf:         [16]u8,
+	sched_end_buf:           [16]u8,
+	notif_ex_count:          int,
+	notif_ex_ch_ids:         [MAX_PREFS_NOTIF_EX_ROWS][96]u8,
+	notif_ex_ch_lens:        [MAX_PREFS_NOTIF_EX_ROWS]int,
+	notif_ex_lbl_bufs:       [MAX_PREFS_NOTIF_EX_ROWS][128]u8,
+	notif_ex_more_buf:       [48]u8,
+	test_notif_seq:          u64,
+	last_test_notif_buf:     [160]u8,
+	last_test_notif_len:     int,
 }
 
 default_preferences :: proc() -> Preferences {
 	return {
-		theme_mode          = .System,
-		density             = .Clean,
-		show_fmt_toolbar    = true,
-		show_menu_bar       = ODIN_OS == .Darwin,
-		name_display        = .Display_Name,
-		time_format         = .Hour_12,
-		show_image_previews = true,
-		show_link_previews  = true,
-		enter_sends_message = true,
-		mute_all_notifs     = false,
-		flash_on_mention    = true,
-		read_behavior       = .Immediate,
-		close_to_tray       = true,
+		theme_mode               = .System,
+		density                  = .Clean,
+		show_fmt_toolbar         = true,
+		show_menu_bar            = ODIN_OS == .Darwin,
+		name_display             = .Display_Name,
+		time_format              = .Hour_12,
+		show_image_previews      = true,
+		show_link_previews       = true,
+		enter_sends_message      = true,
+		mute_all_notifs          = false,
+		flash_on_mention         = true,
+		notif_default_rule       = .Mentions_And_DMs,
+		notif_thread_replies     = true,
+		notif_new_jams           = true,
+		notif_keywords           = "",
+		notif_include_preview    = true,
+		notif_mute_sounds        = false,
+		notif_schedule_enabled   = false,
+		notif_schedule_days      = .Every_Day,
+		notif_schedule_start_min = 8 * 60,  // 8:00 AM / 08:00
+		notif_schedule_end_min   = 18 * 60, // 6:00 PM / 18:00
+		read_behavior            = .Immediate,
+		close_to_tray            = true,
 	}
 }
 
@@ -263,6 +386,8 @@ init_preferences :: proc(app: ^Desktop_App) {
 	app.prefs.initialized = true
 	app.prefs.open = false
 	app.prefs.tab = .Appearance
+	app.prefs.notif_subtab = .General
+	app.prefs.notif_ex_count = 0
 	when ODIN_TEST {
 		app.prefs.persist_disabled = true
 	}
@@ -309,6 +434,45 @@ prefs_flash_on_mention :: proc(app: ^Desktop_App) -> bool {
 	return !app.prefs.initialized || app.prefs.data.flash_on_mention
 }
 
+prefs_notif_default_rule :: proc(app: ^Desktop_App) -> Prefs_Notif_Rule {
+	if !app.prefs.initialized {
+		return .Mentions_And_DMs
+	}
+	return app.prefs.data.notif_default_rule
+}
+
+prefs_notif_thread_replies :: proc(app: ^Desktop_App) -> bool {
+	return !app.prefs.initialized || app.prefs.data.notif_thread_replies
+}
+
+prefs_notif_new_jams :: proc(app: ^Desktop_App) -> bool {
+	return !app.prefs.initialized || app.prefs.data.notif_new_jams
+}
+
+prefs_notif_include_preview :: proc(app: ^Desktop_App) -> bool {
+	return !app.prefs.initialized || app.prefs.data.notif_include_preview
+}
+
+prefs_notif_mute_sounds :: proc(app: ^Desktop_App) -> bool {
+	return app.prefs.initialized && app.prefs.data.notif_mute_sounds
+}
+
+prefs_notif_keywords :: proc(app: ^Desktop_App) -> string {
+	if !app.prefs.initialized {
+		return ""
+	}
+	return app.prefs.data.notif_keywords
+}
+
+prefs_set_keywords :: proc(app: ^Desktop_App, raw: string) {
+	n := min(len(raw), len(app.prefs.keywords_buf))
+	if n > 0 {
+		copy(app.prefs.keywords_buf[:n], raw[:n])
+	}
+	app.prefs.data.notif_keywords = string(app.prefs.keywords_buf[:n])
+	app.prefs.initialized = true
+}
+
 // Formats an actor's name according to the user's Display names vs @handles preference.
 format_actor_label_for_prefs :: proc(
 	mode: Prefs_Name_Display,
@@ -346,25 +510,403 @@ format_clock_hm :: proc(buf: []u8, hour, minute: int, time_fmt: Prefs_Time_Forma
 	return fmt.bprintf(buf, "%d:%02d %s", h12, m, ampm)
 }
 
-// Converts Unix seconds to local (hour, minute) using POSIX localtime_r on Unix/macOS.
-local_hm_from_unix :: proc(ts: i64) -> (hour, minute: int, ok: bool) {
+// Converts Unix seconds to local (wday, hour, minute) using POSIX localtime_r on Unix/macOS.
+// wday follows POSIX tm_wday: 0=Sun, 1=Mon, ..., 5=Fri, 6=Sat.
+local_wday_hm_from_unix :: proc(ts: i64) -> (wday, hour, minute: int, ok: bool) {
 	if ts <= 0 {
-		return 0, 0, false
+		return 0, 0, 0, false
 	}
 	when ODIN_OS != .Windows {
 		tt := libc.time_t(ts)
 		tm_out: libc.tm
 		if localtime_r(&tt, &tm_out) != nil {
-			return int(tm_out.tm_hour), int(tm_out.tm_min), true
+			return int(tm_out.tm_wday), int(tm_out.tm_hour), int(tm_out.tm_min), true
 		}
 	} else {
 		tt := libc.time_t(ts)
 		if tm_ptr := libc.localtime(&tt); tm_ptr != nil {
-			return int(tm_ptr.tm_hour), int(tm_ptr.tm_min), true
+			return int(tm_ptr.tm_wday), int(tm_ptr.tm_hour), int(tm_ptr.tm_min), true
 		}
 	}
-	h, m, _ := time.clock_from_time(time.unix(ts, 0))
-	return h, m, true
+	t_utc := time.unix(ts, 0)
+	h, m, _ := time.clock_from_time(t_utc)
+	wd := int(time.weekday(t_utc))
+	return wd, h, m, true
+}
+
+current_local_clock :: proc(ts: i64 = 0) -> Local_Clock {
+	now_ts := ts if ts > 0 else protocol.now_unix()
+	wday, h, m, _ := local_wday_hm_from_unix(now_ts)
+	return {unix_ts = now_ts, wday = wday, hour = h, minute = m}
+}
+
+// Converts Unix seconds to local (hour, minute) using POSIX localtime_r on Unix/macOS.
+local_hm_from_unix :: proc(ts: i64) -> (hour, minute: int, ok: bool) {
+	_, h, m, valid := local_wday_hm_from_unix(ts)
+	return h, m, valid
+}
+
+// ============================================================================
+// #45 Notifications Preferences v2: Keywords, Schedule, Exceptions & Decision Engine
+// ============================================================================
+
+@(private = "file")
+ascii_lower_byte :: proc(b: u8) -> u8 {
+	if b >= 'A' && b <= 'Z' {
+		return b + ('a' - 'A')
+	}
+	return b
+}
+
+@(private = "file")
+is_keyword_word_char :: proc(b: u8) -> bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
+}
+
+// Pure case-insensitive, word-boundary-aware CSV keyword matcher (zero allocations).
+message_matches_keywords :: proc(body, keywords_csv: string) -> bool {
+	if len(body) == 0 || len(keywords_csv) == 0 {
+		return false
+	}
+	p := 0
+	for p <= len(keywords_csv) {
+		comma := strings.index_byte(keywords_csv[p:], ',')
+		tok := keywords_csv[p:] if comma < 0 else keywords_csv[p:p + comma]
+		kw := strings.trim_space(tok)
+		if len(kw) > 0 && len(kw) <= len(body) {
+			need_left := is_keyword_word_char(kw[0])
+			need_right := is_keyword_word_char(kw[len(kw) - 1])
+			limit := len(body) - len(kw)
+			for i := 0; i <= limit; i += 1 {
+				matched := true
+				for j := 0; j < len(kw); j += 1 {
+					if ascii_lower_byte(body[i + j]) != ascii_lower_byte(kw[j]) {
+						matched = false
+						break
+					}
+				}
+				if !matched {
+					continue
+				}
+				left_ok := !need_left || i == 0 || !is_keyword_word_char(body[i - 1])
+				right_ok := !need_right || (i + len(kw)) >= len(body) || !is_keyword_word_char(body[i + len(kw)])
+				if left_ok && right_ok {
+					return true
+				}
+			}
+		}
+		if comma < 0 {
+			break
+		}
+		p += comma + 1
+	}
+	return false
+}
+
+// Pure schedule check using local weekday (0=Sun, 1=Mon..5=Fri, 6=Sat) and local HH:MM.
+// Handles both daytime windows (e.g. 08:00..18:00) and overnight wraparound (e.g. 22:00..06:00).
+is_within_notification_schedule :: proc(p: User_Preferences, local_wday, local_hour, local_min: int) -> bool {
+	if !p.notif_schedule_enabled {
+		return true
+	}
+	if p.notif_schedule_days == .Weekdays {
+		if local_wday < 1 || local_wday > 5 {
+			return false
+		}
+	}
+	now_min := clamp(local_hour, 0, 23) * 60 + clamp(local_min, 0, 59)
+	start := clamp(p.notif_schedule_start_min, 0, 1439)
+	end := clamp(p.notif_schedule_end_min, 0, 1439)
+	if start == end {
+		return true
+	}
+	if start < end {
+		return now_min >= start && now_min < end
+	}
+	// Overnight wraparound window (e.g. 22:00 .. 06:00)
+	return now_min >= start || now_min < end
+}
+
+default_channel_notif_level :: proc(rule: Prefs_Notif_Rule) -> string {
+	switch rule {
+	case .All:              return "all"
+	case .Mentions_And_DMs: return "mentions"
+	case .Nothing:          return "muted"
+	}
+	return "mentions"
+}
+
+is_channel_notif_exception :: proc(level: string, rule: Prefs_Notif_Rule) -> bool {
+	if level == "" {
+		return false
+	}
+	return level != default_channel_notif_level(rule)
+}
+
+channel_notif_level_short_label :: proc(level: string) -> string {
+	switch level {
+	case "all":      return "All messages"
+	case "mentions": return "Mentions only"
+	case "muted":    return "Muted"
+	}
+	return level
+}
+
+// Collects all channels that currently have a non-default override in notif_level_by_channel.
+collect_channel_notif_exceptions :: proc(
+	app: ^Desktop_App,
+	allocator := context.temp_allocator,
+) -> []Channel_Notif_Exception {
+	rule := prefs_notif_default_rule(app)
+	out := make([dynamic]Channel_Notif_Exception, 0, 8, allocator)
+	sync.mutex_lock(&app.client_state.mu)
+	defer sync.mutex_unlock(&app.client_state.mu)
+	for ch in app.client_state.channels {
+		lvl, has := app.client_state.notif_level_by_channel[ch.id]
+		if !has || !is_channel_notif_exception(lvl, rule) {
+			continue
+		}
+		append(&out, Channel_Notif_Exception{
+			channel_id   = strings.clone(ch.id, allocator),
+			channel_name = strings.clone(ch.name, allocator),
+			channel_kind = strings.clone(ch.kind, allocator),
+			level        = strings.clone(lvl, allocator),
+		})
+	}
+	return out[:]
+}
+
+// Resets a single overridden channel back to the server level matching the user's default rule.
+reset_channel_notif_exception :: proc(app: ^Desktop_App, channel_id: string) -> bool {
+	if channel_id == "" {
+		return false
+	}
+	def_lvl := default_channel_notif_level(prefs_notif_default_rule(app))
+	changed := false
+	sync.mutex_lock(&app.client_state.mu)
+	if cur, has := app.client_state.notif_level_by_channel[channel_id]; has && cur != def_lvl {
+		app.client_state.notif_level_by_channel[channel_id] = def_lvl
+		changed = true
+	}
+	sync.mutex_unlock(&app.client_state.mu)
+	if !changed {
+		return false
+	}
+	enqueue_job(app, {kind = .Set_Notif_Level, str1 = channel_id, str2 = def_lvl})
+	return true
+}
+
+// Resets all overridden channels back to default and returns how many were reset.
+reset_all_channel_notif_exceptions :: proc(app: ^Desktop_App) -> int {
+	exs := collect_channel_notif_exceptions(app, context.temp_allocator)
+	count := 0
+	for ex in exs {
+		if reset_channel_notif_exception(app, ex.channel_id) {
+			count += 1
+		}
+	}
+	if count > 0 {
+		set_status_banner(app, "Reset %d channel notification %s", count, "override" if count == 1 else "overrides")
+	}
+	return count
+}
+
+// Master desktop notification decision engine.
+// Enforces global mute, DND, quiet hours schedule, channel overrides, default rule,
+// thread replies toggle, new Jams toggle, CSV keywords, preview privacy, and flash attention.
+should_notify_desktop :: proc(
+	app: ^Desktop_App,
+	ch_id: string,
+	is_dm: bool,
+	is_mention: bool,
+	is_thread_reply: bool,
+	is_jam: bool,
+	msg_body: string,
+	channel_override: string,
+	now_local: Local_Clock,
+	author_name := "",
+	channel_name := "",
+	is_reminder := false,
+	allocator := context.temp_allocator,
+) -> (
+	notify: bool,
+	attention: bool,
+	preview_text: string,
+) {
+	p := app.prefs.data if app.prefs.initialized else default_preferences()
+
+	// 1. Global mute always suppresses everything.
+	if app.muted_global || p.mute_all_notifs {
+		return false, false, ""
+	}
+
+	// 2. Reminders bypass DND / quiet hours / channel mute.
+	if is_reminder {
+		prev := msg_body if p.notif_include_preview else "You have a reminder"
+		return true, prefs_flash_on_mention(app), strings.clone(prev, allocator)
+	}
+
+	// Snapshot DND and channel name (if not passed) under lock.
+	dnd_until: i64 = 0
+	ch_lbl := channel_name
+	sync.mutex_lock(&app.client_state.mu)
+	dnd_until = app.client_state.dnd_until
+	if app.client_state.me.dnd_until > dnd_until {
+		dnd_until = app.client_state.me.dnd_until
+	}
+	if ch_lbl == "" && ch_id != "" {
+		for ch in app.client_state.channels {
+			if ch.id == ch_id {
+				ch_lbl = strings.clone(ch.name, allocator)
+				break
+			}
+		}
+	}
+	sync.mutex_unlock(&app.client_state.mu)
+
+	// 3. Do Not Disturb suppresses notifications while active.
+	if dnd_until > 0 && dnd_until > now_local.unix_ts {
+		return false, false, ""
+	}
+
+	// 4. Notification schedule (quiet hours) suppresses outside working window.
+	if !is_within_notification_schedule(p, now_local.wday, now_local.hour, now_local.minute) {
+		return false, false, ""
+	}
+
+	// 5. Per-channel override: "muted" always silences the channel.
+	ov := strings.to_lower(strings.trim_space(channel_override), context.temp_allocator)
+	if ov == "muted" {
+		return false, false, ""
+	}
+
+	// 6. Rule matching (Jams, Thread replies, Channel override, Default rule, Keywords).
+	kw_match := !is_jam && message_matches_keywords(msg_body, p.notif_keywords)
+	effective_mention := is_mention || kw_match
+	triggered := false
+
+	if is_jam {
+		if p.notif_new_jams {
+			if ov == "all" || (ov == "" && p.notif_default_rule != .Nothing) {
+				triggered = true
+			}
+		}
+	} else {
+		if effective_mention || is_dm {
+			// Mentions, keyword matches, and DMs trigger under All or Mentions_And_DMs (or explicit channel override).
+			if ov == "all" || ov == "mentions" {
+				triggered = true
+			} else if ov == "" && p.notif_default_rule != .Nothing {
+				triggered = true
+			}
+		}
+		if !triggered && is_thread_reply && p.notif_thread_replies {
+			if ov != "" || p.notif_default_rule != .Nothing {
+				triggered = true
+			}
+		}
+		if !triggered {
+			if ov == "all" {
+				triggered = true
+			} else if ov == "" && p.notif_default_rule == .All {
+				triggered = true
+			}
+		}
+	}
+
+	if !triggered {
+		return false, false, ""
+	}
+
+	// 7. Message preview privacy redaction.
+	if p.notif_include_preview {
+		if is_jam && msg_body == "" {
+			preview_text = strings.clone("Started a new Jam", allocator)
+		} else {
+			preview_text = strings.clone(msg_body, allocator)
+		}
+	} else {
+		if is_jam {
+			if ch_lbl != "" {
+				preview_text = fmt.aprintf("New Jam started in #%s", ch_lbl, allocator = allocator)
+			} else {
+				preview_text = strings.clone("New Jam started", allocator)
+			}
+		} else if is_dm {
+			if author_name != "" {
+				preview_text = fmt.aprintf("New direct message from %s", author_name, allocator = allocator)
+			} else {
+				preview_text = strings.clone("New direct message", allocator)
+			}
+		} else if is_thread_reply {
+			if author_name != "" && ch_lbl != "" {
+				preview_text = fmt.aprintf("New thread reply from %s in #%s", author_name, ch_lbl, allocator = allocator)
+			} else if author_name != "" {
+				preview_text = fmt.aprintf("New thread reply from %s", author_name, allocator = allocator)
+			} else {
+				preview_text = strings.clone("New thread reply", allocator)
+			}
+		} else {
+			if author_name != "" && ch_lbl != "" {
+				preview_text = fmt.aprintf("New message from %s in #%s", author_name, ch_lbl, allocator = allocator)
+			} else if author_name != "" {
+				preview_text = fmt.aprintf("New message from %s", author_name, allocator = allocator)
+			} else {
+				preview_text = strings.clone("New message", allocator)
+			}
+		}
+	}
+
+	return true, prefs_flash_on_mention(app), preview_text
+}
+
+// Immediately posts a test desktop notification honoring the preview privacy toggle.
+send_test_notification :: proc(app: ^Desktop_App) -> (title, body: string) {
+	title = "Awen"
+	if prefs_notif_include_preview(app) {
+		body = "Alice in #general: Test notification — your Awen alerts are working!"
+	} else {
+		body = "New message from Alice in #general"
+	}
+	app.prefs.test_notif_seq += 1
+	n := min(len(body), len(app.prefs.last_test_notif_buf))
+	copy(app.prefs.last_test_notif_buf[:n], body[:n])
+	app.prefs.last_test_notif_len = n
+	nid := fmt.tprintf("awen-test-%d", app.prefs.test_notif_seq)
+	_ = sdlhost.post_notification({
+		id    = nid,
+		title = title,
+		body  = body,
+	})
+	if prefs_flash_on_mention(app) {
+		_ = sdlhost.request_attention(.Briefly)
+	}
+	set_status_banner(app, "Test notification sent")
+	return title, body
+}
+
+handle_preferences_text_before_commit :: proc(
+	app: ^Desktop_App,
+	prop: sdlhost.Text_Edit_Proposal,
+) -> (
+	dec: sdlhost.Text_Edit_Decision,
+	handled: bool,
+) {
+	if prop.field_id == ID_PREFS_NOTIF_KEYWORDS_FLD && prop.source == .Return {
+		prefs_set_keywords(app, prop.current_text)
+		_ = save_preferences_to_disk(app)
+		return {kind = .Refuse}, true
+	}
+	return {}, false
+}
+
+handle_preferences_text_commit :: proc(app: ^Desktop_App, id: dagda.Object_Id, new_text: string) -> bool {
+	if id == ID_PREFS_NOTIF_KEYWORDS_FLD {
+		prefs_set_keywords(app, new_text)
+		_ = save_preferences_to_disk(app)
+		return true
+	}
+	return false
 }
 
 // Formats a Unix timestamp in local timezone honoring 12-hour vs 24-hour preference.
@@ -502,20 +1044,31 @@ measure_compact_body_height :: proc(app: ^Desktop_App, raw: string, body_w: f32)
 
 @(private = "file")
 Preferences_Disk_File :: struct {
-	version:             int    `json:"version"`,
-	theme_mode:          string `json:"theme_mode"`,
-	density:             string `json:"density"`,
-	show_fmt_toolbar:    bool   `json:"show_fmt_toolbar"`,
-	show_menu_bar:       bool   `json:"show_menu_bar"`,
-	name_display:        string `json:"name_display"`,
-	time_format:         string `json:"time_format"`,
-	show_image_previews: bool   `json:"show_image_previews"`,
-	show_link_previews:  bool   `json:"show_link_previews"`,
-	enter_sends_message: bool   `json:"enter_sends_message"`,
-	mute_all_notifs:     bool   `json:"mute_all_notifs"`,
-	flash_on_mention:    bool   `json:"flash_on_mention"`,
-	read_behavior:       string `json:"read_behavior"`,
-	close_to_tray:       bool   `json:"close_to_tray"`,
+	version:                  int    `json:"version"`,
+	theme_mode:               string `json:"theme_mode"`,
+	density:                  string `json:"density"`,
+	show_fmt_toolbar:         bool   `json:"show_fmt_toolbar"`,
+	show_menu_bar:            bool   `json:"show_menu_bar"`,
+	name_display:             string `json:"name_display"`,
+	time_format:              string `json:"time_format"`,
+	show_image_previews:      bool   `json:"show_image_previews"`,
+	show_link_previews:       bool   `json:"show_link_previews"`,
+	enter_sends_message:      bool   `json:"enter_sends_message"`,
+	mute_all_notifs:          bool   `json:"mute_all_notifs"`,
+	flash_on_mention:         bool   `json:"flash_on_mention"`,
+	// #45 Notifications Preferences v2
+	notif_default_rule:       string `json:"notif_default_rule"`,
+	notif_thread_replies:     bool   `json:"notif_thread_replies"`,
+	notif_new_jams:           bool   `json:"notif_new_jams"`,
+	notif_keywords:           string `json:"notif_keywords"`,
+	notif_include_preview:    bool   `json:"notif_include_preview"`,
+	notif_mute_sounds:        bool   `json:"notif_mute_sounds"`,
+	notif_schedule_enabled:   bool   `json:"notif_schedule_enabled"`,
+	notif_schedule_days:      string `json:"notif_schedule_days"`,
+	notif_schedule_start_min: int    `json:"notif_schedule_start_min"`,
+	notif_schedule_end_min:   int    `json:"notif_schedule_end_min"`,
+	read_behavior:            string `json:"read_behavior"`,
+	close_to_tray:            bool   `json:"close_to_tray"`,
 }
 
 default_preferences_file_path :: proc(allocator := context.temp_allocator) -> string {
@@ -564,26 +1117,43 @@ prefs_to_disk :: proc(p: Preferences) -> Preferences_Disk_File {
 	name_s := "handle" if p.name_display == .Handle else "display_name"
 	time_s := "24h" if p.time_format == .Hour_24 else "12h"
 	read_s := "manual_esc" if p.read_behavior == .Manual_Esc else "immediate"
+	rule_s := "mentions_dms"
+	switch p.notif_default_rule {
+	case .All:              rule_s = "all"
+	case .Mentions_And_DMs: rule_s = "mentions_dms"
+	case .Nothing:          rule_s = "nothing"
+	}
+	days_s := "weekdays" if p.notif_schedule_days == .Weekdays else "every_day"
 	return {
-		version             = 1,
-		theme_mode          = theme_s,
-		density             = dens_s,
-		show_fmt_toolbar    = p.show_fmt_toolbar,
-		show_menu_bar       = p.show_menu_bar,
-		name_display        = name_s,
-		time_format         = time_s,
-		show_image_previews = p.show_image_previews,
-		show_link_previews  = p.show_link_previews,
-		enter_sends_message = p.enter_sends_message,
-		mute_all_notifs     = p.mute_all_notifs,
-		flash_on_mention    = p.flash_on_mention,
-		read_behavior       = read_s,
-		close_to_tray       = p.close_to_tray,
+		version                  = 2,
+		theme_mode               = theme_s,
+		density                  = dens_s,
+		show_fmt_toolbar         = p.show_fmt_toolbar,
+		show_menu_bar            = p.show_menu_bar,
+		name_display             = name_s,
+		time_format              = time_s,
+		show_image_previews      = p.show_image_previews,
+		show_link_previews       = p.show_link_previews,
+		enter_sends_message      = p.enter_sends_message,
+		mute_all_notifs          = p.mute_all_notifs,
+		flash_on_mention         = p.flash_on_mention,
+		notif_default_rule       = rule_s,
+		notif_thread_replies     = p.notif_thread_replies,
+		notif_new_jams           = p.notif_new_jams,
+		notif_keywords           = p.notif_keywords,
+		notif_include_preview    = p.notif_include_preview,
+		notif_mute_sounds        = p.notif_mute_sounds,
+		notif_schedule_enabled   = p.notif_schedule_enabled,
+		notif_schedule_days      = days_s,
+		notif_schedule_start_min = clamp(p.notif_schedule_start_min, 0, 1439),
+		notif_schedule_end_min   = clamp(p.notif_schedule_end_min, 0, 1439),
+		read_behavior            = read_s,
+		close_to_tray            = p.close_to_tray,
 	}
 }
 
 @(private = "file")
-prefs_from_disk :: proc(d: Preferences_Disk_File) -> Preferences {
+prefs_from_disk :: proc(d: Preferences_Disk_File, keywords_buf: []u8) -> Preferences {
 	p := default_preferences()
 	switch strings.to_lower(strings.trim_space(d.theme_mode), context.temp_allocator) {
 	case "dark":   p.theme_mode = .Dark
@@ -606,6 +1176,15 @@ prefs_from_disk :: proc(d: Preferences_Disk_File) -> Preferences {
 	case "manual_esc": p.read_behavior = .Manual_Esc
 	case "immediate":  p.read_behavior = .Immediate
 	}
+	switch strings.to_lower(strings.trim_space(d.notif_default_rule), context.temp_allocator) {
+	case "all":          p.notif_default_rule = .All
+	case "mentions_dms": p.notif_default_rule = .Mentions_And_DMs
+	case "nothing":      p.notif_default_rule = .Nothing
+	}
+	switch strings.to_lower(strings.trim_space(d.notif_schedule_days), context.temp_allocator) {
+	case "weekdays":  p.notif_schedule_days = .Weekdays
+	case "every_day": p.notif_schedule_days = .Every_Day
+	}
 	p.show_fmt_toolbar = d.show_fmt_toolbar
 	p.show_menu_bar = d.show_menu_bar
 	p.show_image_previews = d.show_image_previews
@@ -613,6 +1192,18 @@ prefs_from_disk :: proc(d: Preferences_Disk_File) -> Preferences {
 	p.enter_sends_message = d.enter_sends_message
 	p.mute_all_notifs = d.mute_all_notifs
 	p.flash_on_mention = d.flash_on_mention
+	p.notif_thread_replies = d.notif_thread_replies
+	p.notif_new_jams = d.notif_new_jams
+	kw_n := min(len(d.notif_keywords), len(keywords_buf))
+	if kw_n > 0 {
+		copy(keywords_buf[:kw_n], d.notif_keywords[:kw_n])
+	}
+	p.notif_keywords = string(keywords_buf[:kw_n])
+	p.notif_include_preview = d.notif_include_preview
+	p.notif_mute_sounds = d.notif_mute_sounds
+	p.notif_schedule_enabled = d.notif_schedule_enabled
+	p.notif_schedule_start_min = clamp(d.notif_schedule_start_min, 0, 1439)
+	p.notif_schedule_end_min = clamp(d.notif_schedule_end_min, 0, 1439)
 	p.close_to_tray = d.close_to_tray
 	return p
 }
@@ -651,7 +1242,7 @@ load_preferences_from_disk :: proc(app: ^Desktop_App) -> bool {
 	if uerr := json.unmarshal(data, &doc, allocator = context.temp_allocator); uerr != nil {
 		return false
 	}
-	app.prefs.data = prefs_from_disk(doc)
+	app.prefs.data = prefs_from_disk(doc, app.prefs.keywords_buf[:])
 	return true
 }
 
@@ -722,6 +1313,8 @@ toggle_preferences_modal :: proc(app: ^Desktop_App) {
 
 reset_preferences_to_defaults :: proc(app: ^Desktop_App) {
 	app.prefs.data = default_preferences()
+	app.prefs.keywords_buf = {}
+	app.prefs.data.notif_keywords = ""
 	app.prefs.initialized = true
 	apply_preferences_to_app(app)
 	sdlhost.scroll_invalidate_all(ID_SCROLL_TIMELINE)
@@ -932,16 +1525,99 @@ handle_preferences_click :: proc(app: ^Desktop_App, id: dagda.Object_Id) -> bool
 		_ = save_preferences_to_disk(app)
 		return true
 
-	// Tab 3: Notifications
+	// Tab 3: Notifications (#45 Notifications Preferences v2)
+	case ID_PREFS_NOTIF_SUB_GENERAL:
+		app.prefs.notif_subtab = .General
+		return true
+	case ID_PREFS_NOTIF_SUB_SCHEDULE:
+		app.prefs.notif_subtab = .Schedule
+		return true
+	case ID_PREFS_NOTIF_RULE_ALL:
+		app.prefs.data.notif_default_rule = .All
+		app.prefs.initialized = true
+		_ = save_preferences_to_disk(app)
+		return true
+	case ID_PREFS_NOTIF_RULE_MENTIONS:
+		app.prefs.data.notif_default_rule = .Mentions_And_DMs
+		app.prefs.initialized = true
+		_ = save_preferences_to_disk(app)
+		return true
+	case ID_PREFS_NOTIF_RULE_NOTHING:
+		app.prefs.data.notif_default_rule = .Nothing
+		app.prefs.initialized = true
+		_ = save_preferences_to_disk(app)
+		return true
+	case ID_PREFS_NOTIF_THREAD_TOGGLE:
+		app.prefs.data.notif_thread_replies = !prefs_notif_thread_replies(app)
+		app.prefs.initialized = true
+		_ = save_preferences_to_disk(app)
+		return true
+	case ID_PREFS_NOTIF_JAM_TOGGLE:
+		app.prefs.data.notif_new_jams = !prefs_notif_new_jams(app)
+		app.prefs.initialized = true
+		_ = save_preferences_to_disk(app)
+		return true
+	case ID_PREFS_NOTIF_PREV_TOGGLE:
+		app.prefs.data.notif_include_preview = !prefs_notif_include_preview(app)
+		app.prefs.initialized = true
+		_ = save_preferences_to_disk(app)
+		return true
+	case ID_PREFS_NOTIF_SOUND_TOGGLE:
+		app.prefs.data.notif_mute_sounds = !prefs_notif_mute_sounds(app)
+		app.prefs.initialized = true
+		_ = save_preferences_to_disk(app)
+		return true
+	case ID_PREFS_NOTIF_TEST_BTN:
+		_, _ = send_test_notification(app)
+		return true
 	case ID_PREFS_MUTE_TOGGLE:
 		app.prefs.data.mute_all_notifs = !app.prefs.data.mute_all_notifs
 		app.muted_global = app.prefs.data.mute_all_notifs
+		app.prefs.initialized = true
 		_ = save_preferences_to_disk(app)
 		return true
 	case ID_PREFS_FLASH_TOGGLE:
 		app.prefs.data.flash_on_mention = !prefs_flash_on_mention(app)
 		app.prefs.initialized = true
 		_ = save_preferences_to_disk(app)
+		return true
+	case ID_PREFS_NOTIF_SCHED_TOGGLE:
+		app.prefs.data.notif_schedule_enabled = !app.prefs.data.notif_schedule_enabled
+		app.prefs.initialized = true
+		_ = save_preferences_to_disk(app)
+		return true
+	case ID_PREFS_NOTIF_SCHED_EVERYDAY:
+		app.prefs.data.notif_schedule_days = .Every_Day
+		app.prefs.initialized = true
+		_ = save_preferences_to_disk(app)
+		return true
+	case ID_PREFS_NOTIF_SCHED_WEEKDAYS:
+		app.prefs.data.notif_schedule_days = .Weekdays
+		app.prefs.initialized = true
+		_ = save_preferences_to_disk(app)
+		return true
+	case ID_PREFS_NOTIF_SCHED_START_DEC:
+		app.prefs.data.notif_schedule_start_min = ((app.prefs.data.notif_schedule_start_min - 30) % 1440 + 1440) % 1440
+		app.prefs.initialized = true
+		_ = save_preferences_to_disk(app)
+		return true
+	case ID_PREFS_NOTIF_SCHED_START_INC:
+		app.prefs.data.notif_schedule_start_min = (app.prefs.data.notif_schedule_start_min + 30) % 1440
+		app.prefs.initialized = true
+		_ = save_preferences_to_disk(app)
+		return true
+	case ID_PREFS_NOTIF_SCHED_END_DEC:
+		app.prefs.data.notif_schedule_end_min = ((app.prefs.data.notif_schedule_end_min - 30) % 1440 + 1440) % 1440
+		app.prefs.initialized = true
+		_ = save_preferences_to_disk(app)
+		return true
+	case ID_PREFS_NOTIF_SCHED_END_INC:
+		app.prefs.data.notif_schedule_end_min = (app.prefs.data.notif_schedule_end_min + 30) % 1440
+		app.prefs.initialized = true
+		_ = save_preferences_to_disk(app)
+		return true
+	case ID_PREFS_NOTIF_EX_RESET_ALL:
+		_ = reset_all_channel_notif_exceptions(app)
 		return true
 	case ID_PREFS_OPEN_STATUS_BTN:
 		close_preferences_modal(app)
@@ -974,6 +1650,18 @@ handle_preferences_click :: proc(app: ^Desktop_App, id: dagda.Object_Id) -> bool
 		app.editing_channel_id = ""
 		enqueue_job(app, {kind = .Sign_Out})
 		return true
+	}
+
+	// #45 Per-channel exception single-row reset buttons (ID_PREFS_NOTIF_EX_RESET_BASE .. +MAX-1).
+	if id >= ID_PREFS_NOTIF_EX_RESET_BASE && id < ID_PREFS_NOTIF_EX_RESET_BASE + dagda.Object_Id(MAX_PREFS_NOTIF_EX_ROWS) {
+		idx := int(id - ID_PREFS_NOTIF_EX_RESET_BASE)
+		if idx >= 0 && idx < app.prefs.notif_ex_count {
+			cid := string(app.prefs.notif_ex_ch_ids[idx][:app.prefs.notif_ex_ch_lens[idx]])
+			if reset_channel_notif_exception(app, cid) {
+				set_status_banner(app, "Channel notification override reset")
+			}
+			return true
+		}
 	}
 
 	return false
@@ -1413,42 +2101,302 @@ build_prefs_tab_messages :: proc(app: ^Desktop_App, c: ^Builder_Cursor, cx, star
 	)
 }
 
+// Emits a compact 34pt toggle row (for dense multi-control layouts like Notifications v2).
+// Strictly non-overlapping: background .Rectangle, left .Label, right ON/OFF .Button.
+@(private = "file")
+emit_prefs_toggle_row_compact :: proc(
+	app: ^Desktop_App,
+	c: ^Builder_Cursor,
+	bg_id, lbl_id, btn_id: dagda.Object_Id,
+	role_prefix, title: string,
+	x, y, w: f32,
+	on: bool,
+	row_h: f32 = 34,
+	warn_when_on := false,
+) -> f32 {
+	t := app.theme
+	btn_w: f32 = 52
+	btn_h: f32 = 24
+	btn_x := x + w - btn_w - 10
+	lbl_w := max(btn_x - (x + 12) - 6, 80)
+	btn_y := y + math.floor((row_h - btn_h) / 2)
+
+	add_rect(app, c, bg_id, fmt.tprintf("%s.bg", role_prefix), {x, y, w, row_h}, t.bg_surface, t.border_subtle, 1, 8)
+	add_label(app, c, lbl_id, fmt.tprintf("%s.label", role_prefix), title, {x + 12, y + 6, lbl_w, row_h - 12}, {
+		box = .None, color = t.text_primary, font_size = 12, align = .Left, valign = .Middle, inset = 0,
+	})
+	btn_txt := "ON" if on else "OFF"
+	add_button(app, c, btn_id, fmt.tprintf("%s.toggle", role_prefix), btn_txt, {btn_x, btn_y, btn_w, btn_h}, prefs_toggle_pill_style(t, on, warn_when_on = warn_when_on))
+	return y + row_h + 6
+}
+
+@(private = "file")
+prefs_stepper_btn_style :: proc(t: Awen_Theme) -> dagda.Button_Style {
+	return {
+		fill          = t.bg_card,
+		hover         = t.bg_hover,
+		border        = t.border,
+		text          = t.text_primary,
+		corner_radius = 6,
+		font_size     = 14,
+		align         = .Center,
+	}
+}
+
 @(private = "file")
 build_prefs_tab_notifications :: proc(app: ^Desktop_App, c: ^Builder_Cursor, cx, start_y, cw: f32, p: Preferences) {
 	t := app.theme
 	cy := start_y
 
-	add_label(app, c, ID_PREFS_NOTIF_HDR, "prefs.notif_hdr", "DESKTOP NOTIFICATIONS", {cx, cy, cw, 18}, {
+	// Collect current per-channel exceptions once so both the sub-tab badge and list stay synced.
+	exs := collect_channel_notif_exceptions(app, context.temp_allocator)
+	app.prefs.notif_ex_count = 0
+
+	// 2-pill sub-tab strip: General & Keywords | Schedule & Exceptions (N)
+	sub_w := math.floor((cw - 8) / 2)
+	sub_w_r := cw - sub_w - 8
+	sched_tab_lbl := "Schedule & Exceptions"
+	if len(exs) > 0 {
+		sched_tab_lbl = fmt.bprintf(app.prefs.notif_sub_sched_buf[:], "Schedule & Exceptions (%d)", len(exs))
+	}
+	add_button(app, c, ID_PREFS_NOTIF_SUB_GENERAL,  "prefs.notif_sub_general",  "General & Keywords", {cx, cy, sub_w, 30}, prefs_seg_style(t, app.prefs.notif_subtab == .General))
+	add_button(app, c, ID_PREFS_NOTIF_SUB_SCHEDULE, "prefs.notif_sub_schedule", sched_tab_lbl,        {cx + sub_w + 8, cy, sub_w_r, 30}, prefs_seg_style(t, app.prefs.notif_subtab == .Schedule))
+	cy += 42
+
+	if app.prefs.notif_subtab == .General {
+		// 1. Default Notification Rule (3-way radio + Thread replies + New Jams)
+		add_label(app, c, ID_PREFS_NOTIF_HDR, "prefs.notif_hdr", "DEFAULT NOTIFICATION RULE", {cx, cy, cw, 16}, {
+			box = .None, color = t.text_muted, font_size = 11, align = .Left, valign = .Middle, inset = 0,
+		})
+		cy += 20
+
+		w3 := math.floor((cw - 16) / 3)
+		w3_last := cw - w3 * 2 - 16
+		add_button(app, c, ID_PREFS_NOTIF_RULE_ALL,      "prefs.notif_rule_all",      "All new messages", {cx, cy, w3, 32}, prefs_seg_style(t, p.notif_default_rule == .All))
+		add_button(app, c, ID_PREFS_NOTIF_RULE_MENTIONS, "prefs.notif_rule_mentions", "Mentions & DMs",   {cx + w3 + 8, cy, w3, 32}, prefs_seg_style(t, p.notif_default_rule == .Mentions_And_DMs))
+		add_button(app, c, ID_PREFS_NOTIF_RULE_NOTHING,  "prefs.notif_rule_nothing",  "Nothing",          {cx + (w3 + 8) * 2, cy, w3_last, 32}, prefs_seg_style(t, p.notif_default_rule == .Nothing))
+		cy += 40
+
+		cy = emit_prefs_toggle_row_compact(
+			app, c,
+			ID_PREFS_NOTIF_THREAD_BG, ID_PREFS_NOTIF_THREAD_LBL, ID_PREFS_NOTIF_THREAD_TOGGLE,
+			"prefs.notif_threads", "Thread replies (threads you participate in)",
+			cx, cy, cw, p.notif_thread_replies,
+		)
+		cy = emit_prefs_toggle_row_compact(
+			app, c,
+			ID_PREFS_NOTIF_JAM_BG, ID_PREFS_NOTIF_JAM_LBL, ID_PREFS_NOTIF_JAM_TOGGLE,
+			"prefs.notif_jams", "New Jams (when a Jam starts in a channel)",
+			cx, cy, cw, p.notif_new_jams,
+		)
+		cy += 4
+
+		// 2. Channel Keywords (CSV, case-insensitive)
+		add_label(app, c, ID_PREFS_NOTIF_KW_HDR, "prefs.notif_kw_hdr", "CHANNEL KEYWORDS", {cx, cy, cw, 16}, {
+			box = .None, color = t.text_muted, font_size = 11, align = .Left, valign = .Middle, inset = 0,
+		})
+		cy += 20
+		add_el(app, c, {
+			info   = {id = ID_PREFS_NOTIF_KEYWORDS_FLD, role = "prefs.notif_keywords_input"},
+			kind   = .Label,
+			text   = p.notif_keywords,
+			bounds = {cx, cy, cw, 34},
+		})
+		cy += 37
+		add_label(app, c, ID_PREFS_NOTIF_KW_HINT, "prefs.notif_kw_hint", "Comma-separated, case-insensitive — triggers alerts just like an @mention", {cx, cy, cw, 18}, {
+			box = .None, color = t.text_muted, font_size = 11, align = .Left, valign = .Middle, inset = 0,
+		})
+		cy += 24
+
+		// 3. Privacy, Sounds, Attention, Mute & Test Notification
+		add_label(app, c, ID_PREFS_NOTIF_DELIV_HDR, "prefs.notif_deliv_hdr", "PRIVACY, SOUNDS & DELIVERY", {cx, cy, cw, 16}, {
+			box = .None, color = t.text_muted, font_size = 11, align = .Left, valign = .Middle, inset = 0,
+		})
+		cy += 20
+
+		cy = emit_prefs_toggle_row_compact(
+			app, c,
+			ID_PREFS_NOTIF_PREV_BG, ID_PREFS_NOTIF_PREV_LBL, ID_PREFS_NOTIF_PREV_TOGGLE,
+			"prefs.notif_preview", "Include message preview in notifications",
+			cx, cy, cw, p.notif_include_preview,
+		)
+
+		w2 := math.floor((cw - 8) / 2)
+		w2_r := cw - w2 - 8
+		_ = emit_prefs_toggle_row_compact(
+			app, c,
+			ID_PREFS_NOTIF_SOUND_BG, ID_PREFS_NOTIF_SOUND_LBL, ID_PREFS_NOTIF_SOUND_TOGGLE,
+			"prefs.notif_sound", "Mute notification sounds",
+			cx, cy, w2, p.notif_mute_sounds,
+		)
+		_ = emit_prefs_toggle_row_compact(
+			app, c,
+			ID_PREFS_FLASH_ROW_BG, ID_PREFS_FLASH_ROW_LBL, ID_PREFS_FLASH_TOGGLE,
+			"prefs.flash_mention", "Flash / bounce on alerts",
+			cx + w2 + 8, cy, w2_r, p.flash_on_mention,
+		)
+		cy += 42
+
+		test_w: f32 = 192
+		mute_w := cw - test_w - 8
+		_ = emit_prefs_toggle_row_compact(
+			app, c,
+			ID_PREFS_MUTE_ROW_BG, ID_PREFS_MUTE_ROW_LBL, ID_PREFS_MUTE_TOGGLE,
+			"prefs.mute_all", "Mute all desktop alerts",
+			cx, cy, mute_w, p.mute_all_notifs, row_h = 36, warn_when_on = true,
+		)
+		add_button(app, c, ID_PREFS_NOTIF_TEST_BTN, "prefs.notif_test_btn", "Send Test Notification", {cx + mute_w + 8, cy, test_w, 36}, {
+			fill          = t.accent_soft,
+			hover         = t.bg_active,
+			border        = t.accent,
+			text          = t.text_primary,
+			corner_radius = 8,
+			font_size     = 13,
+			align         = .Center,
+		})
+		return
+	}
+
+	// Sub-tab 2: Schedule & Channel Exceptions
+	// 1. Notification Schedule (Quiet / Working Hours)
+	add_label(app, c, ID_PREFS_NOTIF_SCHED_HDR, "prefs.notif_sched_hdr", "NOTIFICATION SCHEDULE (QUIET HOURS)", {cx, cy, cw, 16}, {
 		box = .None, color = t.text_muted, font_size = 11, align = .Left, valign = .Middle, inset = 0,
 	})
-	cy += 22
+	cy += 20
 
-	cy = emit_prefs_toggle_row_sub(
+	cy = emit_prefs_toggle_row_compact(
 		app, c,
-		ID_PREFS_MUTE_ROW_BG, ID_PREFS_MUTE_ROW_LBL, ID_PREFS_MUTE_ROW_SUB, ID_PREFS_MUTE_TOGGLE,
-		"prefs.mute_all", "Mute all desktop notifications",
-		"Silences OS alerts and syncs with the menu & system tray",
-		cx, cy, cw, p.mute_all_notifs, warn_when_on = true,
+		ID_PREFS_NOTIF_SCHED_BG, ID_PREFS_NOTIF_SCHED_LBL, ID_PREFS_NOTIF_SCHED_TOGGLE,
+		"prefs.notif_sched", "Notification schedule (quiet hours)",
+		cx, cy, cw, p.notif_schedule_enabled,
 	)
-	cy = emit_prefs_toggle_row_sub(
-		app, c,
-		ID_PREFS_FLASH_ROW_BG, ID_PREFS_FLASH_ROW_LBL, ID_PREFS_FLASH_ROW_SUB, ID_PREFS_FLASH_TOGGLE,
-		"prefs.flash_mention", "Flash taskbar / bounce dock on mentions",
-		"Requests OS window attention when new notifications arrive",
-		cx, cy, cw, p.flash_on_mention,
-	)
-	cy += 12
 
-	add_label(app, c, ID_PREFS_DND_HDR, "prefs.dnd_hdr", "STATUS & DO NOT DISTURB", {cx, cy, cw, 18}, {
+	if p.notif_schedule_enabled {
+		card_h: f32 = 82
+		add_rect(app, c, ID_PREFS_NOTIF_SCHED_CARD, "prefs.notif_sched_card", {cx, cy, cw, card_h}, t.bg_surface, t.border_subtle, 1, 10)
+
+		row1_y := cy + 10
+		add_label(app, c, ID_PREFS_NOTIF_SCHED_DAYS_LBL, "prefs.notif_sched_days_lbl", "Days", {cx + 12, row1_y, 46, 26}, {
+			box = .None, color = t.text_secondary, font_size = 12, align = .Left, valign = .Middle, inset = 0,
+		})
+		add_button(app, c, ID_PREFS_NOTIF_SCHED_EVERYDAY, "prefs.notif_sched_everyday", "Every day",          {cx + 62, row1_y, 104, 26}, prefs_seg_style(t, p.notif_schedule_days == .Every_Day))
+		add_button(app, c, ID_PREFS_NOTIF_SCHED_WEEKDAYS, "prefs.notif_sched_weekdays", "Weekdays (Mon–Fri)", {cx + 174, row1_y, 156, 26}, prefs_seg_style(t, p.notif_schedule_days == .Weekdays))
+
+		row2_y := cy + 45
+		start_txt := format_clock_hm(app.prefs.sched_start_buf[:], p.notif_schedule_start_min / 60, p.notif_schedule_start_min % 60, p.time_format)
+		end_txt := format_clock_hm(app.prefs.sched_end_buf[:], p.notif_schedule_end_min / 60, p.notif_schedule_end_min % 60, p.time_format)
+
+		add_label(app, c, ID_PREFS_NOTIF_SCHED_HOURS_LBL, "prefs.notif_sched_hours_lbl", "Allow", {cx + 12, row2_y, 46, 26}, {
+			box = .None, color = t.text_secondary, font_size = 12, align = .Left, valign = .Middle, inset = 0,
+		})
+		step_style := prefs_stepper_btn_style(t)
+		add_button(app, c, ID_PREFS_NOTIF_SCHED_START_DEC, "prefs.notif_sched_start_dec", "−", {cx + 62, row2_y, 26, 26}, step_style)
+		add_label(app, c, ID_PREFS_NOTIF_SCHED_START_VAL, "prefs.notif_sched_start_val", start_txt, {cx + 92, row2_y, 76, 26}, {
+			box = .None, color = t.text_primary, font_size = 12, align = .Center, valign = .Middle, inset = 0,
+		})
+		add_button(app, c, ID_PREFS_NOTIF_SCHED_START_INC, "prefs.notif_sched_start_inc", "+", {cx + 172, row2_y, 26, 26}, step_style)
+
+		add_label(app, c, ID_PREFS_NOTIF_SCHED_TO_LBL, "prefs.notif_sched_to_lbl", "to", {cx + 202, row2_y, 24, 26}, {
+			box = .None, color = t.text_muted, font_size = 12, align = .Center, valign = .Middle, inset = 0,
+		})
+
+		add_button(app, c, ID_PREFS_NOTIF_SCHED_END_DEC, "prefs.notif_sched_end_dec", "−", {cx + 230, row2_y, 26, 26}, step_style)
+		add_label(app, c, ID_PREFS_NOTIF_SCHED_END_VAL, "prefs.notif_sched_end_val", end_txt, {cx + 260, row2_y, 76, 26}, {
+			box = .None, color = t.text_primary, font_size = 12, align = .Center, valign = .Middle, inset = 0,
+		})
+		add_button(app, c, ID_PREFS_NOTIF_SCHED_END_INC, "prefs.notif_sched_end_inc", "+", {cx + 340, row2_y, 26, 26}, step_style)
+
+		cy += card_h + 12
+	} else {
+		add_label(app, c, ID_PREFS_NOTIF_SCHED_HINT, "prefs.notif_sched_hint", "Notifications are delivered any time outside Do Not Disturb.", {cx + 2, cy, cw - 4, 18}, {
+			box = .None, color = t.text_muted, font_size = 11, align = .Left, valign = .Middle, inset = 0,
+		})
+		cy += 26
+	}
+
+	// 2. Channel Exceptions List + Reset All
+	reset_all_w: f32 = 84
+	ex_hdr_w := cw - reset_all_w - 8 if len(exs) > 0 else cw
+	add_label(app, c, ID_PREFS_NOTIF_EX_HDR, "prefs.notif_ex_hdr", "CHANNEL EXCEPTIONS", {cx, cy + 3, ex_hdr_w, 18}, {
 		box = .None, color = t.text_muted, font_size = 11, align = .Left, valign = .Middle, inset = 0,
 	})
-	cy += 22
+	if len(exs) > 0 {
+		add_button(app, c, ID_PREFS_NOTIF_EX_RESET_ALL, "prefs.notif_ex_reset_all", "Reset All", {cx + cw - reset_all_w, cy, reset_all_w, 24}, {
+			fill          = t.bg_surface,
+			hover         = t.bg_hover,
+			border        = t.border,
+			text          = t.danger,
+			corner_radius = 6,
+			font_size     = 11,
+			align         = .Center,
+		})
+	}
+	cy += 28
 
-	add_rect(app, c, ID_PREFS_DND_CARD, "prefs.dnd_card", {cx, cy, cw, 92}, t.bg_surface, t.border_subtle, 1, 10)
-	add_label(app, c, ID_PREFS_DND_DESC, "prefs.dnd_desc", "Pause notifications for 30m, 1h, 2h, or until tomorrow, and update your workspace presence.", {cx + 14, cy + 12, cw - 28, 22}, {
+	dnd_y := start_y + 368
+	if len(exs) == 0 {
+		add_rect(app, c, ID_PREFS_NOTIF_EX_EMPTY_CARD, "prefs.notif_ex_empty_card", {cx, cy, cw, 38}, t.bg_surface, t.border_subtle, 1, 8)
+		add_label(app, c, ID_PREFS_NOTIF_EX_EMPTY_LBL, "prefs.notif_ex_empty_lbl", "No per-channel overrides set.", {cx + 12, cy + 9, cw - 24, 20}, {
+			box = .None, color = t.text_muted, font_size = 12, align = .Left, valign = .Middle, inset = 0,
+		})
+	} else {
+		max_rows := 3 if p.notif_schedule_enabled else 5
+		max_rows = min(max_rows, MAX_PREFS_NOTIF_EX_ROWS)
+		shown := min(len(exs), max_rows)
+		ry := cy
+		for i := 0; i < shown; i += 1 {
+			if ry + 32 > dnd_y - 20 {
+				shown = i
+				break
+			}
+			ex := exs[i]
+			cid_n := min(len(ex.channel_id), len(app.prefs.notif_ex_ch_ids[i]))
+			copy(app.prefs.notif_ex_ch_ids[i][:cid_n], ex.channel_id[:cid_n])
+			app.prefs.notif_ex_ch_lens[i] = cid_n
+			app.prefs.notif_ex_count = i + 1
+
+			prefix := "" if (ex.channel_kind == "dm" || ex.channel_kind == "group_dm") else "#"
+			row_lbl := fmt.bprintf(
+				app.prefs.notif_ex_lbl_bufs[i][:],
+				"%s%s · %s",
+				prefix,
+				truncate_preview(ex.channel_name, 34),
+				channel_notif_level_short_label(ex.level),
+			)
+			add_rect(app, c, ID_PREFS_NOTIF_EX_BG_BASE + dagda.Object_Id(i), "prefs.notif_ex_row_bg", {cx, ry, cw, 32}, t.bg_surface, t.border_subtle, 1, 8)
+			add_label(app, c, ID_PREFS_NOTIF_EX_LBL_BASE + dagda.Object_Id(i), "prefs.notif_ex_row_lbl", row_lbl, {cx + 12, ry + 5, cw - 54, 22}, {
+				box = .None, color = t.text_primary, font_size = 12, align = .Left, valign = .Middle, inset = 0,
+			})
+			add_button(app, c, ID_PREFS_NOTIF_EX_RESET_BASE + dagda.Object_Id(i), "prefs.notif_ex_row_reset", "×", {cx + cw - 32, ry + 4, 24, 24}, {
+				fill          = t.bg_card,
+				hover         = t.bg_hover,
+				border        = t.border,
+				text          = t.text_secondary,
+				corner_radius = 6,
+				font_size     = 14,
+				align         = .Center,
+			})
+			ry += 36
+		}
+		if len(exs) > shown {
+			more_txt := fmt.bprintf(app.prefs.notif_ex_more_buf[:], "+ %d more channel overrides", len(exs) - shown)
+			add_label(app, c, ID_PREFS_NOTIF_EX_MORE_LBL, "prefs.notif_ex_more", more_txt, {cx + 4, ry, cw - 8, 16}, {
+				box = .None, color = t.text_muted, font_size = 11, align = .Left, valign = .Middle, inset = 0,
+			})
+		}
+	}
+
+	// 3. Status & Do Not Disturb Quick Bar (anchored cleanly above modal bottom)
+	dnd_btn_w: f32 = 174
+	dnd_txt_w := cw - dnd_btn_w - 32
+	add_rect(app, c, ID_PREFS_DND_CARD, "prefs.dnd_card", {cx, dnd_y, cw, 54}, t.bg_surface, t.border_subtle, 1, 10)
+	add_label(app, c, ID_PREFS_DND_HDR, "prefs.dnd_hdr", "STATUS & DO NOT DISTURB", {cx + 12, dnd_y + 8, dnd_txt_w, 16}, {
+		box = .None, color = t.text_muted, font_size = 10, align = .Left, valign = .Middle, inset = 0,
+	})
+	add_label(app, c, ID_PREFS_DND_DESC, "prefs.dnd_desc", "Pause alerts for 30m, 1h, 2h, or until tomorrow.", {cx + 12, dnd_y + 26, dnd_txt_w, 18}, {
 		box = .None, color = t.text_secondary, font_size = 12, align = .Left, valign = .Middle, inset = 0,
 	})
-	add_button(app, c, ID_PREFS_OPEN_STATUS_BTN, "prefs.open_status", "Open Status & Do Not Disturb…", {cx + 14, cy + 44, 240, 34}, {
+	add_button(app, c, ID_PREFS_OPEN_STATUS_BTN, "prefs.open_status", "Status & DND…", {cx + cw - dnd_btn_w - 10, dnd_y + 11, dnd_btn_w, 32}, {
 		fill          = t.accent_soft,
 		hover         = t.bg_active,
 		border        = t.accent,

@@ -1121,6 +1121,10 @@ on_text_before_commit :: proc(ud: rawptr, prop: sdlhost.Text_Edit_Proposal) -> s
 	if dec, handled := status_reminders_before_commit(app, prop); handled {
 		return dec
 	}
+	// #45 Notifications Preferences v2
+	if dec, handled := handle_preferences_text_before_commit(app, prop); handled {
+		return dec
+	}
 	// #34 Search, Schedule, Forward & Drafts
 	if prop.field_id == ID_SEARCH_FIELD && prop.source == .Return {
 		app.search_text = copy_into(app.search_buf[:], prop.current_text)
@@ -1231,6 +1235,10 @@ on_text_commit :: proc(ud: rawptr, id: dagda.Object_Id, new_text: string) -> boo
 	}
 	// #33 Status & Reminders
 	if status_reminders_text_commit(app, id, new_text) {
+		return true
+	}
+	// #45 Notifications Preferences v2
+	if handle_preferences_text_commit(app, id, new_text) {
 		return true
 	}
 	return false
@@ -1790,6 +1798,8 @@ main :: proc() {
 		ID_SCHED_BODY_FLD,
 		ID_SCHED_MINS_FLD,
 		ID_FWD_NOTE_FLD,
+		// #45 Notifications Preferences v2
+		ID_PREFS_NOTIF_KEYWORDS_FLD,
 	}
 	app.multiline_targets = {ID_COMPOSER_FIELD, ID_THREAD_FIELD}
 	app.field_styles = {
@@ -1817,6 +1827,8 @@ main :: proc() {
 		{id = ID_SCHED_BODY_FLD,    font_size = 13},
 		{id = ID_SCHED_MINS_FLD,    font_size = 13},
 		{id = ID_FWD_NOTE_FLD,      font_size = 13},
+		// #45 Notifications Preferences v2
+		{id = ID_PREFS_NOTIF_KEYWORDS_FLD, font_size = 13},
 	}
 	app.placeholders = {
 		{id = ID_SIGNIN_SERVER_FLD, text = "https://chat.visioffice.app"},
@@ -1843,6 +1855,8 @@ main :: proc() {
 		{id = ID_SCHED_BODY_FLD,    text = "Message to schedule…"},
 		{id = ID_SCHED_MINS_FLD,    text = "30"},
 		{id = ID_FWD_NOTE_FLD,      text = "Add a note (optional)…"},
+		// #45 Notifications Preferences v2
+		{id = ID_PREFS_NOTIF_KEYWORDS_FLD, text = "outage, invoice, deploy"},
 	}
 	app.url_schemes = {URL_SCHEME}
 	// #40 Unified Composer: initialize seamless composer field colors & placeholder color
