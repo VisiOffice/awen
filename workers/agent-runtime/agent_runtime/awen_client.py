@@ -181,12 +181,15 @@ class AwenClient:
         *,
         thread_root_id: str = "",
         client_nonce: str = "",
+        proactive: bool = False,
     ) -> dict[str, Any]:
         payload: dict[str, Any] = {"body": body}
         if thread_root_id:
             payload["thread_root_id"] = thread_root_id
         if client_nonce:
             payload["client_nonce"] = client_nonce
+        if proactive:
+            payload["proactive"] = True
         return await self._request(
             "POST",
             f"/v1/channels/{channel_id}/messages",
@@ -201,15 +204,48 @@ class AwenClient:
         body: str,
         *,
         thread_root_id: str = "",
+        proactive: bool = False,
     ) -> dict[str, Any]:
         payload: dict[str, Any] = {"channel_id": channel_id, "body": body}
         if thread_root_id:
             payload["thread_root_id"] = thread_root_id
+        if proactive:
+            payload["proactive"] = True
         return await self._request(
             "POST",
             "/v1/agents/me/drafts",
             act_as=agent_id,
             json_body=payload,
+        )
+
+    async def create_suggestion(
+        self,
+        agent_id: str,
+        channel_id: str,
+        summary: str,
+        proposed_action: str,
+        *,
+        thread_root_id: str = "",
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "channel_id": channel_id,
+            "summary": summary,
+            "proposed_action": proposed_action,
+        }
+        if thread_root_id:
+            payload["thread_root_id"] = thread_root_id
+        return await self._request(
+            "POST",
+            "/v1/agents/me/suggestions",
+            act_as=agent_id,
+            json_body=payload,
+        )
+
+    async def get_channel_autonomy(self, agent_id: str, channel_id: str) -> dict[str, Any]:
+        return await self._request(
+            "GET",
+            f"/v1/agents/me/channels/{channel_id}/autonomy",
+            act_as=agent_id,
         )
 
     async def add_reaction(self, agent_id: str, message_id: str, emoji: str) -> dict[str, Any]:

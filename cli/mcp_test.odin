@@ -50,7 +50,7 @@ mock_server_loop :: proc(m: ^Mock_Http_Server) {
 			buf: [256]byte
 			for sync.atomic_load(&m.running) {
 				n, rerr := net.recv_tcp(sock, buf[:])
-				if rerr == .Timeout {
+				if rerr == .Timeout || rerr == .Would_Block {
 					continue
 				}
 				if rerr != nil || n <= 0 {
@@ -394,6 +394,45 @@ test_mcp_shutdown_cancels_stalled_non_long_poll_rpc :: proc(t: ^testing.T) {
 		elapsed < 2 * time.Second,
 		fmt.tprintf("expected prompt cancellation of stalled non-long-poll RPC, took %v", elapsed),
 	)
+}
+
+@(test)
+test_mcp_shutdown_drains_quick_piped_rpc_before_eof :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	mock, mok := mock_server_start(false)
+	testing.expect(t, mok)
+	defer mock_server_stop(mock)
+
+	r_pipe, w_pipe, perr := os.pipe()
+	testing.expect(t, perr == nil)
+
+	c := Client{
+		host  = "127.0.0.1",
+		port  = mock.port,
+		token = "",
+	}
+	srv: Mcp_Server
+	mcp_server_init(&srv, c)
+	srv.out_file = w_pipe
+	defer mcp_server_destroy(&srv)
+
+	// Immediately follow a quick RPC with stdin EOF shutdown (piped invocation).
+	mcp_handle_line_async(
+		&srv,
+		`{"jsonrpc":"2.0","id":42,"method":"tools/call","params":{"name":"awen_list_channels","arguments":{"workspace_id":"ws_1"}}}`,
+	)
+	mcp_shutdown_and_drain(&srv)
+	os.close(w_pipe)
+
+	buf: [4096]byte
+	n, _ := os.read(r_pipe, buf[:])
+	os.close(r_pipe)
+	out := string(buf[:max(n, 0)])
+
+	testing.expect(t, strings.contains(out, `"id":42`), fmt.tprintf("expected piped RPC reply for id 42, got: %s", out))
+	testing.expect(t, strings.contains(out, `"isError":false`), fmt.tprintf("expected non-error reply, got: %s", out))
+	testing.expect(t, strings.contains(out, `ok`), fmt.tprintf("expected mock response body in reply, got: %s", out))
 }
 
 @(test)

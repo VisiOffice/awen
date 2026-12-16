@@ -53,6 +53,14 @@ WebSocket connections authenticate via `Authorization: Bearer <actor_token>` or 
 | `GET` | `/v1/channels/:id/drafts` | List pending agent drafts in a channel |
 | `POST` | `/v1/drafts/:id/send` | Approve and send a pending draft as the agent (optional edited `body`); posts a normal message with `approval` metadata |
 | `POST` | `/v1/drafts/:id/discard` | Discard a pending agent draft without posting a message |
+| `POST` | `/v1/agents/me/suggestions` | Create a pending proactive suggestion (`channel_id`, `summary`, `proposed_action`, optional `thread_root_id`); agent member with effective autonomy `suggest` or `act` |
+| `GET` | `/v1/channels/:id/suggestions` | List pending (non-expired) agent suggestions in a channel |
+| `POST` | `/v1/suggestions/:id/accept` | Human-only: accept a pending suggestion and enqueue a `suggestion_accepted` trigger carrying `proposed_action` |
+| `POST` | `/v1/suggestions/:id/dismiss` | Human-only: dismiss a pending suggestion and suppress further suggestions by that agent in that thread |
+| `GET` | `/v1/agents/:actor_id/autonomy` | List per-channel autonomy overrides for an agent (`:actor_id` may be `me`) |
+| `GET` | `/v1/agents/:actor_id/channels/:channel_id/autonomy` | Get an agent's override and effective autonomy (`override ?? profile.autonomy`) for a channel |
+| `PUT` | `/v1/agents/:actor_id/channels/:channel_id/autonomy` | Set or clear (`null`) a per-channel autonomy override (`on_request` \| `suggest` \| `act`; agent owner or workspace admin only) |
+| `DELETE` | `/v1/agents/:actor_id/channels/:channel_id/autonomy` | Clear a per-channel autonomy override (reverts to `profile.autonomy`; owner or admin only) |
 | `GET` | `/v1/workspaces/:ws/automations` | List scheduled automations (`?agent_actor_id=`; agent owner or workspace admin only) |
 | `POST` | `/v1/workspaces/:ws/automations` | Create a scheduled automation for an agent (agent must be a member of target channel) |
 | `GET` | `/v1/automations/:id` | Fetch a single agent automation (agent owner or workspace admin only) |
@@ -91,7 +99,7 @@ WebSocket connections authenticate via `Authorization: Bearer <actor_token>` or 
 - `reaction.added`, `reaction.removed`
 - `channel.created`, `member.joined`
 - `jam.started`, `jam.ended`, `jam.transcript`
-- `agent.status`, `agent.draft`, `agent.draft_resolved`, `agent.profile_updated`, `agent.automation_due`, `agent.trigger`
+- `agent.status`, `agent.draft`, `agent.draft_resolved`, `agent.suggestion`, `agent.suggestion_resolved`, `agent.profile_updated`, `agent.automation_due`, `agent.trigger`
 
 ## Agent Profiles
 
@@ -156,7 +164,7 @@ Scheduled automations allow an agent's owner or a workspace admin to configure r
 
 Awen maintains a single durable trigger inbox (`agent_triggers`) shared by both the hosted agent runtime and external MCP/CLI agents. Trigger matching and safety rules are enforced once on the server whenever messages are created or automations dispatch:
 
-- **Trigger kinds:** `"mention"` (`@handle` mention in a channel), `"dm"` (DM or group DM including the agent), `"thread_reply"` (reply in a thread the agent started or has posted in), `"automation_run"` (scheduled or manual automation fire), and `"suggestion_accepted"`.
+- **Trigger kinds:** `"mention"` (`@handle` mention in a channel), `"dm"` (DM or group DM including the agent), `"thread_reply"` (reply in a thread the agent started or has posted in), `"automation_run"` (scheduled or manual automation fire), `"suggestion_accepted"` (human accepted a pending suggestion), and `"channel_activity"` (debounced proactive batch of new messages in a channel where an enabled agent has effective autonomy `suggest` or `act`).
 - **Single-place guardrails:**
   - **Explicit channel membership:** the agent must be an active member in `channel_members` for the channel (even on public channels), and its profile must have `enabled: true`.
   - **No self-triggers:** messages authored by the agent never trigger it.
@@ -220,3 +228,17 @@ Because `awen-server` only stores hashed actor tokens, the hosted runtime worker
    AWEN_URL=http://127.0.0.1:8080 AWEN_RUNTIME_SECRET="your-strong-secret" ANTHROPIC_API_KEY="sk-ant-..." .venv/bin/python -m agent_runtime
    ```
 See [workers/agent-runtime/README.md](../workers/agent-runtime/README.md) for all environment variables and local testing with the zero-cost `fake` provider.
+
+## Proactive Agents, Suggestions & Per-Channel Autonomy
+
+Agents configured with effective autonomy `"suggest"` or `"act"` watch channels they belong to and speak up or offer suggestions without being `@mentioned`:
+
+- **Per-channel autonomy override (`agent_channel_autonomy`):** Owners and workspace admins can override an agent's profile autonomy per channel via `PUT /v1/agents/:actor_id/channels/:channel_id/autonomy` (`{"autonomy": "on_request" | "suggest" | "act" | null}`) or `DELETE /v1/agents/:actor_id/channels/:channel_id/autonomy`. Effective autonomy is always `override ?? profile.autonomy`. Agents whose effective autonomy is `"on_request"` never receive `channel_activity` triggers, cannot create suggestions (`403`), and cannot post proactively (`403`).
+- **Debounced proactive feed (`channel_activity`):** Messages in channels where an enabled agent is an explicit member and has effective autonomy `"suggest"` or `"act"` (and did not already match a direct `mention`/`dm`/`thread_reply` trigger) are batched per `(agent_actor_id, channel_id)` over a quiet window (`AWEN_PROACTIVE_DEBOUNCE_SECS`, default `15`s) before emitting a single durable `channel_activity` trigger into `agent_triggers` carrying `message_ids`, hydrated `messages`, and `effective_autonomy`. Never fires for the agent's own messages, never in DMs unless the agent is a member, and enforces hop limits (`AWEN_TRIGGER_MAX_HOPS`) and `daily_turn_budget`.
+- **Suggestions (`agent_suggestions`):**
+  - **Create (`POST /v1/agents/me/suggestions`):** Active, enabled agent member with effective autonomy `"suggest"` or `"act"` submits `{"channel_id", "thread_root_id"?, "summary", "proposed_action"}`. Emits `agent.suggestion` strictly to channel members. Pending suggestions automatically expire after 24 hours (`AWEN_SUGGESTION_TTL_SECS`, default `86400`s), emitting `agent.suggestion_resolved` with `state: "expired"`.
+  - **List (`GET /v1/channels/:id/suggestions`):** Returns `{ "suggestions": [...] }` of pending non-expired suggestions ordered oldest first.
+  - **Accept (`POST /v1/suggestions/:id/accept`):** Human channel members only. Marks the suggestion `accepted`, emits `agent.suggestion_resolved` to channel members, and enqueues a `suggestion_accepted` trigger for the agent carrying `proposed_action` in `prompt` and `suggestion_id`.
+  - **Dismiss (`POST /v1/suggestions/:id/dismiss`):** Human agent owner or channel member only. Marks the suggestion `dismissed`, emits `agent.suggestion_resolved` to channel members, and suppresses further suggestions by that agent in that thread (`409 Conflict`).
+- **Daily noise budget:** Enforced server-side across combined unsolicited posts (`proactive: true` or posted while handling a `channel_activity` trigger), proactive drafts, and suggestions: max `AWEN_PROACTIVE_NOISE_BUDGET` (default `5`) per agent per channel per UTC day (`429 Too Many Requests` once exhausted). Solicited replies (`@mention`, DM, thread reply, automation, or `suggestion_accepted`) are not constrained by the noise budget.
+- **MCP & CLI:** External agents can create suggestions via MCP tool `awen_create_suggestion`. CLI commands: `awen suggestions create|list|accept|dismiss` and `awen agents autonomy list|get|set|clear`.

@@ -20,6 +20,11 @@ DEFAULT_ALLOWED_TOOLS: tuple[str, ...] = (
     "react",
     "set_status",
     "create_draft",
+    "create_suggestion",
+)
+
+PROACTIVE_SUGGEST_BLOCKED_TOOLS: frozenset[str] = frozenset(
+    {"reply_in_thread", "post_message", "create_draft", "start_jam"}
 )
 
 ALL_TOOL_SPECS: dict[str, ToolSpec] = {
@@ -116,6 +121,35 @@ ALL_TOOL_SPECS: dict[str, ToolSpec] = {
             "required": ["channel_id", "body"],
         },
     ),
+    "create_suggestion": ToolSpec(
+        name="create_suggestion",
+        description=(
+            "Create a pending proactive suggestion card in a channel or thread offering an action "
+            "for a human teammate to accept or dismiss. Use this in 'suggest' mode instead of posting a reply."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "channel_id": {
+                    "type": "string",
+                    "description": "Target channel ID.",
+                },
+                "summary": {
+                    "type": "string",
+                    "description": "Short human-readable summary of what you offer to do.",
+                },
+                "proposed_action": {
+                    "type": "string",
+                    "description": "Concrete task/action you will execute if a human accepts the suggestion.",
+                },
+                "thread_root_id": {
+                    "type": "string",
+                    "description": "Optional root message ID if suggesting an action for a specific thread.",
+                },
+            },
+            "required": ["channel_id", "summary", "proposed_action"],
+        },
+    ),
     "react": ToolSpec(
         name="react",
         description="Add an emoji reaction to a message.",
@@ -204,25 +238,35 @@ ALL_TOOL_SPECS: dict[str, ToolSpec] = {
 }
 
 
-def effective_allowed_tools(profile: dict[str, Any]) -> frozenset[str]:
+def effective_allowed_tools(profile: dict[str, Any], *, proactive_mode: str = "") -> frozenset[str]:
     """Return the effective set of allowed tool names for an agent profile.
 
     - `allowed_tools is None` (or omitted): safe default set.
     - `allowed_tools == []`: denies all tools.
     - Otherwise: explicit allowlist from profile.
+    - When `proactive_mode == "suggest"`, direct reply tools are withheld and
+      `create_suggestion` is enabled (unless `allowed_tools == []`).
     """
     raw = profile.get("allowed_tools")
     if raw is None:
-        return frozenset(DEFAULT_ALLOWED_TOOLS)
-    return frozenset(str(name) for name in raw if isinstance(name, str) and name.strip())
+        allowed = set(DEFAULT_ALLOWED_TOOLS)
+    else:
+        allowed = {str(name) for name in raw if isinstance(name, str) and name.strip()}
+
+    if proactive_mode == "suggest":
+        had_tools = raw is None or len(allowed) > 0
+        allowed.difference_update(PROACTIVE_SUGGEST_BLOCKED_TOOLS)
+        if had_tools:
+            allowed.add("create_suggestion")
+    return frozenset(allowed)
 
 
-def build_exposed_tools(profile: dict[str, Any]) -> list[ToolSpec]:
+def build_exposed_tools(profile: dict[str, Any], *, proactive_mode: str = "") -> list[ToolSpec]:
     """Return deterministically sorted ToolSpecs filtered by `profile.allowed_tools`.
 
     Deterministic ordering keeps the system+tools prefix byte-stable for prompt caching.
     """
-    allowed = effective_allowed_tools(profile)
+    allowed = effective_allowed_tools(profile, proactive_mode=proactive_mode)
     specs = [spec for name, spec in ALL_TOOL_SPECS.items() if name in allowed]
     specs.sort(key=lambda s: s.name)
     return specs
@@ -234,8 +278,12 @@ class ToolExecutionResult:
     rejected: bool = False
     posted_reply: bool = False
     created_draft: bool = False
+    created_suggestion: bool = False
     posted_message_id: str = ""
     created_draft_id: str = ""
+    created_suggestion_id: str = ""
+    budget_exceeded: bool = False
+    suppressed: bool = False
 
 
 def _json_dumps(obj: Any) -> str:
@@ -253,6 +301,7 @@ async def execute_tool_call(
     send_mode: str,
     allowed_tools: frozenset[str],
     tool_use: ToolUseBlock,
+    proactive: bool = False,
 ) -> ToolExecutionResult:
     """Validate `tool_use` against `allowed_tools` and execute its Awen HTTP call."""
     name = tool_use.name
@@ -361,7 +410,13 @@ async def execute_tool_call(
                     )
                 )
             if send_mode != "direct":
-                draft = await client.create_draft(agent_id, ch_id, body, thread_root_id=thread_root)
+                draft = await client.create_draft(
+                    agent_id,
+                    ch_id,
+                    body,
+                    thread_root_id=thread_root,
+                    proactive=proactive,
+                )
                 return ToolExecutionResult(
                     block=ToolResultBlock(
                         tool_use_id=tool_use.id,
@@ -376,6 +431,7 @@ async def execute_tool_call(
                 body,
                 thread_root_id=thread_root,
                 client_nonce=f"trg:{trigger_id}:{tool_use.id}",
+                proactive=proactive,
             )
             return ToolExecutionResult(
                 block=ToolResultBlock(
@@ -398,7 +454,13 @@ async def execute_tool_call(
                         is_error=True,
                     )
                 )
-            draft = await client.create_draft(agent_id, ch_id, body, thread_root_id=thread_root)
+            draft = await client.create_draft(
+                agent_id,
+                ch_id,
+                body,
+                thread_root_id=thread_root,
+                proactive=proactive,
+            )
             return ToolExecutionResult(
                 block=ToolResultBlock(
                     tool_use_id=tool_use.id,
@@ -406,6 +468,35 @@ async def execute_tool_call(
                 ),
                 created_draft=(ch_id == trigger_channel_id),
                 created_draft_id=str(draft.get("id") or ""),
+            )
+
+        if name == "create_suggestion":
+            ch_id = str(inp.get("channel_id") or trigger_channel_id).strip()
+            thread_root = str(inp.get("thread_root_id") or trigger_thread_root_id).strip()
+            summary = str(inp.get("summary") or "").strip()
+            proposed_action = str(inp.get("proposed_action") or "").strip()
+            if not ch_id or not summary or not proposed_action:
+                return ToolExecutionResult(
+                    block=ToolResultBlock(
+                        tool_use_id=tool_use.id,
+                        content=_json_dumps({"error": "channel_id, summary, and proposed_action are required"}),
+                        is_error=True,
+                    )
+                )
+            sug = await client.create_suggestion(
+                agent_id,
+                ch_id,
+                summary,
+                proposed_action,
+                thread_root_id=thread_root,
+            )
+            return ToolExecutionResult(
+                block=ToolResultBlock(
+                    tool_use_id=tool_use.id,
+                    content=_json_dumps({"suggestion": sug}),
+                ),
+                created_suggestion=(ch_id == trigger_channel_id),
+                created_suggestion_id=str(sug.get("id") or ""),
             )
 
         if name == "post_message":
@@ -420,7 +511,7 @@ async def execute_tool_call(
                     )
                 )
             if send_mode != "direct":
-                draft = await client.create_draft(agent_id, ch_id, body)
+                draft = await client.create_draft(agent_id, ch_id, body, proactive=proactive)
                 return ToolExecutionResult(
                     block=ToolResultBlock(
                         tool_use_id=tool_use.id,
@@ -434,6 +525,7 @@ async def execute_tool_call(
                 ch_id,
                 body,
                 client_nonce=f"trg:{trigger_id}:{tool_use.id}",
+                proactive=proactive,
             )
             return ToolExecutionResult(
                 block=ToolResultBlock(
@@ -507,7 +599,9 @@ async def execute_tool_call(
                 tool_use_id=tool_use.id,
                 content=_json_dumps({"error": exc.message, "status_code": exc.status_code}),
                 is_error=True,
-            )
+            ),
+            budget_exceeded=(exc.status_code == 429),
+            suppressed=(name == "create_suggestion" and exc.status_code == 409),
         )
     except Exception as exc:
         logger.exception("Unexpected error executing tool=%s for agent_id=%s", name, agent_id)

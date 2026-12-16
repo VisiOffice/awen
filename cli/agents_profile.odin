@@ -198,6 +198,11 @@ run_agents_command :: proc(client: Client, args: []string) {
 		emit_and_exit(st, body, err)
 	}
 
-	fmt.eprintln(`{"error":"usage: awen agents create <workspace_id> <handle> [display_name] [flags...] | awen agents profile get <actor_id> | awen agents profile set <actor_id> [flags...]"}`)
+	if len(args) >= 2 && args[1] == "autonomy" {
+		run_agents_autonomy_cmd(client, args[2:])
+		return
+	}
+
+	fmt.eprintln(`{"error":"usage: awen agents create <workspace_id> <handle> [display_name] [flags...] | awen agents profile get <actor_id> | awen agents profile set <actor_id> [flags...] | awen agents autonomy list|get|set|clear ..."}`)
 	os.exit(1)
 }

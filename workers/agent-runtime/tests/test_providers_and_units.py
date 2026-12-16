@@ -360,7 +360,7 @@ async def test_tools_send_mode_fail_closed_to_draft() -> None:
 
     class FakeAwenClient:
         async def create_draft(
-            self, agent_id: str, channel_id: str, body: str, *, thread_root_id: str = ""
+            self, agent_id: str, channel_id: str, body: str, *, thread_root_id: str = "", proactive: bool = False
         ) -> dict[str, Any]:
             calls.append(("create_draft", {"channel_id": channel_id, "body": body, "thread_root_id": thread_root_id}))
             return {"id": f"drf_{len(calls)}"}
@@ -373,6 +373,7 @@ async def test_tools_send_mode_fail_closed_to_draft() -> None:
             *,
             thread_root_id: str = "",
             client_nonce: str = "",
+            proactive: bool = False,
         ) -> dict[str, Any]:
             calls.append(("post_message", {"channel_id": channel_id, "body": body, "thread_root_id": thread_root_id}))
             return {"id": f"msg_{len(calls)}"}

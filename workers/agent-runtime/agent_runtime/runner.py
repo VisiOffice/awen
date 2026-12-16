@@ -12,6 +12,7 @@ from typing import Any
 
 from .awen_client import AwenAPIError, AwenClient
 from .config import RuntimeConfig
+from .proactive import is_active_human_back_and_forth, run_relevance_check
 from .providers import (
     FatalProviderError,
     ModelProvider,
@@ -40,6 +41,9 @@ class TurnResult:
     rejected_tools: list[str] = field(default_factory=list)
     posted_message_id: str = ""
     created_draft_id: str = ""
+    created_suggestion_id: str = ""
+    relevance_relevant: bool | None = None
+    relevance_reason: str = ""
     usage: dict[str, int] = field(default_factory=dict)
     error: str = ""
 
@@ -160,6 +164,8 @@ def build_trigger_user_message(
     trig_msg = ctx.get("message") if isinstance(ctx.get("message"), dict) else None
     trig_author = ctx.get("author") if isinstance(ctx.get("author"), dict) else None
     prompt_text = str(ctx.get("prompt") or trigger.get("prompt") or "").strip()
+    activity_msgs = ctx.get("messages") if isinstance(ctx.get("messages"), list) else []
+    effective_autonomy = str(ctx.get("effective_autonomy") or "").strip()
 
     header_lines = [
         f"Trigger kind: {kind}",
@@ -169,9 +175,22 @@ def build_trigger_user_message(
         header_lines.append(f"Channel topic: {channel_topic}")
     if thread_root_id:
         header_lines.append(f"Thread root ID: {thread_root_id}")
+    if kind == "channel_activity" and effective_autonomy:
+        header_lines.append(f"Effective channel autonomy: {effective_autonomy}")
 
     trigger_section_lines: list[str] = []
-    if trig_msg:
+    if kind == "channel_activity":
+        trigger_section_lines.append("## New Channel Activity")
+        if activity_msgs:
+            for m in activity_msgs:
+                if isinstance(m, dict):
+                    trigger_section_lines.append(_format_message_line(m, actors_by_id))
+        elif trig_msg:
+            trigger_section_lines.append(_format_message_line(trig_msg, actors_by_id))
+    elif kind == "suggestion_accepted":
+        trigger_section_lines.append("## Accepted Suggestion Task")
+        trigger_section_lines.append(prompt_text or "(execute the accepted suggestion)")
+    elif trig_msg:
         if trig_author and trig_author.get("id"):
             actors_by_id = {**actors_by_id, str(trig_author["id"]): trig_author}
         author_label = _format_actor_label(str(trig_msg.get("author_id") or ""), actors_by_id)
@@ -184,10 +203,27 @@ def build_trigger_user_message(
         trigger_section_lines.append("## Scheduled Automation Prompt")
         trigger_section_lines.append(prompt_text)
 
-    footer = (
-        "Reply directly with your final response text (it will be sent to this thread "
-        "according to your send_mode), or call tools first if you need more context."
-    )
+    if kind == "channel_activity" and effective_autonomy == "suggest":
+        footer = (
+            "You are watching this channel in 'suggest' mode. Do NOT reply directly. "
+            "Call the `create_suggestion` tool with a short `summary` and concrete `proposed_action` "
+            "to propose how you can help, or finish without calling `create_suggestion` to stay quiet."
+        )
+    elif kind == "channel_activity" and effective_autonomy == "act":
+        footer = (
+            "You are watching this channel in 'act' mode. Reply concisely if you can genuinely help "
+            "(your reply will follow your send_mode), or call tools if you need more context."
+        )
+    elif kind == "suggestion_accepted":
+        footer = (
+            "A human teammate accepted your suggestion above. Carry out the proposed action now and "
+            "reply with the result (it will be sent to this thread according to your send_mode)."
+        )
+    else:
+        footer = (
+            "Reply directly with your final response text (it will be sent to this thread "
+            "according to your send_mode), or call tools first if you need more context."
+        )
 
     fixed_blocks = ["\n".join(header_lines), "\n".join(trigger_section_lines), footer]
     fixed_len = sum(len(b) for b in fixed_blocks) + 128
@@ -333,6 +369,9 @@ def _log_turn_summary(res: TurnResult) -> None:
                 "rejected_tools": res.rejected_tools,
                 "posted_message_id": res.posted_message_id,
                 "created_draft_id": res.created_draft_id,
+                "created_suggestion_id": res.created_suggestion_id,
+                "relevance_relevant": res.relevance_relevant,
+                "relevance_reason": res.relevance_reason,
                 "usage": res.usage,
                 "outcome": res.outcome,
                 "ack_result": res.ack_result,
@@ -417,20 +456,54 @@ async def handle_trigger(
 
     result.model = f"{provider_name}/{model_name}"
 
-    await _best_effort_status(
-        client,
-        agent_id,
-        channel_id,
-        "thinking",
-        detail="Thinking...",
-        thread_root_id=thread_root_id,
-    )
+    trigger_kind = str(trigger.get("kind") or "mention")
+    is_proactive_trigger = trigger_kind == "channel_activity"
+    proactive_mode = ""
+    set_thinking_status = False
 
     try:
         # Gather volatile context (bounded history + actor map) from Awen REST API.
         recent_messages: list[dict[str, Any]] = []
         thread_messages: list[dict[str, Any]] = []
         actors_by_id: dict[str, dict[str, Any]] = {}
+
+        if is_proactive_trigger:
+            eff_autonomy = str(ctx.get("effective_autonomy") or "").strip()
+            if not eff_autonomy and channel_id:
+                try:
+                    auto_info = await client.get_channel_autonomy(agent_id, channel_id)
+                    eff_autonomy = str(auto_info.get("effective_autonomy") or "").strip()
+                except Exception as exc:
+                    logger.warning(
+                        "Failed fetching channel autonomy agent=%s channel=%s; failing closed to on_request: %s",
+                        agent_id,
+                        channel_id,
+                        exc,
+                    )
+                    eff_autonomy = "on_request"
+            if not eff_autonomy:
+                eff_autonomy = "on_request"
+
+            if eff_autonomy not in ("suggest", "act"):
+                result.outcome = "skipped"
+                result.ack_result = "done"
+                await _safe_ack(client, agent_id, trigger_id, "done")
+                return result
+            proactive_mode = eff_autonomy
+            if isinstance(ctx, dict) and not ctx.get("effective_autonomy"):
+                ctx = {**ctx, "effective_autonomy": eff_autonomy}
+                delivery = {**delivery, "context": ctx}
+
+        if not is_proactive_trigger:
+            await _best_effort_status(
+                client,
+                agent_id,
+                channel_id,
+                "thinking",
+                detail="Thinking...",
+                thread_root_id=thread_root_id,
+            )
+            set_thinking_status = True
 
         if channel_id:
             try:
@@ -456,10 +529,64 @@ async def handle_trigger(
             except Exception as exc:
                 logger.debug("Failed fetching workspace actors ws=%s: %s", workspace_id, exc)
 
+        if is_proactive_trigger:
+            activity_msgs = [
+                m for m in (ctx.get("messages") or []) if isinstance(m, dict)
+            ]
+            if not activity_msgs and isinstance(ctx.get("message"), dict):
+                activity_msgs = [ctx["message"]]
+            if not activity_msgs and recent_messages:
+                activity_msgs = recent_messages[-5:]
+
+            # Never interrupt an active human back-and-forth within the cooldown window.
+            if is_active_human_back_and_forth(
+                thread_root_id=thread_root_id,
+                recent_messages=recent_messages,
+                thread_messages=thread_messages,
+                activity_messages=activity_msgs,
+                actors_by_id=actors_by_id,
+                cooldown_secs=config.active_thread_cooldown_secs,
+            ):
+                result.outcome = "skipped_active_thread"
+                result.ack_result = "done"
+                await _safe_ack(client, agent_id, trigger_id, "done")
+                return result
+
+            # Cheap separate relevance check before committing to a full turn.
+            rel = await run_relevance_check(
+                providers=providers,
+                relevance_model=config.relevance_model,
+                actor=actor,
+                profile=profile,
+                channel_name=str(ctx.get("channel_name") or channel_id),
+                channel_topic=str(ctx.get("channel_topic") or ""),
+                effective_autonomy=proactive_mode,
+                activity_messages=activity_msgs,
+                actors_by_id=actors_by_id,
+            )
+            _merge_usage(result.usage, rel.usage)
+            result.relevance_relevant = rel.relevant
+            result.relevance_reason = rel.reason
+            if not rel.relevant:
+                result.outcome = "skipped_irrelevant"
+                result.ack_result = "done"
+                await _safe_ack(client, agent_id, trigger_id, "done")
+                return result
+
+            await _best_effort_status(
+                client,
+                agent_id,
+                channel_id,
+                "thinking",
+                detail="Thinking...",
+                thread_root_id=thread_root_id,
+            )
+            set_thinking_status = True
+
         # Byte-stable system prompt & deterministic filtered tool list per agent.
         system_prompt = build_system_prompt(actor, profile)
-        allowed = effective_allowed_tools(profile)
-        exposed_tools = build_exposed_tools(profile)
+        allowed = effective_allowed_tools(profile, proactive_mode=proactive_mode)
+        exposed_tools = build_exposed_tools(profile, proactive_mode=proactive_mode)
 
         # All volatile per-trigger context lives strictly in the user message.
         user_content = build_trigger_user_message(
@@ -474,6 +601,8 @@ async def handle_trigger(
         final_text = ""
         responded_via_tool = False
         completed_loop = False
+        saw_budget_exceeded = False
+        saw_suppressed = False
 
         for iteration in range(1, config.max_iterations + 1):
             result.iterations = iteration
@@ -529,15 +658,22 @@ async def handle_trigger(
                         send_mode=send_mode,
                         allowed_tools=allowed,
                         tool_use=tu,
+                        proactive=is_proactive_trigger,
                     )
                     if exec_res.rejected:
                         result.rejected_tools.append(tu.name)
-                    if exec_res.posted_reply or exec_res.created_draft:
+                    if exec_res.posted_reply or exec_res.created_draft or exec_res.created_suggestion:
                         responded_via_tool = True
                     if exec_res.posted_message_id:
                         result.posted_message_id = exec_res.posted_message_id
                     if exec_res.created_draft_id:
                         result.created_draft_id = exec_res.created_draft_id
+                    if exec_res.created_suggestion_id:
+                        result.created_suggestion_id = exec_res.created_suggestion_id
+                    if exec_res.budget_exceeded:
+                        saw_budget_exceeded = True
+                    if exec_res.suppressed:
+                        saw_suppressed = True
                     tool_results.append(exec_res.block)
 
                 # Return ALL tool_result blocks in ONE user message.
@@ -567,6 +703,18 @@ async def handle_trigger(
             await _safe_ack(client, agent_id, trigger_id, "failed")
             return result
 
+        # In `suggest` mode for `channel_activity`, NEVER auto-post final text as a reply or draft.
+        if proactive_mode == "suggest":
+            if saw_suppressed and not result.created_suggestion_id:
+                result.outcome = "suppressed"
+            elif saw_budget_exceeded and not result.created_suggestion_id:
+                result.outcome = "budget_exceeded"
+            else:
+                result.outcome = "done"
+            result.ack_result = "done"
+            await _safe_ack(client, agent_id, trigger_id, "done")
+            return result
+
         if not responded_via_tool and final_text and channel_id:
             await _best_effort_status(
                 client,
@@ -576,25 +724,47 @@ async def handle_trigger(
                 detail="Replying...",
                 thread_root_id=thread_root_id,
             )
-            if send_mode == "direct":
-                posted = await client.post_message(
-                    agent_id,
-                    channel_id,
-                    final_text,
-                    thread_root_id=thread_root_id,
-                    client_nonce=f"trg:{trigger_id}",
-                )
-                result.posted_message_id = str(posted.get("id") or "")
-            else:
-                draft = await client.create_draft(
-                    agent_id,
-                    channel_id,
-                    final_text,
-                    thread_root_id=thread_root_id,
-                )
-                result.created_draft_id = str(draft.get("id") or "")
+            try:
+                if send_mode == "direct":
+                    posted = await client.post_message(
+                        agent_id,
+                        channel_id,
+                        final_text,
+                        thread_root_id=thread_root_id,
+                        client_nonce=f"trg:{trigger_id}",
+                        proactive=is_proactive_trigger,
+                    )
+                    result.posted_message_id = str(posted.get("id") or "")
+                else:
+                    draft = await client.create_draft(
+                        agent_id,
+                        channel_id,
+                        final_text,
+                        thread_root_id=thread_root_id,
+                        proactive=is_proactive_trigger,
+                    )
+                    result.created_draft_id = str(draft.get("id") or "")
+            except AwenAPIError as exc:
+                if is_proactive_trigger and exc.status_code == 429:
+                    result.outcome = "budget_exceeded"
+                    result.ack_result = "done"
+                    result.error = exc.message
+                    await _safe_ack(client, agent_id, trigger_id, "done")
+                    return result
+                if is_proactive_trigger and exc.status_code in (403, 409):
+                    result.outcome = "suppressed"
+                    result.ack_result = "done"
+                    result.error = exc.message
+                    await _safe_ack(client, agent_id, trigger_id, "done")
+                    return result
+                raise
 
-        result.outcome = "done"
+        if saw_budget_exceeded and not result.posted_message_id and not result.created_draft_id and not result.created_suggestion_id:
+            result.outcome = "budget_exceeded"
+        elif saw_suppressed and not result.posted_message_id and not result.created_draft_id and not result.created_suggestion_id:
+            result.outcome = "suppressed"
+        else:
+            result.outcome = "done"
         result.ack_result = "done"
         await _safe_ack(client, agent_id, trigger_id, "done")
         return result
@@ -614,11 +784,12 @@ async def handle_trigger(
         await _safe_ack(client, agent_id, trigger_id, "failed")
         return result
     finally:
-        await _best_effort_status(
-            client,
-            agent_id,
-            channel_id,
-            "idle",
-            thread_root_id=thread_root_id,
-        )
+        if set_thinking_status:
+            await _best_effort_status(
+                client,
+                agent_id,
+                channel_id,
+                "idle",
+                thread_root_id=thread_root_id,
+            )
         _log_turn_summary(result)
