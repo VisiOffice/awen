@@ -1,7 +1,15 @@
 import type {
   ActivityItem,
   Actor,
+  AgentAutomation,
+  AgentAutomationCreate,
+  AgentAutomationPatch,
+  AgentCreatePayload,
   AgentCreateResponse,
+  AgentDraft,
+  AgentProfile,
+  AgentProfilePatch,
+  AgentStatus,
   Attachment,
   AuditLogEntry,
   AuthSessionResponse,
@@ -15,11 +23,13 @@ import type {
   ChannelPin,
   CreateCustomEmojiResponse,
   CustomEmoji,
+  DraftSendResponse,
   Jam,
   JamJoinResponse,
   JamTranscript,
   Message,
   NotificationPrefsResponse,
+  PresenceResponse,
   Reaction,
   Reminder,
   ScheduledMessage,
@@ -140,7 +150,7 @@ export class AwenApi {
   }
 
   getPresence(workspaceId: string) {
-    return this.request<{ online_actor_ids: string[] }>(
+    return this.request<PresenceResponse>(
       "GET",
       `/v1/workspaces/${workspaceId}/presence`,
     );
@@ -178,11 +188,61 @@ export class AwenApi {
     );
   }
 
-  createAgent(workspaceId: string, handle: string, display_name: string) {
-    return this.request<AgentCreateResponse>("POST", `/v1/workspaces/${workspaceId}/agents`, {
-      handle,
-      display_name,
-    });
+  createAgent(workspaceId: string, payload: AgentCreatePayload) {
+    return this.request<AgentCreateResponse>("POST", `/v1/workspaces/${workspaceId}/agents`, payload);
+  }
+
+  getAgentProfile(actorId: string) {
+    return this.request<AgentProfile>("GET", `/v1/agents/${actorId}/profile`);
+  }
+
+  updateAgentProfile(actorId: string, patch: AgentProfilePatch) {
+    return this.request<AgentProfile>("PATCH", `/v1/agents/${actorId}/profile`, patch);
+  }
+
+  listChannelDrafts(channelId: string) {
+    return this.request<{ drafts: AgentDraft[] }>("GET", `/v1/channels/${channelId}/drafts`);
+  }
+
+  sendDraft(draftId: string, body?: string) {
+    const payload = body !== undefined ? { body } : {};
+    return this.request<DraftSendResponse>("POST", `/v1/drafts/${draftId}/send`, payload);
+  }
+
+  discardDraft(draftId: string) {
+    return this.request<AgentDraft>("POST", `/v1/drafts/${draftId}/discard`, {});
+  }
+
+  listChannelAgentStatuses(channelId: string) {
+    return this.request<{ statuses: AgentStatus[] }>("GET", `/v1/channels/${channelId}/agent-statuses`);
+  }
+
+  listAutomations(workspaceId: string, agentActorId?: string) {
+    const qs = agentActorId ? `?agent_actor_id=${encodeURIComponent(agentActorId)}` : "";
+    return this.request<{ automations: AgentAutomation[] }>(
+      "GET",
+      `/v1/workspaces/${workspaceId}/automations${qs}`,
+    );
+  }
+
+  createAutomation(workspaceId: string, payload: AgentAutomationCreate) {
+    return this.request<AgentAutomation>("POST", `/v1/workspaces/${workspaceId}/automations`, payload);
+  }
+
+  updateAutomation(automationId: string, patch: AgentAutomationPatch) {
+    return this.request<AgentAutomation>("PATCH", `/v1/automations/${automationId}`, patch);
+  }
+
+  deleteAutomation(automationId: string) {
+    return this.request<{ ok: boolean }>("DELETE", `/v1/automations/${automationId}`);
+  }
+
+  runAutomationNow(automationId: string) {
+    return this.request<{ automation: AgentAutomation; event: AwenEvent }>(
+      "POST",
+      `/v1/automations/${automationId}/run`,
+      {},
+    );
   }
 
   revokeActor(workspaceId: string, actorId: string) {
