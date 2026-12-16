@@ -45,8 +45,10 @@ test_backchannel_logout_ends_device_tokens :: proc(t: ^testing.T) {
 	testing.expect(t, !ok_b, "subject logout ends all of that person's tokens")
 	testing.expect(t, ok_bob, "other people's tokens are untouched")
 
-	// A different issuer's logout never matches.
+	// A different issuer's logout never matches (both subject-only and sid-only).
 	ended, err = store_end_sessions(&s, "https://other.example.test", "sub_bob", "")
+	testing.expect_value(t, len(ended), 0)
+	ended, err = store_end_sessions(&s, "https://other.example.test", "", "sid_bob_1")
 	testing.expect_value(t, len(ended), 0)
 	_, _, ok_bob = store_authenticate_device_token(&s, bob_a)
 	testing.expect(t, ok_bob)

@@ -321,6 +321,9 @@ store_end_sessions :: proc(
 		if dt.revoked_at != 0 {
 			continue
 		}
+		if u, uok := s.users[dt.user_id]; !uok || u.issuer != issuer {
+			continue
+		}
 		match := false
 		if sid != "" {
 			match = dt.sid == sid && (subject == "" || (user_id != "" && dt.user_id == user_id))
