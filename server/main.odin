@@ -118,6 +118,8 @@ main :: proc() {
 		},
 		max_upload_bytes     = env_i64_positive("AWEN_MAX_UPLOAD_BYTES", DEFAULT_MAX_UPLOAD_BYTES),
 		disable_unfurl_fetch = env_bool("AWEN_DISABLE_UNFURL_FETCH", false),
+		trigger_claim_timeout_secs = env_i64_positive("AWEN_TRIGGER_CLAIM_TIMEOUT_SECS", DEFAULT_TRIGGER_CLAIM_TIMEOUT_SECS),
+		trigger_max_hops           = i32(env_i64_positive("AWEN_TRIGGER_MAX_HOPS", i64(DEFAULT_TRIGGER_MAX_HOPS))),
 	}
 
 	srv: Server

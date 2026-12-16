@@ -286,6 +286,7 @@ store_send_draft :: proc(
 	}
 
 	msg_evt = append_event_locked(s, ch.workspace_id, ch.id, agent.id, "message.created", msg)
+	evaluate_message_triggers_locked(s, msg, msg_evt.seq)
 
 	draft.state = "edited_sent" if edited else "sent"
 	draft.resolved_by = strings.clone(resolver.id)
@@ -493,6 +494,7 @@ handle_drafts_route :: proc(srv: ^Server, req: Http_Request, actor: protocol.Act
 			return json_error(draft_error_status(serr), serr)
 		}
 		hub_broadcast_event_to_channel_members(srv, msg_evt)
+		server_notify_triggers_for_seq(srv, msg_evt.seq)
 		push_dispatch_message_wake(srv, res.message)
 		unfurl_dispatch_message(srv, res.message)
 		hub_broadcast_event_to_channel_members(srv, resolved_evt)

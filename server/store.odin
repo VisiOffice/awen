@@ -95,6 +95,10 @@ Store :: struct {
 	agent_automations:     map[string]protocol.Agent_Automation,
 	audit_logs:            [dynamic]protocol.Audit_Log_Entry,
 	agent_profiles:        map[string]protocol.Agent_Profile, // key: agent actor_id
+	agent_triggers:        map[string]protocol.Agent_Trigger, // key: trigger id
+	agent_trigger_order:   [dynamic]string,
+	agent_trigger_dedup:   map[string]string, // key: "<agent_actor_id>:<message_id>" -> trigger_id
+	trigger_max_hops:      i32,
 	events:                [dynamic]protocol.Event,
 }
 
@@ -133,6 +137,10 @@ store_init :: proc(s: ^Store, database_url := "") -> (err_msg: string) {
 	s.agent_automations = make(map[string]protocol.Agent_Automation)
 	s.audit_logs = make([dynamic]protocol.Audit_Log_Entry)
 	s.agent_profiles = make(map[string]protocol.Agent_Profile)
+	s.agent_triggers = make(map[string]protocol.Agent_Trigger)
+	s.agent_trigger_order = make([dynamic]string)
+	s.agent_trigger_dedup = make(map[string]string)
+	s.trigger_max_hops = DEFAULT_TRIGGER_MAX_HOPS
 	s.events = make([dynamic]protocol.Event)
 
 	if database_url != "" {
@@ -196,6 +204,9 @@ store_destroy :: proc(s: ^Store) {
 	delete(s.agent_automations)
 	delete(s.audit_logs)
 	destroy_agent_profiles(s)
+	delete(s.agent_triggers)
+	delete(s.agent_trigger_order)
+	delete(s.agent_trigger_dedup)
 	delete(s.events)
 }
 
@@ -1077,6 +1088,7 @@ store_post_message :: proc(
 	}
 
 	evt = append_event_locked(s, ch.workspace_id, ch.id, actor.id, "message.created", msg)
+	evaluate_message_triggers_locked(s, msg, evt.seq)
 	return msg, evt, false, ""
 }
 

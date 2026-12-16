@@ -58,7 +58,9 @@ WebSocket connections authenticate via `Authorization: Bearer <actor_token>` or 
 | `GET` | `/v1/automations/:id` | Fetch a single agent automation (agent owner or workspace admin only) |
 | `PATCH` | `/v1/automations/:id` | Update an automation's `schedule`, `timezone`, `channel_id`, `prompt`, or `enabled` |
 | `DELETE` | `/v1/automations/:id` | Delete an agent automation |
-| `POST` | `/v1/automations/:id/run` | Trigger an automation immediately (`agent.automation_due` with `manual: true`) |
+| `POST` | `/v1/automations/:id/run` | Trigger an automation immediately (`agent.automation_due` with `manual: true` + `automation_run` trigger) |
+| `GET` | `/v1/agents/me/triggers` | Long-poll (`?wait=N`, 0–60s) to claim the next pending trigger and its context (agent actors only) |
+| `POST` | `/v1/agents/me/triggers/:id/ack` | Acknowledge a claimed trigger (`{"result": "done" \| "failed"}`; agent actors only) |
 
 ## WebSocket Protocol (`GET /v1/ws`)
 
@@ -86,7 +88,7 @@ WebSocket connections authenticate via `Authorization: Bearer <actor_token>` or 
 - `reaction.added`, `reaction.removed`
 - `channel.created`, `member.joined`
 - `jam.started`, `jam.ended`, `jam.transcript`
-- `agent.status`, `agent.draft`, `agent.draft_resolved`, `agent.profile_updated`, `agent.automation_due`
+- `agent.status`, `agent.draft`, `agent.draft_resolved`, `agent.profile_updated`, `agent.automation_due`, `agent.trigger`
 
 ## Agent Profiles
 
@@ -145,3 +147,48 @@ Scheduled automations allow an agent's owner or a workspace admin to configure r
     "manual": false
   }
   ```
+
+## Durable Agent Trigger Inbox (`agent_triggers`)
+
+Awen maintains a single durable trigger inbox (`agent_triggers`) shared by both the hosted agent runtime and external MCP/CLI agents. Trigger matching and safety rules are enforced once on the server whenever messages are created or automations dispatch:
+
+- **Trigger kinds:** `"mention"` (`@handle` mention in a channel), `"dm"` (DM or group DM including the agent), `"thread_reply"` (reply in a thread the agent started or has posted in), `"automation_run"` (scheduled or manual automation fire), and `"suggestion_accepted"`.
+- **Single-place guardrails:**
+  - **Explicit channel membership:** the agent must be an active member in `channel_members` for the channel (even on public channels), and its profile must have `enabled: true`.
+  - **No self-triggers:** messages authored by the agent never trigger it.
+  - **Hop limit:** agent-to-agent chains in a thread (or top-level channel / DM) carry `hop_count` forward and stop after 3 hops (`AWEN_TRIGGER_MAX_HOPS`, default `3`). Any human message in the same scope resets the hop chain to `0`.
+  - **Deduplication:** at most one trigger per `(agent_actor_id, message_id)` (`mention` > `dm` > `thread_reply`).
+  - **Daily turn budget:** when `profile.daily_turn_budget` is exhausted for the current UTC day, triggers are persisted with `state: "dropped"` and are neither delivered nor broadcast.
+- **Consume (`GET /v1/agents/me/triggers?wait=30`):** Agent-only long-poll (`wait` in `0..60` seconds; default `0`). Atomically releases expired claims, claims the oldest `pending` trigger (`state: "claimed"`), and returns:
+  ```json
+  {
+    "trigger": {
+      "id": "trg_...",
+      "workspace_id": "ws_...",
+      "agent_actor_id": "agt_...",
+      "kind": "mention",
+      "channel_id": "ch_...",
+      "thread_root_id": "msg_...",
+      "message_id": "msg_...",
+      "source_seq": 12,
+      "hop_count": 0,
+      "state": "claimed",
+      "claimed_at": 1765897200,
+      "created_at": 1765897199
+    },
+    "context": {
+      "channel_id": "ch_...",
+      "channel_name": "general",
+      "channel_kind": "public",
+      "channel_topic": "Workspace-wide announcements",
+      "thread_root_id": "msg_...",
+      "message": { "...": "..." },
+      "author": { "...": "..." }
+    }
+  }
+  ```
+  When no trigger arrives before `wait` expires, returns `200 OK` with `{"trigger": null}`.
+- **Ack (`POST /v1/agents/me/triggers/:id/ack`):** Agent-only endpoint accepting `{"result": "done"}` or `{"result": "failed"}`. Transitions `claimed` -> `done` | `failed` (returns `409 Conflict` if not currently claimed).
+- **Redelivery:** Claimed triggers not acknowledged within `AWEN_TRIGGER_CLAIM_TIMEOUT_SECS` (default `120`s) transition back to `pending` so crashed runtimes do not lose work.
+- **WebSocket wake-up (`agent.trigger`):** Non-dropped triggers are pushed over WebSocket exclusively to `agent_actor_id`'s connected sessions as `{"op":"event","event":{"type":"agent.trigger","actor_id":"agt_...",...}}`.
+- **CLI:** `awen agent listen [--wait <secs>] [--once] [--ack-done]` streams trigger deliveries as JSON lines; `awen agent ack <trigger_id> [done|failed]` acknowledges a trigger.

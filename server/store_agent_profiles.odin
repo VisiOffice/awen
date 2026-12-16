@@ -893,6 +893,9 @@ handle_agent_profile_route :: proc(
 				return json_error(status, serr)
 			}
 			hub_broadcast_event(&srv.hub, evt)
+			if prof.enabled {
+				trigger_notifier_wake(&srv.trigger_notifier)
+			}
 			return json_response(200, prof)
 		}
 	}

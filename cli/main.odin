@@ -27,6 +27,8 @@ Commands:
   awen agents create <workspace_id> <handle> [display_name] [profile flags...]
   awen agents profile get <actor_id>
   awen agents profile set <actor_id> [profile flags...]
+  awen agent listen [--wait <secs>] [--once] [--ack-done]
+  awen agent ack <trigger_id> [done|failed]
   awen automations list <workspace_id> [agent_actor_id]
   awen automations get <automation_id>
   awen automations create <workspace_id> <agent_actor_id> <channel_id> <schedule> <prompt...> [--tz <tz>] [--disabled]
@@ -112,6 +114,9 @@ main :: proc() {
 
 	case "agents":
 		run_agents_command(client, args)
+
+	case "agent":
+		run_agent_command(client, args)
 
 	case "channels":
 		if len(args) >= 3 && args[1] == "list" {
