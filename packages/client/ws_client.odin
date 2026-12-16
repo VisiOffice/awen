@@ -106,23 +106,30 @@ ws_client_subscribe :: proc(ws: ^WS_Client, channel_ids: []string) {
 			append(&ws.subscribed, strings.clone(cid, ws.alloc))
 		}
 	}
-	Sub_Msg :: struct {
-		op:          string   `json:"op"`,
-		channel_ids: []string `json:"channel_ids"`,
-	}
-	if b, err := json.marshal(Sub_Msg{op = "subscribe", channel_ids = ws.subscribed[:]}, allocator = context.temp_allocator); err == nil {
-		append(&ws.outgoing_queue, strings.clone(string(b), ws.alloc))
+	if ws.status == .Connected {
+		Sub_Msg :: struct {
+			op:          string   `json:"op"`,
+			channel_ids: []string `json:"channel_ids"`,
+		}
+		if b, err := json.marshal(Sub_Msg{op = "subscribe", channel_ids = ws.subscribed[:]}, allocator = context.temp_allocator); err == nil {
+			append(&ws.outgoing_queue, strings.clone(string(b), ws.alloc))
+		}
 	}
 }
 
 ws_client_send_typing :: proc(ws: ^WS_Client, channel_id: string) {
+	if channel_id == "" {
+		return
+	}
 	Typing_Msg :: struct {
 		op:         string `json:"op"`,
 		channel_id: string `json:"channel_id"`,
 	}
 	if b, err := json.marshal(Typing_Msg{op = "typing", channel_id = channel_id}, allocator = context.temp_allocator); err == nil {
 		sync.mutex_lock(&ws.mu)
-		append(&ws.outgoing_queue, strings.clone(string(b), ws.alloc))
+		if ws.status == .Connected {
+			append(&ws.outgoing_queue, strings.clone(string(b), ws.alloc))
+		}
 		sync.mutex_unlock(&ws.mu)
 	}
 }

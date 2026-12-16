@@ -5,6 +5,7 @@ import "core:os"
 import "core:strings"
 import "core:sync"
 import "core:thread"
+import "core:time"
 import "core:unicode/utf8"
 import "dagda:dagda"
 import "dagda:dagda/controls"
@@ -108,6 +109,8 @@ submit_composer :: proc(app: ^Desktop_App) -> bool {
 		enqueue_job(app, {kind = .Send_Message, str1 = cid, str2 = text})
 	}
 
+	client.state_clear_unread_divider(&app.client_state, cid)
+	app.last_typing_sent_ok = false
 	app.composer_text = copy_into(app.composer_buf[:], "")
 	app.composer_caret = 0
 	app.composer_dismiss = -1
@@ -524,6 +527,19 @@ on_text_commit :: proc(ud: rawptr, id: dagda.Object_Id, new_text: string) -> boo
 		return true
 	case ID_COMPOSER_FIELD:
 		app.composer_text = copy_into(app.composer_buf[:], new_text)
+		trimmed := strings.trim_space(app.composer_text)
+		if sync.atomic_load(&app.ws_started) && len(trimmed) > 0 && !strings.has_prefix(trimmed, "/") {
+			cid := active_channel_id(app)
+			if cid != "" {
+				now := time.now()
+				if !app.last_typing_sent_ok || cid != app.last_typing_ch || time.since(app.last_typing_sent_at) >= 3 * time.Second {
+					client.ws_client_send_typing(&app.ws, cid)
+					app.last_typing_sent_at = now
+					app.last_typing_sent_ok = true
+					app.last_typing_ch = copy_into(app.last_typing_ch_buf[:], cid)
+				}
+			}
+		}
 		return true
 	case ID_THREAD_FIELD:
 		app.thread_text = copy_into(app.thread_buf[:], new_text)
@@ -788,6 +804,7 @@ main :: proc() {
 
 	app.composer_dismiss = -1
 	app.ac_token_at = -1
+	app.last_unread_div_row = -1
 	app.close_to_tray = true
 	use_single_instance := true
 	scheme := controls.Scheme.Dark

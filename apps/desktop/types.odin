@@ -3,6 +3,7 @@ package main
 import "core:strings"
 import "core:sync"
 import "core:thread"
+import "core:time"
 import "dagda:dagda"
 import "dagda:dagda/controls"
 import "dagda:dagda/sdlhost"
@@ -144,6 +145,12 @@ ID_MENU_EDIT_FIND    :: dagda.Object_Id(111)
 ID_AUTOCOMPLETE_POP  :: dagda.Object_Id(150)
 ID_POPOVER_ITEM_BASE :: dagda.Object_Id(160) // 160..167
 
+// Real-time typing indicator & unread divider IDs (350..369).
+ID_TYPING_LABEL      :: dagda.Object_Id(350)
+ID_UNREAD_DIV_L      :: dagda.Object_Id(351)
+ID_UNREAD_DIV_LBL    :: dagda.Object_Id(352)
+ID_UNREAD_DIV_R      :: dagda.Object_Id(353)
+
 // Dynamic item ID ranges (stable hash-based or slot-addressed).
 ID_SIDEBAR_CH_BASE   :: dagda.Object_Id(1_000)      // + slot idx mapped via sidebar_ch_ids
 ID_SIDEBAR_DOT_BASE  :: dagda.Object_Id(1_200)
@@ -203,6 +210,7 @@ Net_Job_Kind :: enum {
 	Archive_Channel,
 	Create_Reminder,
 	Create_Agent,
+	Sync_Workspace_Meta,
 	Sign_Out,
 }
 
@@ -249,13 +257,14 @@ Msg_Row_Buf :: struct {
 
 // Snapshot of active channel messages taken on the host thread during build_canvas.
 Timeline_Item :: struct {
-	row_id:     dagda.Object_Id,
-	msg:        protocol.Message,
-	author:     string,
-	online:     bool,
-	is_pinned:  bool,
-	is_saved:   bool,
-	reactions:  string,
+	row_id:              dagda.Object_Id,
+	msg:                 protocol.Message,
+	author:              string,
+	online:              bool,
+	is_pinned:           bool,
+	is_saved:            bool,
+	show_unread_divider: bool,
+	reactions:           string,
 }
 
 Awen_Theme :: struct {
@@ -403,9 +412,14 @@ Desktop_App :: struct {
 	timeline_id_to_idx: map[dagda.Object_Id]int,
 	last_notif_seq:     u64,
 	last_badge_count:   int,
-	unread_below:       int,
-	last_msg_count:     int,
-	last_timeline_w:    f32,
+	unread_below:         int,
+	last_msg_count:       int,
+	last_timeline_w:      f32,
+	last_unread_div_row:  int,
+	last_typing_sent_at:  time.Time,
+	last_typing_sent_ok:  bool,
+	last_typing_ch_buf:   [64]u8,
+	last_typing_ch:       string,
 
 	// Sidebar channel lookup (slot index -> channel ID).
 	sidebar_ch_ids:    [MAX_SIDEBAR_CHANNELS]string,
@@ -448,6 +462,7 @@ Desktop_App :: struct {
 	nav_later_buf:     [40]u8,
 	right_title_buf:   [96]u8,
 	new_msgs_buf:      [48]u8,
+	typing_buf:        [160]u8,
 	tray_tooltip_buf:  [128]u8,
 	row_bufs:          [MAX_VISIBLE_MSGS]Msg_Row_Buf,
 
@@ -472,7 +487,7 @@ Desktop_App :: struct {
 	styled_texts:      [MAX_STYLED_TEXTS]dagda.Styled_Text_Entry,
 	popovers:          [1]dagda.Popover,
 	scroll_containers: [1]dagda.Scroll_Container,
-	scroll_child_ids:  [MAX_VISIBLE_MSGS * 14]dagda.Object_Id,
+	scroll_child_ids:  [MAX_VISIBLE_MSGS * 18 + 4]dagda.Object_Id,
 
 	// Menus, keymap, command palette, tray, URL scheme.
 	app_menu_items:    [4]sdlhost.Menu_Item,

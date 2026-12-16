@@ -1,10 +1,18 @@
 package client
 
 import "core:encoding/json"
+import "core:fmt"
 import "core:strings"
 import "core:sync"
 
 import "awen:protocol"
+
+TYPING_TTL_SECONDS :: i64(5)
+
+Typing_Entry :: struct {
+	actor_id:   string,
+	expires_at: i64,
+}
 
 // Thread-safe desktop client state store designed for 60fps UI loops (Dagda).
 // Mutated by REST loaders and the background WebSocket thread; `version` increments
@@ -30,18 +38,23 @@ Client_State :: struct {
 	starred_channel_ids:     map[string]bool,
 	notif_level_by_channel:  map[string]string,
 	bookmarked_message_ids:  map[string]bool,
-	pins_by_channel:         map[string][dynamic]protocol.Pinned_Item,
-	threads:                 [dynamic]protocol.Thread_Summary,
-	activity:                [dynamic]protocol.Activity_Item,
-	bookmarks:               [dynamic]protocol.Bookmark_Item,
-	dnd_until:               i64,
-	ws_status:               WS_Status,
-	last_error:              string,
+	pins_by_channel:            map[string][dynamic]protocol.Pinned_Item,
+	custom_emoji:               map[string]protocol.Custom_Emoji,
+	typing_by_channel:          map[string][dynamic]Typing_Entry,
+	channel_unread_divider_seq: map[string]i64,
+	pending_actors_refresh:     bool,
+	pending_channels_refresh:   bool,
+	threads:                    [dynamic]protocol.Thread_Summary,
+	activity:                   [dynamic]protocol.Activity_Item,
+	bookmarks:                  [dynamic]protocol.Bookmark_Item,
+	dnd_until:                  i64,
+	ws_status:                  WS_Status,
+	last_error:                 string,
 	// Latest incoming notification event for desktop OS toast delivery.
-	notification_seq:        u64,
-	notification_title:      string,
-	notification_body:       string,
-	notification_channel_id: string,
+	notification_seq:           u64,
+	notification_title:         string,
+	notification_body:          string,
+	notification_channel_id:    string,
 }
 
 state_init :: proc(st: ^Client_State) {
@@ -60,6 +73,9 @@ state_init :: proc(st: ^Client_State) {
 	st.notif_level_by_channel = make(map[string]string)
 	st.bookmarked_message_ids = make(map[string]bool)
 	st.pins_by_channel = make(map[string][dynamic]protocol.Pinned_Item)
+	st.custom_emoji = make(map[string]protocol.Custom_Emoji)
+	st.typing_by_channel = make(map[string][dynamic]Typing_Entry)
+	st.channel_unread_divider_seq = make(map[string]i64)
 	st.threads = make([dynamic]protocol.Thread_Summary)
 	st.activity = make([dynamic]protocol.Activity_Item)
 	st.bookmarks = make([dynamic]protocol.Bookmark_Item)
@@ -94,9 +110,105 @@ state_destroy :: proc(st: ^Client_State) {
 		delete(list)
 	}
 	delete(st.pins_by_channel)
+	delete(st.custom_emoji)
+	for _, list in st.typing_by_channel {
+		delete(list)
+	}
+	delete(st.typing_by_channel)
+	delete(st.channel_unread_divider_seq)
 	delete(st.threads)
 	delete(st.activity)
 	delete(st.bookmarks)
+}
+
+@(private)
+clear_typer_locked :: proc(st: ^Client_State, channel_id, actor_id: string) -> bool {
+	if channel_id == "" || actor_id == "" {
+		return false
+	}
+	list, ok := st.typing_by_channel[channel_id]
+	if !ok {
+		return false
+	}
+	removed := false
+	for i := len(list) - 1; i >= 0; i -= 1 {
+		if list[i].actor_id == actor_id {
+			ordered_remove(&list, i)
+			removed = true
+		}
+	}
+	if removed {
+		st.typing_by_channel[channel_id] = list
+	}
+	return removed
+}
+
+// Returns active (non-expired) typing actor IDs for `channel_id`, pruning expired entries and excluding `me.id`.
+state_active_typers :: proc(
+	st: ^Client_State,
+	channel_id: string,
+	now_unix: i64 = 0,
+	allocator := context.temp_allocator,
+) -> []string {
+	now := now_unix if now_unix > 0 else protocol.now_unix()
+	sync.mutex_lock(&st.mu)
+	defer sync.mutex_unlock(&st.mu)
+
+	list, ok := st.typing_by_channel[channel_id]
+	if !ok || len(list) == 0 {
+		return nil
+	}
+
+	pruned := false
+	out := make([dynamic]string, 0, len(list), allocator)
+	for i := len(list) - 1; i >= 0; i -= 1 {
+		entry := list[i]
+		if entry.expires_at <= now || (st.has_me && entry.actor_id == st.me.id) {
+			ordered_remove(&list, i)
+			pruned = true
+		}
+	}
+	if pruned {
+		st.typing_by_channel[channel_id] = list
+		bump_version_locked(st)
+	}
+	for entry in list {
+		append(&out, strings.clone(entry.actor_id, allocator))
+	}
+	return out[:]
+}
+
+// Prunes expired typing entries across all channels. Returns true if any entry expired.
+state_prune_expired_typers :: proc(st: ^Client_State, now_unix: i64 = 0) -> bool {
+	now := now_unix if now_unix > 0 else protocol.now_unix()
+	sync.mutex_lock(&st.mu)
+	defer sync.mutex_unlock(&st.mu)
+
+	pruned := false
+	for _, &list in st.typing_by_channel {
+		for i := len(list) - 1; i >= 0; i -= 1 {
+			if list[i].expires_at <= now || (st.has_me && list[i].actor_id == st.me.id) {
+				ordered_remove(&list, i)
+				pruned = true
+			}
+		}
+	}
+	if pruned {
+		bump_version_locked(st)
+	}
+	return pruned
+}
+
+state_clear_unread_divider :: proc(st: ^Client_State, channel_id: string) {
+	if channel_id == "" {
+		return
+	}
+	sync.mutex_lock(&st.mu)
+	defer sync.mutex_unlock(&st.mu)
+	if channel_id in st.channel_unread_divider_seq {
+		delete_key(&st.channel_unread_divider_seq, channel_id)
+		bump_version_locked(st)
+	}
 }
 
 state_total_unread :: proc(st: ^Client_State) -> int {
@@ -151,6 +263,7 @@ state_load_workspace :: proc(st: ^Client_State, api: ^API_Client, workspace_id :
 	starred_ids, _ := api_list_stars(api)
 	notif_prefs, _ := api_get_notification_prefs(api)
 	bookmarks, _ := api_list_bookmarks(api)
+	custom_emoji, _ := api_list_custom_emoji(api, ws_id)
 
 	sync.mutex_lock(&st.mu)
 	defer sync.mutex_unlock(&st.mu)
@@ -208,6 +321,20 @@ state_load_workspace :: proc(st: ^Client_State, api: ^API_Client, workspace_id :
 		st.bookmarked_message_ids[bm.message_id] = true
 	}
 
+	clear(&st.custom_emoji)
+	for ce in custom_emoji {
+		if ce.shortcode != "" {
+			st.custom_emoji[ce.shortcode] = ce
+		}
+	}
+	for _, list in st.typing_by_channel {
+		delete(list)
+	}
+	clear(&st.typing_by_channel)
+	clear(&st.channel_unread_divider_seq)
+	st.pending_actors_refresh = false
+	st.pending_channels_refresh = false
+
 	bump_version_locked(st)
 	return ""
 }
@@ -223,9 +350,46 @@ state_select_channel :: proc(st: ^Client_State, api: ^API_Client, channel_id: st
 
 	last_seq: i64 = 0
 	sync.mutex_lock(&st.mu)
+	if st.active_channel_id != "" && st.active_channel_id != channel_id {
+		delete_key(&st.channel_unread_divider_seq, st.active_channel_id)
+	}
+	prior_unread := st.unread_by_channel[channel_id]
 	st.active_channel_id = strings.clone(channel_id)
 	st.has_more_by_channel[strings.clone(channel_id)] = page.has_more
 	delete_key(&st.unread_by_channel, channel_id)
+
+	if prior_unread > 0 && len(msgs) > 0 {
+		from_others := make([dynamic]protocol.Message, 0, len(msgs), context.temp_allocator)
+		for m in msgs {
+			if m.deleted_at > 0 {
+				continue
+			}
+			if !st.has_me || m.author_id != st.me.id {
+				append(&from_others, m)
+			}
+		}
+		first_unread: protocol.Message
+		has_first := false
+		if len(from_others) > 0 {
+			target_idx := max(0, len(from_others) - prior_unread)
+			first_unread = from_others[target_idx]
+			has_first = true
+		} else {
+			target_idx := max(0, len(msgs) - prior_unread)
+			first_unread = msgs[target_idx]
+			has_first = true
+		}
+		if has_first {
+			watermark := max(first_unread.seq - 1, i64(0))
+			if channel_id in st.channel_unread_divider_seq {
+				st.channel_unread_divider_seq[channel_id] = watermark
+			} else {
+				st.channel_unread_divider_seq[strings.clone(channel_id)] = watermark
+			}
+		}
+	} else {
+		delete_key(&st.channel_unread_divider_seq, channel_id)
+	}
 
 	if existing, has := st.messages_by_channel[channel_id]; has {
 		clear(&existing)
@@ -346,34 +510,76 @@ state_load_thread :: proc(st: ^Client_State, api: ^API_Client, channel_id, threa
 
 // Applies a raw JSON WebSocket server frame (`{"op":"event",...}` or `{"op":"ephemeral",...}`) to Client_State.
 state_apply_ws_frame :: proc(st: ^Client_State, raw_json: string) {
-	Presence_Payload :: struct {
-		actor_id: string `json:"actor_id"`,
-		online:   bool   `json:"online"`,
+	Ephemeral_Payload :: struct {
+		actor_id:   string `json:"actor_id"`,
+		channel_id: string `json:"channel_id"`,
+		online:     bool   `json:"online"`,
 	}
 	Frame :: struct {
-		op:       string           `json:"op"`,
-		type:     string           `json:"type"`,
-		actor_id: string           `json:"actor_id"`,
-		online:   bool             `json:"online"`,
-		payload:  Presence_Payload `json:"payload"`,
-		event:    protocol.Event   `json:"event"`,
+		op:         string            `json:"op"`,
+		type:       string            `json:"type"`,
+		channel_id: string            `json:"channel_id"`,
+		actor_id:   string            `json:"actor_id"`,
+		online:     bool              `json:"online"`,
+		ts:         i64               `json:"ts"`,
+		payload:    Ephemeral_Payload `json:"payload"`,
+		event:      protocol.Event    `json:"event"`,
 	}
 	f: Frame
 	if json.unmarshal(transmute([]byte)raw_json, &f, allocator = context.temp_allocator) != nil {
 		return
 	}
 	if f.op == "ephemeral" {
-		if f.type == "presence.updated" {
+		switch f.type {
+		case "presence.updated":
 			aid := f.payload.actor_id if f.payload.actor_id != "" else f.actor_id
 			is_on := f.payload.online if f.payload.actor_id != "" else f.online
 			if aid != "" {
 				sync.mutex_lock(&st.mu)
 				if is_on {
-					st.online_actor_ids[strings.clone(aid)] = true
+					if aid in st.online_actor_ids {
+						st.online_actor_ids[aid] = true
+					} else {
+						st.online_actor_ids[strings.clone(aid)] = true
+					}
 				} else {
 					delete_key(&st.online_actor_ids, aid)
 				}
 				bump_version_locked(st)
+				sync.mutex_unlock(&st.mu)
+			}
+
+		case "typing", "typing.start":
+			cid := f.channel_id if f.channel_id != "" else f.payload.channel_id
+			aid := f.actor_id if f.actor_id != "" else f.payload.actor_id
+			if cid != "" && aid != "" {
+				now := protocol.now_unix()
+				exp := now + TYPING_TTL_SECONDS
+				sync.mutex_lock(&st.mu)
+				if !st.has_me || aid != st.me.id {
+					list, has := st.typing_by_channel[cid]
+					if !has {
+						list = make([dynamic]Typing_Entry)
+					}
+					found := false
+					for i := len(list) - 1; i >= 0; i -= 1 {
+						if list[i].actor_id == aid {
+							list[i].expires_at = exp
+							found = true
+						} else if list[i].expires_at <= now {
+							ordered_remove(&list, i)
+						}
+					}
+					if !found {
+						append(&list, Typing_Entry{actor_id = strings.clone(aid), expires_at = exp})
+					}
+					if !has {
+						st.typing_by_channel[strings.clone(cid)] = list
+					} else {
+						st.typing_by_channel[cid] = list
+					}
+					bump_version_locked(st)
+				}
 				sync.mutex_unlock(&st.mu)
 			}
 		}
@@ -388,29 +594,64 @@ state_apply_ws_frame :: proc(st: ^Client_State, raw_json: string) {
 	defer sync.mutex_unlock(&st.mu)
 
 	switch evt.type {
-	case "actor.status_updated":
-		a: protocol.Actor
-		if json.unmarshal(transmute([]byte)evt.payload_json, &a) == nil {
-			for &existing in st.actors {
-				if existing.id == a.id {
-					existing.status_text = a.status_text
-					existing.status_emoji = a.status_emoji
+	case "workspace.updated":
+		ws: protocol.Workspace
+		if json.unmarshal(transmute([]byte)evt.payload_json, &ws) == nil && ws.id != "" {
+			for &existing in st.workspaces {
+				if existing.id == ws.id {
+					existing.name = ws.name
+					bump_version_locked(st)
 					break
 				}
 			}
-			if st.has_me && st.me.id == a.id {
-				st.me.status_text = a.status_text
-				st.me.status_emoji = a.status_emoji
+		}
+
+	case "actor.status_updated":
+		Status_Payload :: struct {
+			id:           string `json:"id"`,
+			actor_id:     string `json:"actor_id"`,
+			status_text:  string `json:"status_text"`,
+			status_emoji: string `json:"status_emoji"`,
+		}
+		p: Status_Payload
+		if json.unmarshal(transmute([]byte)evt.payload_json, &p) == nil {
+			aid := p.actor_id if p.actor_id != "" else p.id
+			if aid != "" {
+				for &existing in st.actors {
+					if existing.id == aid {
+						existing.status_text = p.status_text
+						existing.status_emoji = p.status_emoji
+						break
+					}
+				}
+				if st.has_me && st.me.id == aid {
+					st.me.status_text = p.status_text
+					st.me.status_emoji = p.status_emoji
+				}
+				bump_version_locked(st)
 			}
-			bump_version_locked(st)
 		}
 
 	case "actor.dnd_updated":
-		a: protocol.Actor
-		if json.unmarshal(transmute([]byte)evt.payload_json, &a) == nil {
-			if st.has_me && st.me.id == a.id {
-				st.dnd_until = a.dnd_until
-				st.me.dnd_until = a.dnd_until
+		Dnd_Payload :: struct {
+			id:        string `json:"id"`,
+			actor_id:  string `json:"actor_id"`,
+			dnd_until: i64    `json:"dnd_until"`,
+		}
+		p: Dnd_Payload
+		if json.unmarshal(transmute([]byte)evt.payload_json, &p, allocator = context.temp_allocator) == nil {
+			aid := p.actor_id if p.actor_id != "" else p.id
+			if aid != "" {
+				for &existing in st.actors {
+					if existing.id == aid {
+						existing.dnd_until = p.dnd_until
+						break
+					}
+				}
+				if st.has_me && st.me.id == aid {
+					st.dnd_until = p.dnd_until
+					st.me.dnd_until = p.dnd_until
+				}
 				bump_version_locked(st)
 			}
 		}
@@ -460,6 +701,13 @@ state_apply_ws_frame :: proc(st: ^Client_State, raw_json: string) {
 	case "message.created":
 		msg: protocol.Message
 		if json.unmarshal(transmute([]byte)evt.payload_json, &msg) == nil {
+			if clear_typer_locked(st, msg.channel_id, msg.author_id) {
+				bump_version_locked(st)
+			}
+			if st.has_me && msg.author_id == st.me.id && (msg.channel_id in st.channel_unread_divider_seq) {
+				delete_key(&st.channel_unread_divider_seq, msg.channel_id)
+				bump_version_locked(st)
+			}
 			if msg.thread_root_id != "" {
 				// Append to thread reply list & bump parent reply_count.
 				tlist, thas := st.thread_messages_by_root[msg.thread_root_id]
@@ -513,7 +761,11 @@ state_apply_ws_frame :: proc(st: ^Client_State, raw_json: string) {
 					}
 					is_other := !st.has_me || msg.author_id != st.me.id
 					if msg.channel_id != st.active_channel_id && is_other {
-						st.unread_by_channel[strings.clone(msg.channel_id)] = st.unread_by_channel[msg.channel_id] + 1
+						if msg.channel_id in st.unread_by_channel {
+							st.unread_by_channel[msg.channel_id] = st.unread_by_channel[msg.channel_id] + 1
+						} else {
+							st.unread_by_channel[strings.clone(msg.channel_id)] = 1
+						}
 					}
 					if is_other && st.notif_level_by_channel[msg.channel_id] != "muted" {
 						author_name := msg.author_id
@@ -536,10 +788,157 @@ state_apply_ws_frame :: proc(st: ^Client_State, raw_json: string) {
 	case "message.updated":
 		msg: protocol.Message
 		if json.unmarshal(transmute([]byte)evt.payload_json, &msg) == nil {
+			updated := false
 			if list, has := st.messages_by_channel[msg.channel_id]; has {
 				for &m in list {
 					if m.id == msg.id {
 						m = msg
+						updated = true
+						break
+					}
+				}
+			}
+			for _, tlist in st.thread_messages_by_root {
+				for &tm in tlist {
+					if tm.id == msg.id {
+						tm = msg
+						updated = true
+						break
+					}
+				}
+			}
+			if updated {
+				bump_version_locked(st)
+			}
+		}
+
+	case "message.unfurls_updated":
+		Unfurls_Payload :: struct {
+			message_id: string                 `json:"message_id"`,
+			channel_id: string                 `json:"channel_id"`,
+			unfurls:    []protocol.Link_Unfurl `json:"unfurls"`,
+		}
+		p: Unfurls_Payload
+		if json.unmarshal(transmute([]byte)evt.payload_json, &p) == nil && p.message_id != "" && p.channel_id != "" {
+			updated := false
+			if list, has := st.messages_by_channel[p.channel_id]; has {
+				for &m in list {
+					if m.id == p.message_id {
+						m.unfurls = p.unfurls
+						updated = true
+						break
+					}
+				}
+			}
+			for _, tlist in st.thread_messages_by_root {
+				for &tm in tlist {
+					if tm.id == p.message_id {
+						tm.unfurls = p.unfurls
+						updated = true
+						break
+					}
+				}
+			}
+			if plist, phas := st.pins_by_channel[p.channel_id]; phas {
+				for &pin in plist {
+					if pin.message_id == p.message_id {
+						pin.message.unfurls = p.unfurls
+						updated = true
+						break
+					}
+				}
+			}
+			if updated {
+				bump_version_locked(st)
+			}
+		}
+
+	case "message.deleted":
+		Del :: struct {
+			message_id:     string `json:"message_id"`,
+			channel_id:     string `json:"channel_id"`,
+			thread_root_id: string `json:"thread_root_id"`,
+		}
+		d: Del
+		if json.unmarshal(transmute([]byte)evt.payload_json, &d, allocator = context.temp_allocator) == nil {
+			changed := false
+			if list, has := st.messages_by_channel[d.channel_id]; has {
+				for m, idx in list {
+					if m.id == d.message_id {
+						ordered_remove(&list, idx)
+						st.messages_by_channel[d.channel_id] = list
+						changed = true
+						break
+					}
+				}
+				if d.thread_root_id != "" {
+					for &m in st.messages_by_channel[d.channel_id] {
+						if m.id == d.thread_root_id && m.reply_count > 0 {
+							m.reply_count -= 1
+							changed = true
+							break
+						}
+					}
+				}
+			}
+			for _, &tlist in st.thread_messages_by_root {
+				for tm, idx in tlist {
+					if tm.id == d.message_id {
+						ordered_remove(&tlist, idx)
+						changed = true
+						break
+					}
+				}
+			}
+			if plist, phas := st.pins_by_channel[d.channel_id]; phas {
+				for pin, idx in plist {
+					if pin.message_id == d.message_id {
+						ordered_remove(&plist, idx)
+						st.pins_by_channel[d.channel_id] = plist
+						changed = true
+						break
+					}
+				}
+			}
+			if changed {
+				bump_version_locked(st)
+			}
+		}
+
+	case "channel.pin_added":
+		pin: protocol.Pinned_Item
+		if json.unmarshal(transmute([]byte)evt.payload_json, &pin) == nil && pin.channel_id != "" && pin.message_id != "" {
+			list, has := st.pins_by_channel[pin.channel_id]
+			if !has {
+				list = make([dynamic]protocol.Pinned_Item)
+			}
+			for existing, idx in list {
+				if existing.message_id == pin.message_id {
+					ordered_remove(&list, idx)
+					break
+				}
+			}
+			inject_at(&list, 0, pin)
+			if !has {
+				st.pins_by_channel[strings.clone(pin.channel_id)] = list
+			} else {
+				st.pins_by_channel[pin.channel_id] = list
+			}
+			bump_version_locked(st)
+		}
+
+	case "channel.pin_removed":
+		Pin_Rem :: struct {
+			channel_id: string `json:"channel_id"`,
+			message_id: string `json:"message_id"`,
+		}
+		p: Pin_Rem
+		if json.unmarshal(transmute([]byte)evt.payload_json, &p, allocator = context.temp_allocator) == nil && p.channel_id != "" && p.message_id != "" {
+			if list, has := st.pins_by_channel[p.channel_id]; has {
+				for existing, idx in list {
+					if existing.message_id == p.message_id {
+						ordered_remove(&list, idx)
+						st.pins_by_channel[p.channel_id] = list
 						bump_version_locked(st)
 						break
 					}
@@ -547,23 +946,157 @@ state_apply_ws_frame :: proc(st: ^Client_State, raw_json: string) {
 			}
 		}
 
-	case "message.deleted":
-		Del :: struct {
-			message_id: string `json:"message_id"`,
-			channel_id: string `json:"channel_id"`,
+	case "reminder.triggered":
+		rem: protocol.Reminder
+		if json.unmarshal(transmute([]byte)evt.payload_json, &rem, allocator = context.temp_allocator) == nil && rem.id != "" {
+			if !st.has_me || rem.actor_id == "" || rem.actor_id == st.me.id {
+				ch_name := ""
+				if rem.channel_id != "" {
+					for ch in st.channels {
+						if ch.id == rem.channel_id {
+							ch_name = ch.name
+							break
+						}
+					}
+				}
+				st.notification_seq += 1
+				if ch_name != "" {
+					st.notification_title = fmt.aprintf("⏰ Reminder · #%s", ch_name)
+				} else {
+					st.notification_title = strings.clone("⏰ Reminder")
+				}
+				st.notification_body = strings.clone(rem.text)
+				st.notification_channel_id = strings.clone(rem.channel_id)
+				bump_version_locked(st)
+			}
 		}
-		d: Del
-		if json.unmarshal(transmute([]byte)evt.payload_json, &d, allocator = context.temp_allocator) == nil {
-			if list, has := st.messages_by_channel[d.channel_id]; has {
-				for m, idx in list {
-					if m.id == d.message_id {
-						ordered_remove(&list, idx)
-						st.messages_by_channel[d.channel_id] = list
-						bump_version_locked(st)
+
+	case "workspace.emoji_added":
+		ce: protocol.Custom_Emoji
+		if json.unmarshal(transmute([]byte)evt.payload_json, &ce) == nil && ce.shortcode != "" {
+			if ce.shortcode in st.custom_emoji {
+				st.custom_emoji[ce.shortcode] = ce
+			} else {
+				st.custom_emoji[strings.clone(ce.shortcode)] = ce
+			}
+			bump_version_locked(st)
+		}
+
+	case "workspace.emoji_removed":
+		Emoji_Rem :: struct {
+			id:        string `json:"id"`,
+			shortcode: string `json:"shortcode"`,
+		}
+		p: Emoji_Rem
+		if json.unmarshal(transmute([]byte)evt.payload_json, &p, allocator = context.temp_allocator) == nil {
+			removed := false
+			if p.shortcode != "" {
+				if p.shortcode in st.custom_emoji {
+					delete_key(&st.custom_emoji, p.shortcode)
+					removed = true
+				}
+			} else if p.id != "" {
+				found_key := ""
+				for k, v in st.custom_emoji {
+					if v.id == p.id {
+						found_key = k
 						break
 					}
 				}
+				if found_key != "" {
+					delete_key(&st.custom_emoji, found_key)
+					removed = true
+				}
 			}
+			if removed {
+				bump_version_locked(st)
+			}
+		}
+
+	case "member.joined":
+		Member_Joined :: struct {
+			channel_id: string         `json:"channel_id"`,
+			actor_id:   string         `json:"actor_id"`,
+			role:       string         `json:"role"`,
+			actor:      protocol.Actor `json:"actor"`,
+		}
+		p: Member_Joined
+		if json.unmarshal(transmute([]byte)evt.payload_json, &p) == nil {
+			if p.actor.id != "" {
+				found := false
+				for &existing in st.actors {
+					if existing.id == p.actor.id {
+						existing = p.actor
+						found = true
+						break
+					}
+				}
+				if !found {
+					append(&st.actors, p.actor)
+				}
+			} else if p.actor_id != "" {
+				known := false
+				for existing in st.actors {
+					if existing.id == p.actor_id {
+						known = true
+						break
+					}
+				}
+				if !known {
+					st.pending_actors_refresh = true
+				}
+			}
+			if st.has_me && p.actor_id == st.me.id && p.channel_id != "" {
+				has_ch := false
+				for ch in st.channels {
+					if ch.id == p.channel_id {
+						has_ch = true
+						break
+					}
+				}
+				if !has_ch {
+					st.pending_channels_refresh = true
+				}
+			}
+			bump_version_locked(st)
+		}
+
+	case "channel.member_removed":
+		Member_Rem :: struct {
+			channel_id: string `json:"channel_id"`,
+			actor_id:   string `json:"actor_id"`,
+		}
+		p: Member_Rem
+		if json.unmarshal(transmute([]byte)evt.payload_json, &p, allocator = context.temp_allocator) == nil && p.channel_id != "" {
+			_ = clear_typer_locked(st, p.channel_id, p.actor_id)
+			if st.has_me && p.actor_id == st.me.id {
+				for existing, idx in st.channels {
+					if existing.id == p.channel_id {
+						ordered_remove(&st.channels, idx)
+						break
+					}
+				}
+				delete_key(&st.unread_by_channel, p.channel_id)
+				delete_key(&st.channel_unread_divider_seq, p.channel_id)
+				if old_pins, had_pins := st.pins_by_channel[p.channel_id]; had_pins {
+					delete(old_pins)
+					delete_key(&st.pins_by_channel, p.channel_id)
+				}
+				if st.active_channel_id == p.channel_id {
+					fallback := ""
+					for ch in st.channels {
+						if ch.name == "general" {
+							fallback = ch.id
+							break
+						}
+					}
+					if fallback == "" && len(st.channels) > 0 {
+						fallback = st.channels[0].id
+					}
+					st.active_channel_id = strings.clone(fallback)
+				}
+			}
+			bump_version_locked(st)
 		}
 
 	case "reaction.added":

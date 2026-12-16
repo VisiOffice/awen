@@ -445,3 +445,26 @@ api_leave_jam :: proc(
 	}
 	return jam, ""
 }
+
+api_list_custom_emoji :: proc(
+	c: ^API_Client,
+	workspace_id: string,
+	allocator := context.allocator,
+) -> (
+	items: []protocol.Custom_Emoji,
+	err: string,
+) {
+	url := fmt.tprintf("%s/v1/workspaces/%s/emoji", c.base_url, workspace_id)
+	resp := httpclient.get(url, api_headers(c, workspace_override = workspace_id), 10, context.temp_allocator)
+	if resp.err != "" || resp.status != 200 {
+		return nil, api_error_message(resp, context.temp_allocator)
+	}
+	Wrap :: struct {
+		emoji: []protocol.Custom_Emoji `json:"emoji"`,
+	}
+	w: Wrap
+	if uerr := json.unmarshal(transmute([]byte)resp.body, &w, allocator = allocator); uerr != nil {
+		return nil, "failed to decode custom emoji"
+	}
+	return w.emoji, ""
+}

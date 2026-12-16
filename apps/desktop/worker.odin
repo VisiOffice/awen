@@ -72,14 +72,37 @@ ws_on_status_cb :: proc(ud: rawptr, status: client.WS_Status) {
 ws_on_frame_cb :: proc(ud: rawptr, text: string) {
 	app := (^Desktop_App)(ud)
 	client.state_apply_ws_frame(&app.client_state, text)
+
+	// Subscribe to newly created channels & refresh metadata if a new actor/channel joined.
+	need_meta := false
+	new_ch_ids: [dynamic]string
+	defer delete(new_ch_ids)
+	sync.mutex_lock(&app.client_state.mu)
+	if app.client_state.pending_actors_refresh || app.client_state.pending_channels_refresh {
+		need_meta = true
+	}
+	if strings.contains(text, `"channel.created"`) {
+		new_ch_ids = make([dynamic]string, 0, len(app.client_state.channels))
+		for ch in app.client_state.channels {
+			append(&new_ch_ids, strings.clone(ch.id, context.temp_allocator))
+		}
+	}
+	sync.mutex_unlock(&app.client_state.mu)
+
+	if len(new_ch_ids) > 0 && sync.atomic_load(&app.ws_started) {
+		client.ws_client_subscribe(&app.ws, new_ch_ids[:])
+	}
+	if need_meta {
+		enqueue_job(app, {kind = .Sync_Workspace_Meta})
+	}
 	_ = sdlhost.request_rebuild(app.rebuild_handle)
 }
 
 @(private = "file")
 stop_ws_if_running :: proc(app: ^Desktop_App) {
-	if app.ws_started {
+	if sync.atomic_load(&app.ws_started) {
+		sync.atomic_store(&app.ws_started, false)
 		client.ws_client_stop(&app.ws)
-		app.ws_started = false
 	}
 }
 
@@ -144,7 +167,7 @@ connect_and_load_workspace :: proc(app: ^Desktop_App, server_url, token, workspa
 		client.ws_client_subscribe(&app.ws, ch_ids[:])
 	}
 	client.ws_client_start(&app.ws)
-	app.ws_started = true
+	sync.atomic_store(&app.ws_started, true)
 
 	sync.mutex_lock(&app.job_mu)
 	app.connecting = false
@@ -159,7 +182,14 @@ worker_main :: proc(data: rawptr) {
 	for {
 		sync.mutex_lock(&app.job_mu)
 		for !app.stop_worker && len(app.jobs) == 0 {
-			sync.cond_wait(&app.job_cond, &app.job_mu)
+			_ = sync.cond_wait_with_timeout(&app.job_cond, &app.job_mu, 1 * time.Second)
+			if !app.stop_worker && len(app.jobs) == 0 && app.signed_in {
+				sync.mutex_unlock(&app.job_mu)
+				if client.state_prune_expired_typers(&app.client_state, protocol.now_unix()) {
+					_ = sdlhost.request_rebuild(app.rebuild_handle)
+				}
+				sync.mutex_lock(&app.job_mu)
+			}
 		}
 		if app.stop_worker {
 			sync.mutex_unlock(&app.job_mu)
@@ -575,7 +605,7 @@ process_net_job :: proc(app: ^Desktop_App, job: ^Net_Job) {
 				append(&app.client_state.channels, ch)
 			}
 			sync.mutex_unlock(&app.client_state.mu)
-			if app.ws_started {
+			if sync.atomic_load(&app.ws_started) {
 				client.ws_client_subscribe(&app.ws, {ch.id})
 			}
 			_ = client.state_select_channel(&app.client_state, &app.api, ch.id)
@@ -684,6 +714,45 @@ process_net_job :: proc(app: ^Desktop_App, job: ^Net_Job) {
 				set_status_banner(app, "Spawned agent @%s — token: %s", res.actor.handle, res.token)
 			} else {
 				set_status_banner(app, "Spawned agent @%s", res.actor.handle)
+			}
+		}
+		_ = sdlhost.request_rebuild(app.rebuild_handle)
+
+	case .Sync_Workspace_Meta:
+		ws_id := app.api.workspace_id
+		if ws_id == "" {
+			return
+		}
+		sync.mutex_lock(&app.client_state.mu)
+		need_actors := app.client_state.pending_actors_refresh
+		need_channels := app.client_state.pending_channels_refresh
+		app.client_state.pending_actors_refresh = false
+		app.client_state.pending_channels_refresh = false
+		sync.mutex_unlock(&app.client_state.mu)
+
+		if need_actors {
+			if actors, err := client.api_list_actors(&app.api, ws_id); err == "" {
+				sync.mutex_lock(&app.client_state.mu)
+				clear(&app.client_state.actors)
+				for a in actors {
+					append(&app.client_state.actors, a)
+				}
+				sync.mutex_unlock(&app.client_state.mu)
+			}
+		}
+		if need_channels {
+			if channels, err := client.api_list_channels(&app.api, ws_id); err == "" {
+				ch_ids := make([dynamic]string, 0, len(channels), context.temp_allocator)
+				sync.mutex_lock(&app.client_state.mu)
+				clear(&app.client_state.channels)
+				for ch in channels {
+					append(&app.client_state.channels, ch)
+					append(&ch_ids, strings.clone(ch.id, context.temp_allocator))
+				}
+				sync.mutex_unlock(&app.client_state.mu)
+				if len(ch_ids) > 0 && sync.atomic_load(&app.ws_started) {
+					client.ws_client_subscribe(&app.ws, ch_ids[:])
+				}
 			}
 		}
 		_ = sdlhost.request_rebuild(app.rebuild_handle)

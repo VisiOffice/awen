@@ -220,12 +220,149 @@ test_state_apply_ws_events :: proc(t: ^testing.T) {
 	testing.expect(t, state_version(&st) >= 6)
 }
 
+@(test)
+test_state_ws_parity_unfurls_pins_reminders_emoji_members :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	st: Client_State
+	state_init(&st)
+	defer state_destroy(&st)
+
+	st.me = protocol.Actor{id = "a_me", handle = "ryan", display_name = "Ryan"}
+	st.has_me = true
+	append(&st.actors, st.me)
+	append(&st.actors, protocol.Actor{id = "a_alice", handle = "alice", display_name = "Alice"})
+	append(&st.channels, protocol.Channel{id = "ch_gen", workspace_id = "ws1", kind = "public", name = "general"})
+	append(&st.channels, protocol.Channel{id = "ch_priv", workspace_id = "ws1", kind = "private", name = "secret"})
+	st.active_channel_id = "ch_priv"
+
+	// Seed a root message and a thread reply in ch_priv.
+	state_apply_ws_frame(&st, `{"op":"event","event":{"seq":10,"id":"e10","workspace_id":"ws1","channel_id":"ch_priv","actor_id":"a_alice","type":"message.created","payload_json":"{\"id\":\"m_root\",\"seq\":10,\"workspace_id\":\"ws1\",\"channel_id\":\"ch_priv\",\"author_id\":\"a_alice\",\"body\":\"Check https://awen.dev\"}","created_at":10}}`)
+	state_apply_ws_frame(&st, `{"op":"event","event":{"seq":11,"id":"e11","workspace_id":"ws1","channel_id":"ch_priv","actor_id":"a_alice","type":"message.created","payload_json":"{\"id\":\"m_rep\",\"seq\":11,\"workspace_id\":\"ws1\",\"channel_id\":\"ch_priv\",\"thread_root_id\":\"m_root\",\"author_id\":\"a_alice\",\"body\":\"Reply link https://odin-lang.org\"}","created_at":11}}`)
+
+	// 1. channel.pin_added + channel.pin_removed
+	state_apply_ws_frame(&st, `{"op":"event","event":{"seq":12,"id":"e12","workspace_id":"ws1","channel_id":"ch_priv","actor_id":"a_alice","type":"channel.pin_added","payload_json":"{\"workspace_id\":\"ws1\",\"channel_id\":\"ch_priv\",\"message_id\":\"m_root\",\"pinned_by\":\"a_alice\",\"pinned_at\":12,\"message\":{\"id\":\"m_root\",\"seq\":10,\"workspace_id\":\"ws1\",\"channel_id\":\"ch_priv\",\"author_id\":\"a_alice\",\"body\":\"Check https://awen.dev\"}}","created_at":12}}`)
+	testing.expect_value(t, len(st.pins_by_channel["ch_priv"]), 1)
+	testing.expect_value(t, st.pins_by_channel["ch_priv"][0].message_id, "m_root")
+
+	// 2. message.unfurls_updated updates channel message, pinned copy, and thread reply
+	state_apply_ws_frame(&st, `{"op":"event","event":{"seq":13,"id":"e13","workspace_id":"ws1","channel_id":"ch_priv","actor_id":"a_alice","type":"message.unfurls_updated","payload_json":"{\"message_id\":\"m_root\",\"channel_id\":\"ch_priv\",\"unfurls\":[{\"url\":\"https://awen.dev\",\"title\":\"Awen Chat\",\"site_name\":\"awen.dev\"}]}","created_at":13}}`)
+	testing.expect_value(t, len(st.messages_by_channel["ch_priv"][0].unfurls), 1)
+	testing.expect_value(t, st.messages_by_channel["ch_priv"][0].unfurls[0].title, "Awen Chat")
+	testing.expect_value(t, len(st.pins_by_channel["ch_priv"][0].message.unfurls), 1)
+
+	state_apply_ws_frame(&st, `{"op":"event","event":{"seq":14,"id":"e14","workspace_id":"ws1","channel_id":"ch_priv","actor_id":"a_alice","type":"message.unfurls_updated","payload_json":"{\"message_id\":\"m_rep\",\"channel_id\":\"ch_priv\",\"unfurls\":[{\"url\":\"https://odin-lang.org\",\"title\":\"Odin\"}]}","created_at":14}}`)
+	testing.expect_value(t, len(st.thread_messages_by_root["m_root"][0].unfurls), 1)
+	testing.expect_value(t, st.thread_messages_by_root["m_root"][0].unfurls[0].title, "Odin")
+
+	// Dismissing unfurls clears the slice
+	state_apply_ws_frame(&st, `{"op":"event","event":{"seq":15,"id":"e15","workspace_id":"ws1","channel_id":"ch_priv","actor_id":"a_me","type":"message.unfurls_updated","payload_json":"{\"message_id\":\"m_root\",\"channel_id\":\"ch_priv\",\"unfurls\":[]}","created_at":15}}`)
+	testing.expect_value(t, len(st.messages_by_channel["ch_priv"][0].unfurls), 0)
+
+	// Remove pin live
+	state_apply_ws_frame(&st, `{"op":"event","event":{"seq":16,"id":"e16","workspace_id":"ws1","channel_id":"ch_priv","actor_id":"a_alice","type":"channel.pin_removed","payload_json":"{\"workspace_id\":\"ws1\",\"channel_id\":\"ch_priv\",\"message_id\":\"m_root\",\"pinned_by\":\"a_alice\",\"pinned_at\":12}","created_at":16}}`)
+	testing.expect_value(t, len(st.pins_by_channel["ch_priv"]), 0)
+
+	// 3. reminder.triggered surfaces via notification_seq/title/body and ignores other actors
+	prev_seq := st.notification_seq
+	state_apply_ws_frame(&st, `{"op":"event","event":{"seq":17,"id":"e17","workspace_id":"ws1","channel_id":"ch_priv","actor_id":"a_alice","type":"reminder.triggered","payload_json":"{\"id\":\"rem_other\",\"workspace_id\":\"ws1\",\"channel_id\":\"ch_priv\",\"actor_id\":\"a_alice\",\"text\":\"Not for me\",\"remind_at\":17}","created_at":17}}`)
+	testing.expect_value(t, st.notification_seq, prev_seq)
+
+	state_apply_ws_frame(&st, `{"op":"event","event":{"seq":18,"id":"e18","workspace_id":"ws1","channel_id":"ch_priv","actor_id":"a_me","type":"reminder.triggered","payload_json":"{\"id\":\"rem_1\",\"workspace_id\":\"ws1\",\"channel_id\":\"ch_priv\",\"actor_id\":\"a_me\",\"text\":\"Ship desktop v0.18\",\"remind_at\":18}","created_at":18}}`)
+	testing.expect_value(t, st.notification_seq, prev_seq + 1)
+	testing.expect(t, strings.contains(st.notification_title, "Reminder"))
+	testing.expect(t, strings.contains(st.notification_title, "#secret"))
+	testing.expect_value(t, st.notification_body, "Ship desktop v0.18")
+	testing.expect_value(t, st.notification_channel_id, "ch_priv")
+
+	// 4. workspace.emoji_added + workspace.emoji_removed (by shortcode and by id)
+	state_apply_ws_frame(&st, `{"op":"event","event":{"seq":19,"id":"e19","workspace_id":"ws1","channel_id":"","actor_id":"a_me","type":"workspace.emoji_added","payload_json":"{\"id\":\"emj_1\",\"workspace_id\":\"ws1\",\"shortcode\":\"party_parrot\",\"image_url\":\"https://cdn.example/parrot.gif\",\"created_by\":\"a_me\",\"created_at\":19}","created_at":19}}`)
+	state_apply_ws_frame(&st, `{"op":"event","event":{"seq":20,"id":"e20","workspace_id":"ws1","channel_id":"","actor_id":"a_me","type":"workspace.emoji_added","payload_json":"{\"id\":\"emj_2\",\"workspace_id\":\"ws1\",\"shortcode\":\"shipit\",\"image_url\":\"https://cdn.example/shipit.png\",\"created_by\":\"a_me\",\"created_at\":20}","created_at":20}}`)
+	testing.expect_value(t, len(st.custom_emoji), 2)
+	testing.expect_value(t, st.custom_emoji["party_parrot"].id, "emj_1")
+
+	state_apply_ws_frame(&st, `{"op":"event","event":{"seq":21,"id":"e21","workspace_id":"ws1","channel_id":"","actor_id":"a_me","type":"workspace.emoji_removed","payload_json":"{\"id\":\"emj_1\",\"workspace_id\":\"ws1\",\"shortcode\":\"party_parrot\"}","created_at":21}}`)
+	testing.expect_value(t, len(st.custom_emoji), 1)
+	testing.expect(t, !("party_parrot" in st.custom_emoji))
+
+	state_apply_ws_frame(&st, `{"op":"event","event":{"seq":22,"id":"e22","workspace_id":"ws1","channel_id":"","actor_id":"a_me","type":"workspace.emoji_removed","payload_json":"{\"id\":\"emj_2\"}","created_at":22}}`)
+	testing.expect_value(t, len(st.custom_emoji), 0)
+
+	// 5. actor.status_updated & actor.dnd_updated with server's actor_id payload field
+	state_apply_ws_frame(&st, `{"op":"event","event":{"seq":23,"id":"e23","workspace_id":"ws1","channel_id":"","actor_id":"a_me","type":"actor.status_updated","payload_json":"{\"actor_id\":\"a_me\",\"status_text\":\"In focus\",\"status_emoji\":\"🎧\"}","created_at":23}}`)
+	testing.expect_value(t, st.me.status_text, "In focus")
+	testing.expect_value(t, st.me.status_emoji, "🎧")
+
+	state_apply_ws_frame(&st, `{"op":"event","event":{"seq":24,"id":"e24","workspace_id":"ws1","channel_id":"","actor_id":"a_me","type":"actor.dnd_updated","payload_json":"{\"actor_id\":\"a_me\",\"dnd_until\":9999999}","created_at":24}}`)
+	testing.expect_value(t, st.dnd_until, i64(9999999))
+
+	// 6. member.joined (unknown actor flags refresh) & channel.member_removed for me removes channel & falls back to general
+	state_apply_ws_frame(&st, `{"op":"event","event":{"seq":25,"id":"e25","workspace_id":"ws1","channel_id":"ch_priv","actor_id":"a_alice","type":"member.joined","payload_json":"{\"channel_id\":\"ch_priv\",\"actor_id\":\"a_bob\",\"role\":\"member\"}","created_at":25}}`)
+	testing.expect(t, st.pending_actors_refresh)
+
+	state_apply_ws_frame(&st, `{"op":"event","event":{"seq":26,"id":"e26","workspace_id":"ws1","channel_id":"ch_priv","actor_id":"a_alice","type":"channel.member_removed","payload_json":"{\"channel_id\":\"ch_priv\",\"actor_id\":\"a_me\"}","created_at":26}}`)
+	testing.expect_value(t, len(st.channels), 1)
+	testing.expect_value(t, st.channels[0].id, "ch_gen")
+	testing.expect_value(t, st.active_channel_id, "ch_gen")
+}
+
+@(test)
+test_state_typing_tracking_and_expiry :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	st: Client_State
+	state_init(&st)
+	defer state_destroy(&st)
+
+	st.me = protocol.Actor{id = "a_me", handle = "ryan", display_name = "Ryan"}
+	st.has_me = true
+
+	now := protocol.now_unix()
+
+	// Own typing events must be excluded.
+	state_apply_ws_frame(&st, `{"op":"ephemeral","type":"typing","channel_id":"ch_1","actor_id":"a_me","ts":100}`)
+	typers0 := state_active_typers(&st, "ch_1", now)
+	testing.expect_value(t, len(typers0), 0)
+
+	// Receive typing from two peers (both "typing" and "typing.start").
+	state_apply_ws_frame(&st, `{"op":"ephemeral","type":"typing","channel_id":"ch_1","actor_id":"a_alice","ts":101}`)
+	state_apply_ws_frame(&st, `{"op":"ephemeral","type":"typing.start","channel_id":"ch_1","actor_id":"a_bob","ts":102}`)
+	typers1 := state_active_typers(&st, "ch_1", now)
+	testing.expect_value(t, len(typers1), 2)
+
+	// Sending a message immediately clears that author's typing state.
+	state_apply_ws_frame(&st, `{"op":"event","event":{"seq":1,"id":"ev1","workspace_id":"ws1","channel_id":"ch_1","actor_id":"a_alice","type":"message.created","payload_json":"{\"id\":\"m1\",\"seq\":1,\"workspace_id\":\"ws1\",\"channel_id\":\"ch_1\",\"author_id\":\"a_alice\",\"body\":\"Done typing!\"}","created_at":103}}`)
+	typers2 := state_active_typers(&st, "ch_1", now)
+	testing.expect_value(t, len(typers2), 1)
+	testing.expect_value(t, typers2[0], "a_bob")
+
+	// After >5s TTL, state_active_typers prunes remaining expired entries.
+	typers3 := state_active_typers(&st, "ch_1", now + TYPING_TTL_SECONDS + 1)
+	testing.expect_value(t, len(typers3), 0)
+
+	// state_prune_expired_typers returns true only when entries actually expire.
+	state_apply_ws_frame(&st, `{"op":"ephemeral","type":"typing","channel_id":"ch_2","actor_id":"a_carol","ts":104}`)
+	testing.expect(t, !state_prune_expired_typers(&st, now))
+	testing.expect(t, state_prune_expired_typers(&st, now + TYPING_TTL_SECONDS + 2))
+	testing.expect(t, !state_prune_expired_typers(&st, now + TYPING_TTL_SECONDS + 3))
+
+	// Unread divider clear helper + auto-clear on own message.created.
+	st.channel_unread_divider_seq["ch_1"] = 5
+	state_clear_unread_divider(&st, "ch_1")
+	testing.expect(t, !("ch_1" in st.channel_unread_divider_seq))
+
+	st.channel_unread_divider_seq["ch_1"] = 7
+	state_apply_ws_frame(&st, `{"op":"event","event":{"seq":8,"id":"ev8","workspace_id":"ws1","channel_id":"ch_1","actor_id":"a_me","type":"message.created","payload_json":"{\"id\":\"m8\",\"seq\":8,\"workspace_id\":\"ws1\",\"channel_id\":\"ch_1\",\"author_id\":\"a_me\",\"body\":\"My reply\"}","created_at":105}}`)
+	testing.expect(t, !("ch_1" in st.channel_unread_divider_seq))
+}
+
 @(private)
 Mock_WS_Server :: struct {
 	listen_sock: net.TCP_Socket,
 	bound_port:  int,
 	running:     bool,
 	got_sub:     bool,
+	got_typing:  bool,
 	thr:         ^thread.Thread,
 }
 
@@ -269,6 +406,18 @@ mock_ws_server_loop :: proc(ms: ^Mock_WS_Server) {
 	evt_json := `{"op":"event","event":{"seq":9,"id":"ev9","workspace_id":"ws1","channel_id":"ch_live","actor_id":"a9","type":"message.created","payload_json":"{\"id\":\"m_live\",\"seq\":9,\"workspace_id\":\"ws1\",\"channel_id\":\"ch_live\",\"author_id\":\"a9\",\"body\":\"Live over libcurl WS\"}","created_at":9}}`
 	out_frame := protocol.encode_ws_frame(.Text, transmute([]byte)evt_json, nil, context.temp_allocator)
 	_ = protocol.send_all(sock, out_frame)
+
+	// Wait for client's typing frame
+	for sync.atomic_load(&ms.running) {
+		f2, ok2 := protocol.read_ws_frame(sock, context.temp_allocator)
+		if !ok2 || f2.opcode == .Close {
+			break
+		}
+		if strings.contains(string(f2.payload), `"op":"typing"`) && strings.contains(string(f2.payload), `"channel_id":"ch_live"`) {
+			sync.atomic_store(&ms.got_typing, true)
+			break
+		}
+	}
 
 	for sync.atomic_load(&ms.running) {
 		time.sleep(20 * time.Millisecond)
@@ -339,4 +488,13 @@ test_ws_client_live_handshake_subscribe_and_event_delivery :: proc(t: ^testing.T
 	}
 	testing.expect(t, sync.atomic_load(&ms.got_sub), "server should receive client subscribe frame")
 	testing.expect(t, got_msg, "Client_State must receive live WS message.created event")
+
+	ws_client_send_typing(ws, "ch_live")
+	for _ in 0 ..< 50 {
+		if sync.atomic_load(&ms.got_typing) {
+			break
+		}
+		time.sleep(20 * time.Millisecond)
+	}
+	testing.expect(t, sync.atomic_load(&ms.got_typing), "server should receive client typing frame")
 }
