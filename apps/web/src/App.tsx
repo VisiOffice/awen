@@ -79,7 +79,7 @@ import { ShortcutsModal } from "./components/ShortcutsModal";
 import { ThreadPanel } from "./components/ThreadPanel";
 import { ThreadsView } from "./components/ThreadsView";
 import { UnfurlCards } from "./components/UnfurlCards";
-import { AwenApi } from "./lib/api";
+import { AwenApi, SIGNED_OUT_EVENT } from "./lib/api";
 import {
   channelDraftKey,
   clearDraftEntry,
@@ -264,6 +264,7 @@ export function App() {
   const [probing, setProbing] = useState(true);
   const [session, setSession] = useState<SessionConfig | null>(null);
   const [wsStatus, setWsStatus] = useState<WsStatus>("disconnected");
+  const [signedOut, setSignedOut] = useState(false);
   const [me, setMe] = useState<Actor | null>(null);
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
   const [activeWorkspaceId, setActiveWorkspaceId] = useState<string>("");
@@ -1621,6 +1622,42 @@ export function App() {
     [api],
   );
 
+  // A cookie session can end under us: sign-out in another app (Accounts sends
+  // back-channel logout), an admin removing the person, or expiry. Any 401 says so;
+  // a dropped socket is checked against /api/auth/session (a browser cannot read
+  // the status of a refused WebSocket upgrade).
+  const lastSessionCheckRef = useRef(0);
+  const accountsBase = (authProbe?.accountsConsoleUrl || "").replace(/\/+$/, "");
+  const accountsSettingsUrl = authProbe?.accountsSettingsUrl || (accountsBase ? `${accountsBase}/settings` : "");
+  const accountsAdminUrl = authProbe?.accountsAdminUrl || (accountsBase ? `${accountsBase}/admin` : "");
+  useEffect(() => {
+    if (session?.mode !== "cookie") return;
+    const onSignedOut = () => {
+      setSignedOut(true);
+      setSession(null);
+    };
+    window.addEventListener(SIGNED_OUT_EVENT, onSignedOut);
+    return () => window.removeEventListener(SIGNED_OUT_EVENT, onSignedOut);
+  }, [session?.mode]);
+
+  useEffect(() => {
+    if (session?.mode !== "cookie" || wsStatus !== "disconnected") return;
+    const now = Date.now();
+    if (now - lastSessionCheckRef.current < 5000) return;
+    lastSessionCheckRef.current = now;
+    new AwenApi("", "")
+      .getAuthSession()
+      .then((res) => {
+        if (!res.signedIn) {
+          setSignedOut(true);
+          setSession(null);
+        }
+      })
+      .catch(() => {
+        // Offline or server restarting: keep retrying the socket.
+      });
+  }, [session?.mode, wsStatus]);
+
   // Connect live WebSocket when session + workspace are ready
   useEffect(() => {
     if (!session || !workspace) return;
@@ -2235,10 +2272,11 @@ export function App() {
         return true;
       }
 
+      case "sync":
       case "jam": {
         clearDraftForKey(sourceDraftKey);
         setSlashNotice(null);
-        const title = args || `${activeChannel.name} Jam`;
+        const title = args || `${activeChannel.name} Sync`;
         const res = await api.startOrJoinJam(activeChannel.id, title);
         setOpenThreadId(null);
         setDetailsTab(null);
@@ -2250,11 +2288,11 @@ export function App() {
       case "leave": {
         clearDraftForKey(sourceDraftKey);
         if (!joinedJam) {
-          setSlashNotice({ kind: "info", text: "You are not currently in a Jam." });
+          setSlashNotice({ kind: "info", text: "You are not currently in a Sync." });
           return true;
         }
         setJoinedJam(null);
-        setSlashNotice({ kind: "info", text: "Left the active Jam." });
+        setSlashNotice({ kind: "info", text: "Left the active Sync." });
         return true;
       }
 
@@ -2873,7 +2911,7 @@ export function App() {
 
   async function handleStartOrJoinJam() {
     if (!api || !activeChannel) return;
-    const res = await api.startOrJoinJam(activeChannel.id, `${activeChannel.name} Jam`);
+    const res = await api.startOrJoinJam(activeChannel.id, `${activeChannel.name} Sync`);
     setOpenThreadId(null);
     setDetailsTab(null);
     setJoinedJam(res);
@@ -3105,6 +3143,10 @@ export function App() {
       }
     }
   };
+
+  if (signedOut) {
+    return <SignedOutScreen />;
+  }
 
   if (probing) {
     return (
@@ -3382,15 +3424,27 @@ export function App() {
                 <span className={`status-dot ${wsStatus}`} />
                 <span>{wsStatus === "connected" ? "Connected · Live" : `Realtime: ${wsStatus}`}</span>
               </div>
-              {authProbe?.visiofficeOrgs && authProbe.accountsConsoleUrl && (
+              {accountsSettingsUrl && (
                 <a
-                  href={authProbe.accountsConsoleUrl}
+                  href={accountsSettingsUrl}
                   target="_blank"
                   rel="noreferrer"
                   className="ws-menu-link"
                   onClick={() => setShowWsMenu(false)}
                 >
-                  <span>Manage organisations</span>
+                  <span>Account</span>
+                  <ExternalLink size={12} />
+                </a>
+              )}
+              {authProbe?.visiofficeOrgs && accountsAdminUrl && (
+                <a
+                  href={accountsAdminUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="ws-menu-link"
+                  onClick={() => setShowWsMenu(false)}
+                >
+                  <span>Organisation &amp; people</span>
                   <ExternalLink size={12} />
                 </a>
               )}
@@ -3563,9 +3617,9 @@ export function App() {
 
           <div className="section-header" style={{ marginTop: 10 }}>
             <span>People ({humans.length})</span>
-            {authProbe?.visiofficeOrgs && authProbe.accountsConsoleUrl && (
+            {authProbe?.visiofficeOrgs && accountsAdminUrl && (
               <a
-                href={authProbe.accountsConsoleUrl}
+                href={accountsAdminUrl}
                 target="_blank"
                 rel="noreferrer"
                 className="icon-btn"
@@ -3976,11 +4030,11 @@ export function App() {
               <button
                 type="button"
                 className={`btn btn-sm ${activeJamInChannel ? "btn-green" : ""}`}
-                title={activeJamInChannel ? "Join Live Jam" : "Start Jam"}
+                title={activeJamInChannel ? "Join Live Sync" : "Start Sync"}
                 onClick={() => void handleStartOrJoinJam()}
               >
                 <Radio size={14} />{" "}
-                <span className="header-btn-label">{activeJamInChannel ? "Join Live Jam" : "Start Jam"}</span>
+                <span className="header-btn-label">{activeJamInChannel ? "Join Live Sync" : "Start Sync"}</span>
               </button>
               <button
                 type="button"
@@ -4001,7 +4055,7 @@ export function App() {
               <strong>{activeJamInChannel.title}</strong> is live with AI transcription enabled.
             </span>
             <button type="button" className="btn btn-green btn-sm" onClick={() => void handleStartOrJoinJam()}>
-              Join Jam
+              Join Sync
             </button>
           </div>
         )}
@@ -4023,7 +4077,7 @@ export function App() {
             <div className="empty-state">
               <h3>Welcome to {activeChannel?.kind === "dm" ? activeChannel.name : `#${activeChannel?.name ?? "awen"}`}</h3>
               <p>
-                Post a message (Markdown &amp; fenced code supported), drag/paste files, start a LiveKit Jam, or spawn an
+                Post a message (Markdown &amp; fenced code supported), drag/paste files, start a LiveKit Sync, or spawn an
                 AI agent via <code>awen mcp</code>.
               </p>
             </div>
@@ -5152,6 +5206,27 @@ export function App() {
           })}
         </div>
       )}
+    </div>
+  );
+}
+
+/** Shown when the session ends under us (sign-out elsewhere, back-channel logout, expiry). */
+function SignedOutScreen() {
+  const returnParam = encodeURIComponent(window.location.pathname || "/");
+  return (
+    <div className="auth-page">
+      <div className="auth-card">
+        <div className="brand-row">
+          <div className="brand-mark">A</div>
+          <h1 className="auth-title">You&apos;ve been signed out</h1>
+        </div>
+        <p className="auth-subtitle">
+          Your session ended, maybe because you signed out in another app or tab. Sign in again to pick up where you left off.
+        </p>
+        <a className="btn btn-primary btn-full" href={`/auth/login?return=${returnParam}`} style={{ textDecoration: "none" }}>
+          Sign in again
+        </a>
+      </div>
     </div>
   );
 }

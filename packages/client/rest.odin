@@ -3,6 +3,7 @@ package client
 import "core:encoding/json"
 import "core:fmt"
 import "core:strings"
+import "core:sync"
 import "core:time"
 
 import "awen:httpclient"
@@ -75,16 +76,19 @@ api_client_set_workspace :: proc(c: ^API_Client, workspace_id: string, allocator
 native_login_url :: proc(base_url: string, callback_uri := "awen://auth/callback", allocator := context.temp_allocator) -> string {
 	clean := strings.trim_right(base_url, "/")
 	return fmt.aprintf(
-		"%s/auth/login?client=native&redirect_uri=%s",
+		"%s/auth/login?client=native&native_redirect=%s",
 		clean,
 		protocol.form_url_encode(callback_uri, context.temp_allocator),
 		allocator = allocator,
 	)
 }
 
-// Extracts the one-time handoff `code` from an `awen://auth/callback?code=...` URL.
+// Extracts the one-time handoff `code` from an `awen://auth/callback?code=...`
+// or RFC 8252 loopback `http://127.0.0.1:<port>/auth/callback?code=...` URL.
 parse_auth_callback_code :: proc(callback_url: string, allocator := context.temp_allocator) -> (code: string, ok: bool) {
-	if !strings.has_prefix(callback_url, "awen://") {
+	is_scheme := strings.has_prefix(callback_url, "awen://")
+	is_loopback := strings.has_prefix(callback_url, "http://127.0.0.1") || strings.has_prefix(callback_url, "http://localhost")
+	if !is_scheme && !is_loopback {
 		return "", false
 	}
 	q_idx := strings.index_byte(callback_url, '?')
@@ -129,8 +133,25 @@ api_headers :: proc(c: ^API_Client, workspace_override := "", authenticated := t
 	return hdrs[:]
 }
 
+// Set when the server answers 401: the device token was revoked (sign-out in another
+// app, back-channel logout from Accounts, an admin removing the person) or expired.
+// The app polls take_unauthorized() and shows its signed-out screen.
+@(private)
+g_unauthorized: bool
+
+mark_unauthorized :: proc() {
+	sync.atomic_store(&g_unauthorized, true)
+}
+
+take_unauthorized :: proc() -> bool {
+	return sync.atomic_exchange(&g_unauthorized, false)
+}
+
 @(private)
 api_error_message :: proc(resp: httpclient.Response, allocator := context.temp_allocator) -> string {
+	if resp.status == 401 {
+		mark_unauthorized()
+	}
 	if resp.err != "" {
 		return strings.clone(resp.err, allocator)
 	}
@@ -142,6 +163,27 @@ api_error_message :: proc(resp: httpclient.Response, allocator := context.temp_a
 		return fmt.aprintf("HTTP %d: %s", resp.status, env.error, allocator = allocator)
 	}
 	return fmt.aprintf("HTTP %d", resp.status, allocator = allocator)
+}
+
+// Signs this device out on the server (revokes its device token) and returns the
+// Accounts sign-out URL to open in the browser, which ends the Accounts session too.
+api_logout :: proc(c: ^API_Client, allocator := context.allocator) -> (signout_url: string, err: string) {
+	url := fmt.tprintf("%s/auth/logout", c.base_url)
+	resp := httpclient.post(url, "{}", api_headers(c, has_body = true), 10, context.temp_allocator)
+	if resp.err != "" || resp.status != 200 {
+		if resp.status == 401 {
+			return "", "" // already signed out on the server
+		}
+		return "", api_error_message(resp, allocator)
+	}
+	Logout_Resp :: struct {
+		signout_url: string `json:"signout_url"`,
+	}
+	r: Logout_Resp
+	if uerr := json.unmarshal(transmute([]byte)resp.body, &r, allocator = context.temp_allocator); uerr != nil {
+		return "", "failed to decode logout response"
+	}
+	return strings.clone(r.signout_url, allocator), ""
 }
 
 api_health :: proc(c: ^API_Client, allocator := context.temp_allocator) -> (res: Health_Response, err: string) {
@@ -311,6 +353,43 @@ api_create_or_get_dm :: proc(
 	return ch, ""
 }
 
+Message_Page :: struct {
+	messages: []protocol.Message `json:"messages"`,
+	has_more: bool               `json:"has_more"`,
+}
+
+api_list_messages_page :: proc(
+	c: ^API_Client,
+	channel_id: string,
+	thread_root_id := "",
+	before_seq: i64 = 0,
+	around_seq: i64 = 0,
+	limit := 100,
+	allocator := context.allocator,
+) -> (
+	page: Message_Page,
+	err: string,
+) {
+	url := fmt.tprintf("%s/v1/channels/%s/messages?limit=%d", c.base_url, channel_id, limit)
+	if thread_root_id != "" {
+		url = fmt.tprintf("%s&thread_root_id=%s", url, protocol.form_url_encode(thread_root_id, context.temp_allocator))
+	}
+	if before_seq > 0 {
+		url = fmt.tprintf("%s&before_seq=%d", url, before_seq)
+	}
+	if around_seq > 0 {
+		url = fmt.tprintf("%s&around_seq=%d", url, around_seq)
+	}
+	resp := httpclient.get(url, api_headers(c), 15, context.temp_allocator)
+	if resp.err != "" || resp.status != 200 {
+		return {}, api_error_message(resp, context.temp_allocator)
+	}
+	if uerr := json.unmarshal(transmute([]byte)resp.body, &page, allocator = allocator); uerr != nil {
+		return {}, "failed to decode messages"
+	}
+	return page, ""
+}
+
 api_list_messages :: proc(
 	c: ^API_Client,
 	channel_id: string,
@@ -321,22 +400,8 @@ api_list_messages :: proc(
 	msgs: []protocol.Message,
 	err: string,
 ) {
-	url := fmt.tprintf("%s/v1/channels/%s/messages?limit=%d", c.base_url, channel_id, limit)
-	if thread_root_id != "" {
-		url = fmt.tprintf("%s&thread_root_id=%s", url, protocol.form_url_encode(thread_root_id, context.temp_allocator))
-	}
-	resp := httpclient.get(url, api_headers(c), 15, context.temp_allocator)
-	if resp.err != "" || resp.status != 200 {
-		return nil, api_error_message(resp, context.temp_allocator)
-	}
-	Wrap :: struct {
-		messages: []protocol.Message `json:"messages"`,
-	}
-	w: Wrap
-	if uerr := json.unmarshal(transmute([]byte)resp.body, &w, allocator = allocator); uerr != nil {
-		return nil, "failed to decode messages"
-	}
-	return w.messages, ""
+	page, perr := api_list_messages_page(c, channel_id, thread_root_id = thread_root_id, limit = limit, allocator = allocator)
+	return page.messages, perr
 }
 
 api_post_message :: proc(
@@ -344,20 +409,28 @@ api_post_message :: proc(
 	channel_id, body: string,
 	thread_root_id := "",
 	attachment_ids: []string = nil,
+	also_send_to_channel := false,
 	allocator := context.allocator,
 ) -> (
 	msg: protocol.Message,
 	err: string,
 ) {
 	Body :: struct {
-		body:           string   `json:"body"`,
-		thread_root_id: string   `json:"thread_root_id"`,
-		client_nonce:   string   `json:"client_nonce"`,
-		attachment_ids: []string `json:"attachment_ids"`,
+		body:                 string   `json:"body"`,
+		thread_root_id:       string   `json:"thread_root_id"`,
+		also_send_to_channel: bool     `json:"also_send_to_channel"`,
+		client_nonce:         string   `json:"client_nonce"`,
+		attachment_ids:       []string `json:"attachment_ids,omitempty"`,
 	}
 	nonce := fmt.tprintf("desk_%d_%s", time.time_to_unix_nano(time.now()), protocol.random_hex(4, context.temp_allocator))
 	payload, _ := json.marshal(
-		Body{body = body, thread_root_id = thread_root_id, client_nonce = nonce, attachment_ids = attachment_ids},
+		Body{
+			body                 = body,
+			thread_root_id       = thread_root_id,
+			also_send_to_channel = also_send_to_channel,
+			client_nonce         = nonce,
+			attachment_ids       = attachment_ids,
+		},
 		allocator = context.temp_allocator,
 	)
 	url := fmt.tprintf("%s/v1/channels/%s/messages", c.base_url, channel_id)
@@ -437,6 +510,8 @@ api_upload_bytes :: proc(
 	c: ^API_Client,
 	channel_id, filename, mime_type: string,
 	data: []byte,
+	width: i32 = 0,
+	height: i32 = 0,
 	allocator := context.allocator,
 ) -> (
 	res: Upload_Response,
@@ -446,9 +521,11 @@ api_upload_bytes :: proc(
 		filename:  string `json:"filename"`,
 		mime_type: string `json:"mime_type"`,
 		byte_size: i64    `json:"byte_size"`,
+		width:     i32    `json:"width,omitempty"`,
+		height:    i32    `json:"height,omitempty"`,
 	}
 	payload, _ := json.marshal(
-		Body{filename = filename, mime_type = mime_type, byte_size = i64(len(data))},
+		Body{filename = filename, mime_type = mime_type, byte_size = i64(len(data)), width = width, height = height},
 		allocator = context.temp_allocator,
 	)
 	url := fmt.tprintf("%s/v1/channels/%s/uploads", c.base_url, channel_id)
@@ -470,6 +547,66 @@ api_upload_bytes :: proc(
 		return {}, api_error_message(put_resp, context.temp_allocator)
 	}
 	return res, ""
+}
+
+api_get_attachment :: proc(
+	c: ^API_Client,
+	attachment_id: string,
+	allocator := context.allocator,
+) -> (
+	res: Upload_Response,
+	err: string,
+) {
+	url := fmt.tprintf("%s/v1/attachments/%s", c.base_url, attachment_id)
+	resp := httpclient.get(url, api_headers(c), 10, context.temp_allocator)
+	if resp.err != "" || resp.status != 200 {
+		return {}, api_error_message(resp, context.temp_allocator)
+	}
+	if uerr := json.unmarshal(transmute([]byte)resp.body, &res, allocator = allocator); uerr != nil {
+		return {}, "failed to decode attachment response"
+	}
+	return res, ""
+}
+
+// Downloads raw attachment bytes. Sends Bearer + workspace headers unless the
+// URL is already query-authenticated via an S3 SigV4 presigned signature.
+api_download_bytes :: proc(
+	c: ^API_Client,
+	raw_url: string,
+	allocator := context.allocator,
+	max_bytes := 8 * 1024 * 1024,
+) -> (
+	data: []byte,
+	err: string,
+) {
+	if raw_url == "" {
+		return nil, "empty download url"
+	}
+	url := raw_url
+	if strings.has_prefix(raw_url, "/") {
+		url = fmt.tprintf("%s%s", c.base_url, raw_url)
+	}
+	hdrs: []string = nil
+	if !strings.contains(url, "X-Amz-Signature=") {
+		h := make([dynamic]string, 0, 2, context.temp_allocator)
+		if c.token != "" {
+			append(&h, fmt.tprintf("Authorization: Bearer %s", c.token))
+		}
+		if c.workspace_id != "" {
+			append(&h, fmt.tprintf("X-Awen-Workspace: %s", c.workspace_id))
+		}
+		hdrs = h[:]
+	}
+	resp := httpclient.get(url, hdrs, 20, context.temp_allocator, max_bytes)
+	if resp.err != "" || resp.status < 200 || resp.status >= 300 {
+		return nil, api_error_message(resp, context.temp_allocator)
+	}
+	out, aerr := make([]byte, len(resp.body), allocator)
+	if aerr != nil {
+		return nil, "out of memory"
+	}
+	copy(out, transmute([]byte)resp.body)
+	return out, ""
 }
 
 api_start_or_join_jam :: proc(

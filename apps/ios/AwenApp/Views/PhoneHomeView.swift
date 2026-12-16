@@ -133,7 +133,7 @@ struct PhoneHomeView: View {
         let live = store.liveJams
         return Menu {
             if live.isEmpty {
-                Text("No live Jams. Start one from any channel with the waveform button.")
+                Text("No live Syncs. Start one from any channel with the waveform button.")
             } else {
                 ForEach(live, id: \.jam.id) { item in
                     Button {
@@ -151,7 +151,7 @@ struct PhoneHomeView: View {
                 }
             }
         } label: {
-            cardLabel("Jams", systemImage: "waveform", detail: "\(live.count) live", highlighted: !live.isEmpty, live: !live.isEmpty)
+            cardLabel("Syncs", systemImage: "waveform", detail: "\(live.count) live", highlighted: !live.isEmpty, live: !live.isEmpty)
         }
         .buttonStyle(.plain)
     }

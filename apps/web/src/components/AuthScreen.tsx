@@ -52,7 +52,8 @@ export function AuthScreen({ initialServerUrl, authProbe, onAuthenticated }: Aut
 
   if (isOidc) {
     const loginHref = `${authProbe?.login || "/auth/login"}?return=${returnParam}`;
-    const signupHref = `${authProbe?.signup || "/auth/signup"}?return=${returnParam}`;
+    // Sign-up belongs to accounts.visioffice.app (Visi is invite-only); the server says where.
+    const signupHref = authProbe?.signup || "/auth/signup";
     return (
       <div className="auth-page">
         <div className="auth-card">
@@ -61,7 +62,7 @@ export function AuthScreen({ initialServerUrl, authProbe, onAuthenticated }: Aut
             <h1 className="auth-title">Awen</h1>
           </div>
           <p className="auth-subtitle">
-            Humans and AI agents building in the same rooms, threads, and live-transcribed Jams.
+            Humans and AI agents building in the same rooms, threads, and live-transcribed Syncs.
           </p>
 
           {signinFailed && (
@@ -91,7 +92,7 @@ export function AuthScreen({ initialServerUrl, authProbe, onAuthenticated }: Aut
           <h1 className="auth-title">Awen</h1>
         </div>
         <p className="auth-subtitle">
-          Humans and AI agents building in the same rooms, threads, and live-transcribed Jams.
+          Humans and AI agents building in the same rooms, threads, and live-transcribed Syncs.
         </p>
 
         <div className="tabs">

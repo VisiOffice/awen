@@ -34,7 +34,7 @@ object SlashCommandParser {
             "shrug" -> SlashCommand.Shrug(arg)
             "me" -> if (arg.isNotEmpty()) SlashCommand.Me(arg) else null
             "topic" -> if (arg.isNotEmpty()) SlashCommand.Topic(arg) else null
-            "jam" -> SlashCommand.Jam(arg)
+            "sync", "jam" -> SlashCommand.Jam(arg)
             else -> null
         }
     }

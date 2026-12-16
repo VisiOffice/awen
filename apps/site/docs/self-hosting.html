@@ -6,7 +6,7 @@
     <title>Self-Hosting Guide — Awen</title>
     <meta
       name="description"
-      content="Deploy Awen on your own VPS with Docker Compose, automatic HTTPS, SSO (Google, Microsoft, Okta, Authentik), S3/R2 storage, voice Jams, and daily backups."
+      content="Deploy Awen on your own VPS with Docker Compose, automatic HTTPS, SSO (Google, Microsoft, Okta, Authentik), S3/R2 storage, live Syncs, and daily backups."
     />
     <link rel="stylesheet" href="../styles.css" />
   </head>
@@ -35,7 +35,7 @@
         <span class="eyebrow">Documentation</span>
         <h1>Self-Hosting Awen</h1>
         <p>
-          Run Awen, PostgreSQL 17, LiveKit voice Jams, and automatic daily backups on a single small VPS (~75&nbsp;MiB
+          Run Awen, PostgreSQL 17, LiveKit Syncs, and automatic daily backups on a single small VPS (~75&nbsp;MiB
           idle RAM) with automatic HTTPS.
         </p>
       </div>
@@ -48,7 +48,7 @@
         <a href="#quickstart">Docker Compose Quickstart</a>
         <a href="#auth">Accounts &amp; SSO</a>
         <a href="#storage">Attachments (S3 / R2 / MinIO)</a>
-        <a href="#voice">Voice Jams &amp; Firewall Ports</a>
+        <a href="#voice">Live Syncs &amp; Firewall Ports</a>
         <a href="#backups">Daily Backups &amp; Restore</a>
         <a href="#push">Private Push Notifications</a>
         <a href="#upgrading">Upgrading</a>
@@ -61,7 +61,7 @@
         <h2 id="requirements">Requirements</h2>
         <ul>
           <li><strong>Server:</strong> Any Linux VPS with Docker + Docker Compose v2 (1 vCPU / 512&nbsp;MB RAM works; 2 vCPU / 2&nbsp;GB RAM is plenty for active teams with voice calls).</li>
-          <li><strong>DNS:</strong> Two records pointing at your server IP — e.g. <code>chat.yourdomain.com</code> (app) and <code>rtc.yourdomain.com</code> (voice Jams). Set <code>rtc.yourdomain.com</code> to <strong>DNS-only</strong> if using Cloudflare, since voice media uses UDP.</li>
+          <li><strong>DNS:</strong> Two records pointing at your server IP — e.g. <code>chat.yourdomain.com</code> (app) and <code>rtc.yourdomain.com</code> (live Syncs). Set <code>rtc.yourdomain.com</code> to <strong>DNS-only</strong> if using Cloudflare, since voice media uses UDP.</li>
           <li><strong>Object storage (recommended):</strong> Any S3-compatible bucket (Cloudflare R2, AWS S3, Backblaze B2, or self-hosted MinIO) for file uploads and daily database backups.</li>
         </ul>
 
@@ -133,9 +133,9 @@ AWEN_S3_SECRET_KEY=your_secret_key</code></pre>
           <code>https://chat.yourdomain.com</code> (exposing <code>ETag</code>).
         </p>
 
-        <h2 id="voice">Voice Jams &amp; Firewall Ports</h2>
+        <h2 id="voice">Live Syncs &amp; Firewall Ports</h2>
         <p>
-          Voice Jams are powered by the bundled LiveKit SFU container. Generate a strong secret
+          Live Syncs are powered by the bundled LiveKit SFU container. Generate a strong secret
           (<code>openssl rand -hex 32</code>) and set:
         </p>
         <pre><code>AWEN_LIVEKIT_DOMAIN=rtc.yourdomain.com

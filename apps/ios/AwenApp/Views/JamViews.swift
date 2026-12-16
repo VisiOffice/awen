@@ -24,13 +24,13 @@ struct JamSheetView: View {
                     content(joined)
                 } else {
                     ContentUnavailableView(
-                        "Not in a Jam",
+                        "Not in a Sync",
                         systemImage: "waveform.slash",
                         description: Text("Start one from any channel with the waveform button.")
                     )
                 }
             }
-            .navigationTitle("Jam")
+            .navigationTitle("Sync")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
@@ -41,7 +41,7 @@ struct JamSheetView: View {
                     } label: {
                         Image(systemName: "chevron.down")
                     }
-                    .accessibilityLabel("Minimize. You stay in the Jam")
+                    .accessibilityLabel("Minimize. You stay in the Sync")
                 }
             }
         }
@@ -72,7 +72,7 @@ struct JamSheetView: View {
 
     private func header(_ jam: Jam) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(jam.title.isEmpty ? "Jam" : jam.title)
+            Text(jam.title.isEmpty ? "Sync" : jam.title)
                 .font(.title2.bold())
             HStack(spacing: 6) {
                 Circle()
@@ -120,7 +120,7 @@ struct JamSheetView: View {
             }
         } else if !call.participants.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
-                Text("\(call.participants.count) in this Jam")
+                Text("\(call.participants.count) in this Sync")
                     .font(.subheadline.weight(.semibold))
                 FlowChips(names: call.participants)
             }
@@ -159,7 +159,7 @@ struct JamSheetView: View {
         let mic = call.isMicEnabled ? "Your mic is on, so they'll hear you as soon as they join." : "Your mic is muted."
         if let ch = store.joinedJamChannel {
             let place = ch.isDM ? "This conversation" : "Everyone in #\(ch.name)"
-            return "\(place) can see this Jam is live and join from the channel. \(mic)"
+            return "\(place) can see this Sync is live and join from the channel. \(mic)"
         }
         return "Others can join from the channel. \(mic)"
     }
@@ -237,7 +237,7 @@ struct JamSheetView: View {
                 }
             }
 
-            Button("End Jam for everyone", role: .destructive) {
+            Button("End Sync for everyone", role: .destructive) {
                 Task {
                     await store.endJoinedJam()
                     dismiss()
@@ -300,7 +300,7 @@ private struct FlowChips: View {
 
 // MARK: - In-call bar
 
-/// A compact "you're in a Jam" bar, shown above the tab bar on every screen while the
+/// A compact "you're in a Sync" bar, shown above the tab bar on every screen while the
 /// Jam sheet is minimized. Tap to reopen the sheet; mute or leave right from the bar.
 struct JamCallBar: View {
     @Environment(AppStore.self) private var store
@@ -330,7 +330,7 @@ struct JamCallBar: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("In \(title). Open Jam")
+            .accessibilityLabel("In \(title). Open Sync")
 
             Button {
                 Task { await call.toggleMicrophone() }
@@ -352,7 +352,7 @@ struct JamCallBar: View {
                     .background(Color.red, in: Circle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Leave Jam")
+            .accessibilityLabel("Leave Sync")
         }
         .padding(.leading, 14)
         .padding(.trailing, 8)
@@ -363,7 +363,7 @@ struct JamCallBar: View {
     }
 
     private var title: String {
-        guard let ch = store.joinedJamChannel else { return store.joinedJam?.jam.title ?? "Jam" }
+        guard let ch = store.joinedJamChannel else { return store.joinedJam?.jam.title ?? "Sync" }
         if ch.isDM { return store.dmPeerActor(for: ch)?.displayName ?? ch.name }
         return "#\(ch.name)"
     }

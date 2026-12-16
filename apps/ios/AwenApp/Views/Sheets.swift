@@ -159,7 +159,7 @@ struct SearchSheetView: View {
                     } label: {
                         VStack(alignment: .leading, spacing: 4) {
                             HStack(spacing: 6) {
-                                Text(hit.source == "jam_transcript" ? "Jam Transcript" : "Message")
+                                Text(hit.source == "jam_transcript" ? "Sync Transcript" : "Message")
                                     .font(.caption2.bold())
                                     .foregroundStyle(hit.source == "jam_transcript" ? .green : .indigo)
                                 if let ch = store.channelsById[hit.channelId] {
@@ -189,7 +189,7 @@ struct SearchSheetView: View {
             .searchable(
                 text: $query,
                 placement: .navigationBarDrawer(displayMode: .always),
-                prompt: "Search messages & Jam transcripts"
+                prompt: "Search messages & Sync transcripts"
             )
             .task(id: trimmedQuery) {
                 // Debounced; a newer query cancels this task, so a slow earlier
@@ -407,11 +407,11 @@ struct ShortcutsSheetView: View {
             ("Switch Workspace 1–9", "⌘ 1–9"),
             ("Toggle Sidebar", "⌘ ⇧ D"),
         ]),
-        ("Unreads & Voice Jams", [
+        ("Unreads & Live Syncs", [
             ("Mark Channel Read", "Esc"),
             ("Mark All Read", "⇧ Esc"),
-            ("Start / Leave Voice Jam", "⌘ ⇧ H"),
-            ("Toggle Mic Mute in Jam", "⌘ ⇧ Space"),
+            ("Start / Leave Live Sync", "⌘ ⇧ H"),
+            ("Toggle Mic Mute in Sync", "⌘ ⇧ Space"),
             ("Keyboard Shortcuts", "⌘ /"),
         ]),
     ]

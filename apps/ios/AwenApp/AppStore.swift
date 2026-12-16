@@ -1229,7 +1229,7 @@ final class AppStore {
     func startOrJoinJam(title: String = "") async {
         guard let client, let ch = activeChannel else { return }
         do {
-            let res = try await client.startOrJoinJam(channelId: ch.id, title: title.isEmpty ? "\(ch.name) Jam" : title)
+            let res = try await client.startOrJoinJam(channelId: ch.id, title: title.isEmpty ? "\(ch.name) Sync" : title)
             joinedJam = res
             activeJamByChannel[ch.id] = res.jam
             jamTranscripts = (try? await client.listJamTranscripts(jamId: res.jam.id)) ?? []
