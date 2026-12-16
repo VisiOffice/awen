@@ -34,9 +34,9 @@ TRAY_ICON_SZ  :: 24
 
 // Fixed capacities for Dagda's borrowed App slices (host-thread refreshed in build_canvas).
 MAX_RAIL_WORKSPACES         :: 9
-// #33 Status & Reminders
-NUM_UI_ICONS                :: 9
-MAX_TOOLTIPS                :: 24
+// Hover Pill
+NUM_UI_ICONS                :: 12
+MAX_TOOLTIPS                :: 36
 MAX_ADMIN_AGENTS            :: 16
 MAX_DM_PICKER_ROWS          :: 32
 MAX_NEW_DM_SELECT           :: 16
@@ -858,6 +858,13 @@ Desktop_App :: struct {
 	emoji_picker_content: [EMOJI_PICKER_COUNT + 2 + MAX_PICKER_CUSTOM_EMOJI]dagda.Object_Id,
 	emoji_picker_items:   [EMOJI_PICKER_COUNT + MAX_PICKER_CUSTOM_EMOJI]dagda.Object_Id,
 
+	// Hover Pill
+	hovered_msg_id:       string,
+	hovered_msg_buf:      [128]u8,
+	msg_more_menu_open:   bool,
+	msg_popover_mode:     Msg_Popover_Mode,
+	msg_pill:             Msg_Hover_Pill_State,
+
 	// Inline link targets for the current frame.
 	inline_targets:    [MAX_TEXT_LINKS]Inline_Link_Target,
 	inline_target_n:   int,
@@ -915,7 +922,8 @@ Desktop_App :: struct {
 	placeholders:      [20]sdlhost.Text_Placeholder,
 	text_links:        [MAX_TEXT_LINKS]dagda.Text_Link,
 	styled_texts:      [MAX_STYLED_TEXTS]dagda.Styled_Text_Entry,
-	popovers:          [4]dagda.Popover,
+	// Hover Pill
+	popovers:          [5]dagda.Popover,
 	scroll_containers: [1]dagda.Scroll_Container,
 	scroll_child_ids:  [MAX_VISIBLE_MSGS * 36 + 8]dagda.Object_Id,
 

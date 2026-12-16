@@ -308,11 +308,9 @@ vlist_measure_row :: proc(data: rawptr, row_index: int, id: dagda.Object_Id) -> 
 	side_w := app.sidebar_hidden ? f32(0) : (compact ? f32(216) : SIDEBAR_W)
 	right_w := app.right_panel != .None ? (compact ? f32(300) : RIGHT_PANEL_W) : f32(0)
 	main_w := max(win_w - rail_w - side_w - right_w, 340)
-	row_w := max(main_w - 32, 220)
-	content_w := max(row_w - 60 - 16, 160)
-	is_own := app.client_state.me.id != "" && item.msg.author_id == app.client_state.me.id
-	// #34 Search, Schedule, Forward & Drafts
-	measure_w := item.grouped ? max(row_w - 60 - message_actions_reserve(row_w, is_own), 140) : content_w
+	// Hover Pill: actions float on hover, so grouped and non-grouped rows share full width at rest.
+	content_w := max(main_w - 68 - 24, 160)
+	measure_w := content_w
 
 	// #35 Formatting, Block Markdown & Hotkeys
 	vis_h: f32 = 0
@@ -830,6 +828,9 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 		// #32 Channel Details
 		app.ch_det.notif_menu_open = false
 		app.popovers[3] = {}
+		// Hover Pill
+		reset_msg_hover_state(app)
+		app.popovers[4] = {}
 		app.scroll_containers[0] = {}
 		build_signin_screen(app, &c, win, top_y)
 		return {size = win, elements = app.elements[:c.el_n]}
@@ -1374,10 +1375,11 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 	pending_n := pending_attachments_count_for_channel(app, active_cid)
 	pending_h := pending_n > 0 ? PENDING_BAR_H : f32(0)
 
+	// Hover Pill: full-width timeline viewport so hovered row highlights span edge-to-edge.
 	tl_vp := dagda.Rect{
-		x      = main_x + 8,
+		x      = main_x,
 		y      = tl_top + 4,
-		width  = main_w - 16,
+		width  = main_w,
 		height = max(win.height - COMPOSER_H - edit_bar_h - pending_h - typing_h - tl_top - 10, 120),
 	}
 
@@ -1393,7 +1395,8 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 		anchor_on_prepend    = true,
 	}
 
-	row_w := max(tl_vp.width - 16, 220)
+	pane_w := tl_vp.width
+	row_w := max(pane_w - 24, 220)
 	if (app.last_timeline_w > 0 && math.abs(row_w - app.last_timeline_w) > 1) || unread_div_row != app.last_unread_div_row {
 		sdlhost.scroll_invalidate_all(ID_SCROLL_TIMELINE)
 	}
@@ -1429,6 +1432,16 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 
 	emoji_anchor_id := dagda.Object_Id(0)
 
+	// Hover Pill: reset per-frame visible row map & track the single active floating pill row.
+	app.msg_pill.vis_count = 0
+	app.msg_pill.pill_visible = false
+	active_pill_mid := active_pill_msg_id(app)
+	scroll_off, _ := sdlhost.scroll_offset_of(ID_SCROLL_TIMELINE)
+	has_hovered_pill := false
+	hovered_pill_item: Timeline_Item
+	hovered_pill_is_own := false
+	hovered_pill_msg_y: f32 = 0
+
 	for i in 0 ..< vis_n {
 		row_idx := vis.first + i
 		if row_idx < 0 || row_idx >= len(app.timeline_items) {
@@ -1445,8 +1458,6 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 		row_id := item.row_id
 		base := ID_MSG_CARD_BASE + dagda.Object_Id(i * 12)
 		pin_stripe_id := base + 0
-		avatar_bg_id  := base + 1
-		avatar_txt_id := base + 2
 		dot_id        := base + 3
 		author_id     := base + 4
 		meta_id       := base + 5
@@ -1457,28 +1468,27 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 		hairline_id   := base + 11
 
 		is_own := my_id != "" && item.msg.author_id == my_id
-		rb.reply_btn_id = ID_MSG_ACTION_BASE + dagda.Object_Id(i * 4 + 0)
-		rb.pin_btn_id = ID_MSG_ACTION_BASE + dagda.Object_Id(i * 4 + 1)
-		rb.save_btn_id = ID_MSG_ACTION_BASE + dagda.Object_Id(i * 4 + 2)
-		rb.react_btn_id = ID_MSG_ACTION_BASE + dagda.Object_Id(i * 4 + 3)
-		rb.edit_btn_id = is_own ? (ID_MSG_EDIT_BASE + dagda.Object_Id(i)) : 0
-		rb.del_btn_id = is_own ? (ID_MSG_DEL_BASE + dagda.Object_Id(i)) : 0
-		// #34 Search, Schedule, Forward & Drafts
-		rb.fwd_btn_id = ID_MSG_FWD_BASE + dagda.Object_Id(i)
-		rb.link_btn_id = ID_MSG_LINK_BASE + dagda.Object_Id(i)
+		rb.reply_btn_id = 0
+		rb.pin_btn_id = 0
+		rb.save_btn_id = 0
+		rb.react_btn_id = 0
+		rb.edit_btn_id = 0
+		rb.del_btn_id = 0
+		rb.fwd_btn_id = 0
+		rb.link_btn_id = 0
 
 		msg_y := y
 		msg_h := h
 		if len(item.date_label) > 0 {
 			date_s := fmt.bprintf(rb.date_buf[:], "%s", item.date_label)
 			date_w := math.ceil(sdlhost.measure_text(date_s, 11).width) + 22
-			date_x := math.floor((row_w - date_w) / 2)
+			date_x := math.floor((pane_w - date_w) / 2)
 			dline_y := msg_y + 13
-			dleft_w := max(date_x - 18, 12)
+			dleft_w := max(date_x - 24, 12)
 			dright_x := date_x + date_w + 4
-			dright_w := max(row_w - dright_x - 14, 12)
+			dright_w := max(pane_w - dright_x - 20, 12)
 			dbase := ID_DATE_DIV_BASE + dagda.Object_Id(i * 3)
-			add_rect(app, &c, dbase + 0, "timeline.date_div_l", {14, dline_y, dleft_w, 1}, t.border_subtle)
+			add_rect(app, &c, dbase + 0, "timeline.date_div_l", {20, dline_y, dleft_w, 1}, t.border_subtle)
 			append_scroll_child(app, &child_n, dbase + 0)
 			add_label(app, &c, dbase + 1, "timeline.date_div_lbl", date_s, {date_x, msg_y + 4, date_w, 19}, {
 				box = .None, color = t.text_muted, font_size = 11, align = .Center, valign = .Middle, inset = 0,
@@ -1492,12 +1502,12 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 		if item.show_unread_divider {
 			div_txt := "New messages"
 			div_w := math.ceil(sdlhost.measure_text(div_txt, 11).width) + 18
-			div_x := math.floor((row_w - div_w) / 2)
+			div_x := math.floor((pane_w - div_w) / 2)
 			line_y := msg_y + 12
-			left_w := max(div_x - 18, 12)
+			left_w := max(div_x - 24, 12)
 			right_x := div_x + div_w + 4
-			right_w := max(row_w - right_x - 14, 12)
-			add_rect(app, &c, ID_UNREAD_DIV_L, "timeline.unread_div_l", {14, line_y, left_w, 1}, t.danger)
+			right_w := max(pane_w - right_x - 20, 12)
+			add_rect(app, &c, ID_UNREAD_DIV_L, "timeline.unread_div_l", {20, line_y, left_w, 1}, t.danger)
 			append_scroll_child(app, &child_n, ID_UNREAD_DIV_L)
 			add_label(app, &c, ID_UNREAD_DIV_LBL, "timeline.unread_div_lbl", div_txt, {div_x, msg_y + 3, div_w, 18}, {
 				box = .None, color = t.danger, font_size = 11, align = .Center, valign = .Middle, inset = 0,
@@ -1509,13 +1519,11 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 			msg_h = max(msg_h - UNREAD_DIV_H, 34)
 		}
 
-		// Airy Slack/Ando row background (subtle warm tint for pinned messages, clean bg_main otherwise).
-		row_bg := t.bg_main
-		if item.is_pinned {
-			row_bg = t.is_dark ? dagda.Color{27, 29, 39, 255} : dagda.Color{254, 252, 243, 255}
-		}
+		// Hover Pill: full-width subtle row highlight on hover (pinned keeps its warm tint).
+		is_row_hovered := active_pill_mid != "" && active_pill_mid == item.msg.id
+		row_bg := msg_row_hover_bg(t, item.is_pinned, is_row_hovered)
 		min_row_h: f32 = item.grouped ? 32 : 64
-		add_rect(app, &c, row_id, "message.row", {0, msg_y, row_w, max(msg_h - 1, min_row_h)}, row_bg, radius = item.is_pinned ? 8 : 0)
+		add_rect(app, &c, row_id, "message.row", {0, msg_y, pane_w, max(msg_h - 1, min_row_h)}, row_bg, radius = 0)
 		append_scroll_child(app, &child_n, row_id)
 
 		if item.is_pinned {
@@ -1523,38 +1531,28 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 			append_scroll_child(app, &child_n, pin_stripe_id)
 		}
 
-		content_x: f32 = 60
-		content_w := max(row_w - content_x - 16, 160)
+		content_x: f32 = 68
+		content_w := max(pane_w - content_x - 24, 160)
 		ts_tmp: [16]u8
 		ts_str := format_unix_hhmm(ts_tmp[:], item.msg.created_at)
+
+		row_author_el_id: dagda.Object_Id = 0
+		row_avatar_el_id: dagda.Object_Id = 0
+		row_dot_el_id: dagda.Object_Id = 0
+		row_anchor_canvas: dagda.Rect
 
 		if item.grouped {
 			// Compact Slack-style grouped continuation row: muted left-gutter timestamp, no repeated avatar/author.
 			meta_s := fmt.bprintf(rb.meta_buf[:], "%s", ts_str)
-			add_label(app, &c, meta_id, "message.gutter_time", meta_s, {12, msg_y + 4, 40, 18}, {
+			add_label(app, &c, meta_id, "message.gutter_time", meta_s, {14, msg_y + 4, 44, 18}, {
 				box = .None, color = t.text_muted, font_size = 10, align = .Right, valign = .Middle, inset = 0,
 			})
 			append_scroll_child(app, &child_n, meta_id)
 		} else {
-			// 34x34 circular author avatar + overlapping online green dot.
-			av_x: f32 = 14
+			// Hover Pill: full-width author/meta line at rest (floating pill only appears on hover).
+			av_x: f32 = 22
 			av_y := msg_y + 11
-			init_s := format_initials(rb.initials_buf[:], item.author)
-			add_rect(app, &c, avatar_bg_id, "message.avatar", {av_x, av_y, 34, 34}, avatar_color_for_name(item.author), radius = 17)
-			append_scroll_child(app, &child_n, avatar_bg_id)
-			add_label(app, &c, avatar_txt_id, "message.initials", init_s, {av_x, av_y - 1, 34, 34}, {
-				box = .None, color = {255, 255, 255, 255}, font_size = 13, align = .Center, valign = .Middle, inset = 0,
-			})
-			append_scroll_child(app, &child_n, avatar_txt_id)
-			if item.online {
-				add_rect(app, &c, dot_id, "message.presence", {av_x + 24, av_y + 24, 10, 10}, t.online_green, row_bg, 2, 5)
-				append_scroll_child(app, &child_n, dot_id)
-			}
-
-			// Bold author name + dynamically positioned timestamp right next to it.
-			// #34 Search, Schedule, Forward & Drafts
-			actions_reserve := message_actions_reserve(row_w, is_own)
-			header_right := row_w - actions_reserve
+			header_right := pane_w - 20
 			max_author_w := max(header_right - content_x - 46, 52)
 			author_disp := item.author
 			bold_w := math.ceil(sdlhost.measure_text(author_disp, 14).width * 1.12) + 8
@@ -1582,6 +1580,39 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 				app.styled_texts[c.styled_n] = {id = author_id, spans = rb.author_span[:]}
 				c.styled_n += 1
 			}
+			if len(author_s) > 0 && c.link_n < MAX_TEXT_LINKS {
+				app.text_links[c.link_n] = {
+					id          = author_id,
+					start       = 0,
+					end         = len(author_s),
+					action_id   = ID_MSG_HOVER_AUTHOR_BASE + dagda.Object_Id(i),
+					role        = "message.author_link",
+					kind        = .Entity,
+					style       = {color = t.text_primary, bold = true},
+					hover_style = {color = t.text_primary, bold = true, underline = true},
+				}
+				c.link_n += 1
+			}
+
+			// 34x34 circular author avatar button (clickable + hoverable for User Profile Hover Card) + online dot.
+			avatar_btn_id := ID_MSG_HOVER_AVATAR_BASE + dagda.Object_Id(i)
+			init_s := format_initials(rb.initials_buf[:], item.author)
+			av_col := avatar_color_for_name(item.author)
+			add_button(app, &c, avatar_btn_id, "message.avatar", init_s, {av_x, av_y, 34, 34}, {
+				fill          = av_col,
+				hover         = av_col,
+				border        = av_col,
+				text          = {255, 255, 255, 255},
+				corner_radius = 17,
+				font_size     = 13,
+				align         = .Center,
+			})
+			append_scroll_child(app, &child_n, avatar_btn_id)
+			if item.online {
+				add_rect(app, &c, dot_id, "message.presence", {av_x + 24, av_y + 24, 10, 10}, t.online_green, row_bg, 2, 5)
+				append_scroll_child(app, &child_n, dot_id)
+				row_dot_el_id = dot_id
+			}
 
 			edited_s := " · edited" if item.msg.edited_at > 0 else ""
 			pin_s := " · 📌 Pinned" if item.is_pinned else ""
@@ -1595,83 +1626,24 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 				})
 				append_scroll_child(app, &child_n, meta_id)
 			}
+
+			row_author_el_id = author_id
+			row_avatar_el_id = avatar_btn_id
+			row_anchor_canvas = {
+				x      = tl_vp.x + av_x - scroll_off.x,
+				y      = tl_vp.y + msg_y + 7 - scroll_off.y,
+				width  = (content_x + author_w) - av_x,
+				height = 38,
+			}
 		}
 
-		// Quiet borderless message action pills at top-right (#34 includes compact Fwd & Link).
-		act_y := msg_y + (item.grouped ? f32(3) : f32(8))
-		tight_acts := row_w < 500
-		act_fs: f32 = tight_acts ? 10 : 11
-		ax := row_w - 10
-
-		react_w: f32 = tight_acts ? 24 : 26
-		ax -= react_w + 2
-		react_open := app.emoji_picker_open && app.emoji_picker_msg_id == item.msg.id
-		if react_open {
-			emoji_anchor_id = rb.react_btn_id
-		}
-		react_bg := react_open ? t.accent_soft : row_bg
-		add_button(app, &c, rb.react_btn_id, "message.react", "😀", {ax, act_y, react_w, 22}, {
-			fill = react_bg, hover = t.bg_hover, border = react_open ? t.accent : react_bg, text = t.text_secondary, corner_radius = 6, font_size = tight_acts ? 12 : 13,
-		})
-		append_scroll_child(app, &child_n, rb.react_btn_id)
-
-		// #34 Search, Schedule, Forward & Drafts: Link & Fwd actions
-		link_w: f32 = tight_acts ? 28 : 34
-		ax -= link_w + 2
-		add_button(app, &c, rb.link_btn_id, "message.link", "Link", {ax, act_y, link_w, 22}, {
-			fill = row_bg, hover = t.bg_hover, border = row_bg, text = t.text_muted, corner_radius = 6, font_size = act_fs,
-		})
-		append_scroll_child(app, &child_n, rb.link_btn_id)
-
-		fwd_w: f32 = tight_acts ? 28 : 34
-		ax -= fwd_w + 2
-		fwd_active := app.right_panel == .Forward && app.fwd_msg_id == item.msg.id
-		fwd_bg := fwd_active ? t.accent_soft : row_bg
-		add_button(app, &c, rb.fwd_btn_id, "message.forward", "Fwd", {ax, act_y, fwd_w, 22}, {
-			fill = fwd_bg, hover = t.bg_hover, border = fwd_bg, text = fwd_active ? t.accent_hover : t.text_muted, corner_radius = 6, font_size = act_fs,
-		})
-		append_scroll_child(app, &child_n, rb.fwd_btn_id)
-
-		save_w: f32 = tight_acts ? 32 : 42
-		ax -= save_w + 2
-		save_bg := item.is_saved ? t.accent_soft : row_bg
-		save_lbl := ("Saved" if !tight_acts else "Sav") if item.is_saved else "Save"
-		add_button(app, &c, rb.save_btn_id, "message.save", save_lbl, {ax, act_y, save_w, 22}, {
-			fill = save_bg, hover = t.bg_hover, border = save_bg, text = item.is_saved ? t.accent_hover : t.text_muted, corner_radius = 6, font_size = act_fs,
-		})
-		append_scroll_child(app, &child_n, rb.save_btn_id)
-
-		pin_w: f32 = tight_acts ? 26 : 42
-		ax -= pin_w + 2
-		pin_bg := item.is_pinned ? t.accent_soft : row_bg
-		pin_lbl := ("Pinned" if !tight_acts else "Pin") if item.is_pinned else "Pin"
-		add_button(app, &c, rb.pin_btn_id, "message.pin", pin_lbl, {ax, act_y, pin_w, 22}, {
-			fill = pin_bg, hover = t.bg_hover, border = pin_bg, text = item.is_pinned ? t.amber_star : t.text_muted, corner_radius = 6, font_size = act_fs,
-		})
-		append_scroll_child(app, &child_n, rb.pin_btn_id)
-
-		rep_w: f32 = tight_acts ? 28 : 48
-		ax -= rep_w + 2
-		add_button(app, &c, rb.reply_btn_id, "message.reply", tight_acts ? "Rep" : "Thread", {ax, act_y, rep_w, 22}, {
-			fill = row_bg, hover = t.bg_hover, border = row_bg, text = t.text_muted, corner_radius = 6, font_size = act_fs,
-		})
-		append_scroll_child(app, &child_n, rb.reply_btn_id)
-
-		if is_own {
-			del_w: f32 = tight_acts ? 24 : 30
-			ax -= del_w + 2
-			add_button(app, &c, rb.del_btn_id, "message.delete", "Del", {ax, act_y, del_w, 22}, {
-				fill = row_bg, hover = t.bg_hover, border = row_bg, text = t.text_muted, corner_radius = 6, font_size = act_fs,
-			})
-			append_scroll_child(app, &child_n, rb.del_btn_id)
-			edit_w: f32 = tight_acts ? 24 : 34
-			ax -= edit_w + 2
-			is_this_editing := is_editing && app.editing_msg_id == item.msg.id
-			edit_bg := is_this_editing ? t.accent_soft : row_bg
-			add_button(app, &c, rb.edit_btn_id, "message.edit", tight_acts ? "Ed" : "Edit", {ax, act_y, edit_w, 22}, {
-				fill = edit_bg, hover = t.bg_hover, border = edit_bg, text = is_this_editing ? t.accent_hover : t.text_muted, corner_radius = 6, font_size = act_fs,
-			})
-			append_scroll_child(app, &child_n, rb.edit_btn_id)
+		// Hover Pill: record visible row metadata & defer floating pill emission until after all rows.
+		record_visible_msg_hover_slot(app, i, row_id, item, row_author_el_id, row_avatar_el_id, row_dot_el_id, row_anchor_canvas)
+		if is_row_hovered {
+			has_hovered_pill = true
+			hovered_pill_item = item
+			hovered_pill_is_own = is_own
+			hovered_pill_msg_y = msg_y
 		}
 
 		// Rich Markdown-stripped selectable message body (#341, #342).
@@ -1684,9 +1656,8 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 		next_is_grouped := row_idx + 1 < len(app.timeline_items) && app.timeline_items[row_idx + 1].grouped
 		hdr_h: f32 = item.grouped ? 4 : 32
 		pad_b: f32 = next_is_grouped ? 4 : (item.grouped ? 8 : 14)
-		// For grouped rows, leave room for the right-aligned action pills on line 1.
-		// #34 Search, Schedule, Forward & Drafts
-		body_w := item.grouped ? max(row_w - content_x - message_actions_reserve(row_w, is_own), 140) : content_w
+		// Hover Pill: grouped rows now use full content_w at rest (actions float on hover).
+		body_w := content_w
 		vis_h := has_body ? max(msg_h - hdr_h - att_h - unfurl_h - footer_h - pad_b, 24) : f32(0)
 
 		cur_sub_y := msg_y + hdr_h
@@ -1808,9 +1779,13 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 			next_breaks_sep = nxt.grouped || nxt.show_unread_divider || len(nxt.date_label) > 0
 		}
 		if !next_breaks_sep {
-			add_rect(app, &c, hairline_id, "message.hairline", {content_x, msg_y + msg_h - 1, max(row_w - content_x - 12, 80), 1}, t.border_subtle)
+			add_rect(app, &c, hairline_id, "message.hairline", {content_x, msg_y + msg_h - 1, max(pane_w - content_x - 20, 80), 1}, t.border_subtle)
 			append_scroll_child(app, &child_n, hairline_id)
 		}
+	}
+	// Hover Pill: emit floating rounded icon pill on top of all visible rows when a message is hovered/active.
+	if has_hovered_pill {
+		build_msg_hover_pill(app, &c, &child_n, &tip_n, hovered_pill_item, hovered_pill_is_own, hovered_pill_msg_y, pane_w, &emoji_anchor_id)
 	}
 	for i in vis_n ..< MAX_VISIBLE_MSGS {
 		app.row_bufs[i].msg_id = ""
@@ -2049,6 +2024,9 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 
 	// #32 Channel Details — 5d. Per-channel Notification Menu popover (anchored to header Notifs button).
 	build_channel_notif_popover(app, &c, active_ch, has_active)
+
+	// Hover Pill — 5e. Anchored More (⋮) Menu or User Profile Hover Card popover (app.popovers[4]).
+	build_msg_hover_popover(app, &c)
 
 	// 6. Optional Right Panel.
 	if app.right_panel != .None {

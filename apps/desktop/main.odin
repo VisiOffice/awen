@@ -132,7 +132,7 @@ is_signed_in :: proc(app: ^Desktop_App) -> bool {
 	return app.signed_in
 }
 
-@(private = "file")
+// Hover Pill: package-visible so msg_hover_pill.odin can trigger inline editing cleanly.
 start_editing_message :: proc(app: ^Desktop_App, msg_id, channel_id, body: string) -> bool {
 	if msg_id == "" {
 		return false
@@ -147,7 +147,7 @@ start_editing_message :: proc(app: ^Desktop_App, msg_id, channel_id, body: strin
 	return true
 }
 
-@(private = "file")
+// Hover Pill: package-visible so msg_hover_pill.odin can cancel inline editing on delete.
 cancel_editing_message :: proc(app: ^Desktop_App, focus_composer := true) -> bool {
 	if app.editing_msg_id == "" {
 		return false
@@ -377,6 +377,8 @@ on_handle :: proc(ud: rawptr, id: dagda.Object_Id, action: dagda.Action) -> bool
 			app.emoji_picker_msg_id = ""
 			// #32 Channel Details
 			app.ch_det.notif_menu_open = false
+			// Hover Pill
+			close_msg_popovers(app)
 		}
 		return true
 
@@ -698,105 +700,21 @@ on_handle :: proc(ud: rawptr, id: dagda.Object_Id, action: dagda.Action) -> bool
 		}
 	}
 
-	// Message quick action buttons (Edit / Del / Thread / Pin / Save / React), clickable reaction pills, and thread reply pill.
+	// Hover Pill: floating icon actions, author avatar/name profile card, and profile card buttons.
+	if handle_msg_hover_pill_click(app, id) {
+		return true
+	}
+
+	// Clickable reaction pills and thread reply pill in message footers.
 	for i in 0 ..< MAX_VISIBLE_MSGS {
 		rb := &app.row_bufs[i]
 		if rb.msg_id == "" {
 			continue
 		}
-		if rb.edit_btn_id != 0 && id == rb.edit_btn_id {
-			msg_body := ""
-			found := false
-			sync.mutex_lock(&app.client_state.mu)
-			if msgs, ok := app.client_state.messages_by_channel[rb.channel_id]; ok {
-				for m in msgs {
-					if m.id == rb.msg_id && m.deleted_at == 0 {
-						msg_body = strings.clone(m.body, context.temp_allocator)
-						found = true
-						break
-					}
-				}
-			}
-			sync.mutex_unlock(&app.client_state.mu)
-			if found {
-				return start_editing_message(app, rb.msg_id, rb.channel_id, msg_body)
-			}
-			return false
-		}
-		if rb.del_btn_id != 0 && id == rb.del_btn_id {
-			mid := strings.clone(rb.msg_id, context.temp_allocator)
-			cid := strings.clone(rb.channel_id, context.temp_allocator)
-			if app.editing_msg_id == mid {
-				_ = cancel_editing_message(app, focus_composer = false)
-			}
-			sync.mutex_lock(&app.client_state.mu)
-			if list, has := app.client_state.messages_by_channel[cid]; has {
-				for m, idx in list {
-					if m.id == mid {
-						ordered_remove(&list, idx)
-						app.client_state.messages_by_channel[cid] = list
-						break
-					}
-				}
-			}
-			for _, &tlist in app.client_state.thread_messages_by_root {
-				for tm, idx in tlist {
-					if tm.id == mid {
-						ordered_remove(&tlist, idx)
-						break
-					}
-				}
-			}
-			sync.mutex_unlock(&app.client_state.mu)
-			sdlhost.scroll_invalidate_all(ID_SCROLL_TIMELINE)
-			set_status_banner(app, "Message deleted")
-			enqueue_job(app, {kind = .Delete_Message, str1 = cid, str2 = mid})
-			return true
-		}
-		if id == rb.reply_btn_id || (rb.thread_btn_id != 0 && id == rb.thread_btn_id) {
+		if rb.thread_btn_id != 0 && id == rb.thread_btn_id {
 			app.right_panel = .Thread
 			enqueue_job(app, {kind = .Load_Thread, str1 = rb.channel_id, str2 = rb.msg_id})
 			return true
-		}
-		if id == rb.pin_btn_id {
-			sync.mutex_lock(&app.client_state.mu)
-			is_p := false
-			if plist, ok := app.client_state.pins_by_channel[rb.channel_id]; ok {
-				for p in plist {
-					if p.message_id == rb.msg_id {
-						is_p = true
-						break
-					}
-				}
-			}
-			sync.mutex_unlock(&app.client_state.mu)
-			enqueue_job(app, {kind = .Pin_Message, str1 = rb.channel_id, str2 = rb.msg_id, flag = !is_p})
-			return true
-		}
-		if id == rb.save_btn_id {
-			sync.mutex_lock(&app.client_state.mu)
-			is_s := app.client_state.bookmarked_message_ids[rb.msg_id]
-			sync.mutex_unlock(&app.client_state.mu)
-			enqueue_job(app, {kind = .Bookmark_Message, str1 = rb.msg_id, flag = !is_s})
-			return true
-		}
-		if id == rb.react_btn_id {
-			if app.emoji_picker_open && app.emoji_picker_msg_id == rb.msg_id {
-				app.emoji_picker_open = false
-				app.emoji_picker_msg_id = ""
-			} else {
-				app.emoji_picker_open = true
-				app.emoji_picker_msg_id = copy_into(app.emoji_picker_msg_buf[:], rb.msg_id)
-				app.composer_dismiss = app.ac_token_at
-			}
-			return true
-		}
-		// #34 Search, Schedule, Forward & Drafts: Fwd & Link per-row actions
-		if rb.fwd_btn_id != 0 && id == rb.fwd_btn_id {
-			return open_forward_panel(app, rb.channel_id, rb.msg_id)
-		}
-		if rb.link_btn_id != 0 && id == rb.link_btn_id {
-			return copy_message_link(app, rb.channel_id, rb.msg_id)
 		}
 		for k in 0 ..< rb.rx_pill_count {
 			pill := &rb.rx_pills[k]
@@ -1246,9 +1164,11 @@ on_text_selection :: proc(ud: rawptr, sel: sdlhost.Text_Selection) -> bool {
 		app.composer_anchor = sel.anchor
 		app.composer_caret = sel.caret
 	}
-	if focused && app.emoji_picker_open {
+	if focused && (app.emoji_picker_open || app.msg_popover_mode != .None) {
 		app.emoji_picker_open = false
 		app.emoji_picker_msg_id = ""
+		// Hover Pill
+		close_msg_popovers(app)
 		changed = true
 	}
 	if app.composer_dismiss >= 0 {
@@ -1264,6 +1184,10 @@ on_popover :: proc(ud: rawptr, ev: sdlhost.Popover_Event) -> bool {
 	app := (^Desktop_App)(ud)
 	// #32 Channel Details
 	if handle_channel_notif_popover(app, ev) {
+		return true
+	}
+	// Hover Pill
+	if handle_msg_hover_popover(app, ev) {
 		return true
 	}
 	if ev.popover_id == ID_WS_POP {
@@ -1387,6 +1311,14 @@ on_notification :: proc(ud: rawptr, ev: sdlhost.Notification_Event) -> bool {
 		}
 	}
 	return true
+}
+
+// Hover Pill: passive pointer hover handler (rebuilds only when hovered row or profile card changes).
+on_hover :: proc(ud: rawptr, ev: sdlhost.Hover_Event) {
+	app := (^Desktop_App)(ud)
+	if handle_msg_hover(app, ev) {
+		_ = sdlhost.request_rebuild(app.rebuild_handle)
+	}
 }
 
 on_appearance :: proc(ud: rawptr, ap: dagda.System_Appearance) {
@@ -1818,6 +1750,8 @@ main :: proc() {
 		user_data                = app,
 		canvas                   = build_canvas,
 		handle                   = on_handle,
+		// Hover Pill
+		on_hover                 = on_hover,
 		on_ready                 = on_ready,
 		on_appearance            = on_appearance,
 		rebuild_handle           = &handle_storage,

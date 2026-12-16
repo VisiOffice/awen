@@ -15,7 +15,11 @@ IMG_ICON_CHEVRON  :: u64(6)
 IMG_ICON_PLUS     :: u64(7)
 IMG_ICON_BOT      :: u64(8)
 // #33 Status & Reminders
-IMG_ICON_CLOCK    :: u64(9)
+IMG_ICON_CLOCK      :: u64(9)
+// Hover Pill
+IMG_ICON_SMILE_PLUS :: u64(10)
+IMG_ICON_FORWARD    :: u64(11)
+IMG_ICON_MORE       :: u64(12)
 
 // Clean filled/stroked 20x20 Lucide-style SVGs rasterized and tinted by Dagda's SVG engine.
 @(private = "file")
@@ -78,6 +82,30 @@ SVG_CLOCK_STR :: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" wi
 	`<path fill="none" stroke="#ffffff" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" d="M12 7v5l3 2"/>` +
 	`</svg>`
 
+// Hover Pill
+@(private = "file")
+SVG_SMILE_PLUS_STR :: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24">` +
+	`<path fill="none" stroke="#ffffff" stroke-width="2.0" stroke-linecap="round" stroke-linejoin="round" d="M22 11v1a10 10 0 1 1-9-10"/>` +
+	`<path fill="none" stroke="#ffffff" stroke-width="2.0" stroke-linecap="round" stroke-linejoin="round" d="M8 14s1.5 2 4 2 4-2 4-2"/>` +
+	`<circle fill="#ffffff" stroke="none" cx="9" cy="9.5" r="1.25"/>` +
+	`<circle fill="#ffffff" stroke="none" cx="15" cy="9.5" r="1.25"/>` +
+	`<path fill="none" stroke="#ffffff" stroke-width="2.0" stroke-linecap="round" d="M16 5h6"/>` +
+	`<path fill="none" stroke="#ffffff" stroke-width="2.0" stroke-linecap="round" d="M19 2v6"/>` +
+	`</svg>`
+
+@(private = "file")
+SVG_FORWARD_STR :: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24">` +
+	`<path fill="none" stroke="#ffffff" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" d="M15 14l5-5-5-5"/>` +
+	`<path fill="none" stroke="#ffffff" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" d="M4 20v-7a4 4 0 0 1 4-4h12"/>` +
+	`</svg>`
+
+@(private = "file")
+SVG_MORE_STR :: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24">` +
+	`<circle fill="#ffffff" stroke="none" cx="12" cy="5.5" r="1.8"/>` +
+	`<circle fill="#ffffff" stroke="none" cx="12" cy="12" r="1.8"/>` +
+	`<circle fill="#ffffff" stroke="none" cx="12" cy="18.5" r="1.8"/>` +
+	`</svg>`
+
 // Populates the reserved trailing slots of app.dagda_images with monochrome SVG icons.
 register_ui_svg_icons :: proc(app: ^Desktop_App) {
 	base := MAX_CACHED_IMAGES
@@ -90,7 +118,11 @@ register_ui_svg_icons :: proc(app: ^Desktop_App) {
 	app.dagda_images[base + 6] = {id = IMG_ICON_PLUS,     format = .SVG, bytes = transmute([]byte)string(SVG_PLUS_STR)}
 	app.dagda_images[base + 7] = {id = IMG_ICON_BOT,      format = .SVG, bytes = transmute([]byte)string(SVG_BOT_STR)}
 	// #33 Status & Reminders
-	app.dagda_images[base + 8] = {id = IMG_ICON_CLOCK,    format = .SVG, bytes = transmute([]byte)string(SVG_CLOCK_STR)}
+	app.dagda_images[base + 8]  = {id = IMG_ICON_CLOCK,      format = .SVG, bytes = transmute([]byte)string(SVG_CLOCK_STR)}
+	// Hover Pill
+	app.dagda_images[base + 9]  = {id = IMG_ICON_SMILE_PLUS, format = .SVG, bytes = transmute([]byte)string(SVG_SMILE_PLUS_STR)}
+	app.dagda_images[base + 10] = {id = IMG_ICON_FORWARD,    format = .SVG, bytes = transmute([]byte)string(SVG_FORWARD_STR)}
+	app.dagda_images[base + 11] = {id = IMG_ICON_MORE,       format = .SVG, bytes = transmute([]byte)string(SVG_MORE_STR)}
 }
 
 // Emits a crisp monochrome tinted SVG icon element (non-interactive; safe to layer over buttons).
