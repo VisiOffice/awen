@@ -297,8 +297,9 @@ enqueue_agent_trigger_locked :: proc(
 }
 
 // Computes the carried agent-to-agent `hop_count` for a newly created message.
-// Human messages always start at hop 0 (resetting any prior agent chain in the thread).
-// Agent messages carry forward `prev_hop + 1` within the thread (or within a non-threaded DM).
+// Human messages always start at hop 0 (resetting any prior agent chain in the thread or channel).
+// Agent messages carry forward `prev_hop + 1` within the thread, or across top-level channel / DM
+// messages since the last top-level human message (ignoring unrelated thread replies).
 @(private)
 compute_message_hop_count_locked :: proc(
 	s: ^Store,
@@ -312,12 +313,6 @@ compute_message_hop_count_locked :: proc(
 	}
 
 	is_threaded := msg.thread_root_id != ""
-	is_dm := ch.kind == "dm" || ch.kind == "group_dm"
-
-	if !is_threaded && !is_dm {
-		// Brand-new top-level message posted by an agent in a channel starts at hop 1.
-		return 1
-	}
 
 	// Find the most recent human message seq in this conversation scope so human intervention resets hops.
 	last_human_seq: i64 = 0
@@ -340,7 +335,7 @@ compute_message_hop_count_locked :: proc(
 			}
 		}
 	} else {
-		// Non-threaded DM / group DM: track consecutive agent-to-agent messages since last human message.
+		// Top-level channel or DM / group DM: track consecutive agent-to-agent hops since last top-level human message.
 		for mid in s.message_order {
 			if mid == msg.id {
 				continue
@@ -373,7 +368,11 @@ compute_message_hop_count_locked :: proc(
 				continue
 			}
 		} else {
-			// Non-threaded DM: match triggers produced by non-threaded messages in this DM.
+			// Top-level channel / DM: match triggers produced by non-threaded messages or automations,
+			// ignoring unrelated thread replies.
+			if tr.kind == "thread_reply" {
+				continue
+			}
 			if tr.message_id != "" {
 				if orig, ook := s.messages[tr.message_id]; ook && orig.thread_root_id != "" {
 					continue
@@ -520,17 +519,26 @@ requeue_expired_triggers_locked :: proc(
 }
 
 // Returns the earliest unix timestamp at which a currently-claimed trigger for `agent_actor_id`
-// will expire (0 if none are currently claimed). Used by long-poll to wake on claim expiry.
+// will expire (0 if none are currently claimed or the agent is inactive/paused).
+// Used by long-poll to wake on claim expiry.
 @(private)
 store_next_claim_expiry :: proc(s: ^Store, agent_actor_id: string, timeout_secs: i64) -> i64 {
 	eff_timeout := timeout_secs if timeout_secs > 0 else DEFAULT_TRIGGER_CLAIM_TIMEOUT_SECS
 	sync.mutex_lock(&s.mu)
 	defer sync.mutex_unlock(&s.mu)
 
+	existing_actor, aok := s.actors[agent_actor_id]
+	if !aok || existing_actor.kind != "agent" || existing_actor.status != "active" {
+		return 0
+	}
+	if !agent_is_enabled_locked(s, agent_actor_id) {
+		return 0
+	}
+
 	earliest: i64 = 0
 	for tid in s.agent_trigger_order {
 		tr, ok := s.agent_triggers[tid]
-		if !ok || tr.agent_actor_id != agent_actor_id || tr.state != "claimed" || tr.claimed_at <= 0 {
+		if !ok || tr.agent_actor_id != agent_actor_id || tr.workspace_id != existing_actor.workspace_id || tr.state != "claimed" || tr.claimed_at <= 0 {
 			continue
 		}
 		exp := tr.claimed_at + eff_timeout
@@ -599,6 +607,23 @@ store_claim_next_trigger :: proc(
 			continue
 		}
 
+		// Do not deliver or hydrate triggers referencing missing or soft-deleted messages.
+		trigger_msg: protocol.Message
+		has_trigger_msg := false
+		if tr.message_id != "" {
+			m, mok := s.messages[tr.message_id]
+			if !mok || m.deleted_at != 0 {
+				tr.state = strings.clone("dropped")
+				s.agent_triggers[tid] = tr
+				if s.pg != nil {
+					_ = pg_exec_checked(s.pg, "UPDATE agent_triggers SET state = 'dropped' WHERE id = $1", {tr.id})
+				}
+				continue
+			}
+			trigger_msg = m
+			has_trigger_msg = true
+		}
+
 		tr.state = strings.clone("claimed")
 		tr.claimed_at = now
 		s.agent_triggers[tid] = tr
@@ -620,12 +645,10 @@ store_claim_next_trigger :: proc(
 			prompt         = strings.clone(tr.prompt, allocator),
 			automation_id  = strings.clone(tr.automation_id, allocator),
 		}
-		if tr.message_id != "" {
-			if m, mok := s.messages[tr.message_id]; mok {
-				ctx.message = hydrate_message_locked(s, m, s3_cfg, allocator)
-				if auth, auth_ok := s.actors[m.author_id]; auth_ok {
-					ctx.author = auth
-				}
+		if has_trigger_msg && trigger_msg.deleted_at == 0 {
+			ctx.message = hydrate_message_locked(s, trigger_msg, s3_cfg, allocator)
+			if auth, auth_ok := s.actors[trigger_msg.author_id]; auth_ok {
+				ctx.author = auth
 			}
 		}
 
@@ -849,6 +872,7 @@ handle_agent_triggers_route :: proc(srv: ^Server, req: Http_Request, actor: prot
 		}
 
 		deadline := time.time_add(time.now(), time.Duration(wait_secs) * time.Second)
+		retried_expiry := false
 		for {
 			seen_gen := trigger_notifier_gen(&srv.trigger_notifier)
 
@@ -873,13 +897,23 @@ handle_agent_triggers_route :: proc(srv: ^Server, req: Http_Request, actor: prot
 			if next_exp := store_next_claim_expiry(&srv.store, actor.id, claim_timeout); next_exp > 0 {
 				now_unix := protocol.now_unix()
 				if next_exp <= now_unix {
-					continue
+					if !retried_expiry {
+						retried_expiry = true
+						continue
+					}
+					if 50 * time.Millisecond < sleep_dur {
+						sleep_dur = 50 * time.Millisecond
+					}
+				} else {
+					retried_expiry = false
+					diff_secs := next_exp - now_unix
+					until_exp := 200 * time.Millisecond if diff_secs <= 1 else time.Duration(diff_secs) * time.Second
+					if until_exp < sleep_dur {
+						sleep_dur = until_exp
+					}
 				}
-				diff_secs := next_exp - now_unix
-				until_exp := 200 * time.Millisecond if diff_secs <= 1 else time.Duration(diff_secs) * time.Second
-				if until_exp < sleep_dur {
-					sleep_dur = until_exp
-				}
+			} else {
+				retried_expiry = false
 			}
 
 			// Never holds `srv.store.mu` while sleeping.
