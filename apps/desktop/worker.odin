@@ -131,6 +131,11 @@ connect_and_load_workspace :: proc(app: ^Desktop_App, server_url, token, workspa
 	}
 	sync.mutex_lock(&app.job_mu)
 	app.connecting = true
+	// #43/#44 Sidebar & Polish: loading skeleton flags
+	app.loading_history = true
+	if is_switch {
+		app.switching_workspace = true
+	}
 	sync.mutex_unlock(&app.job_mu)
 	_ = sdlhost.request_rebuild(app.rebuild_handle)
 
@@ -142,6 +147,9 @@ connect_and_load_workspace :: proc(app: ^Desktop_App, server_url, token, workspa
 	if err != "" {
 		sync.mutex_lock(&app.job_mu)
 		app.connecting = false
+		// #43/#44 Sidebar & Polish
+		app.loading_history = false
+		app.switching_workspace = false
 		if !is_switch {
 			app.signed_in = false
 		}
@@ -197,6 +205,9 @@ connect_and_load_workspace :: proc(app: ^Desktop_App, server_url, token, workspa
 	sync.mutex_lock(&app.job_mu)
 	app.connecting = false
 	app.signed_in = true
+	// #43/#44 Sidebar & Polish
+	app.loading_history = false
+	app.switching_workspace = false
 	sync.mutex_unlock(&app.job_mu)
 	set_status_banner(app, "")
 	_ = sdlhost.request_rebuild(app.rebuild_handle)
@@ -334,8 +345,16 @@ process_net_job :: proc(app: ^Desktop_App, job: ^Net_Job) {
 		}
 
 	case .Select_Channel:
+		// #43/#44 Sidebar & Polish: mark history loading while channel messages fetch
+		sync.mutex_lock(&app.job_mu)
+		app.loading_history = true
+		sync.mutex_unlock(&app.job_mu)
 		// Preferences Modal: honor Mark as Read preference on channel selection
-		if err := client.state_select_channel(&app.client_state, &app.api, job.str1, mark_read = prefs_mark_read_immediately(app)); err != "" {
+		err := client.state_select_channel(&app.client_state, &app.api, job.str1, mark_read = prefs_mark_read_immediately(app))
+		sync.mutex_lock(&app.job_mu)
+		app.loading_history = false
+		sync.mutex_unlock(&app.job_mu)
+		if err != "" {
 			set_status_banner(app, "Failed to load channel: %s", err)
 		} else {
 			set_status_banner(app, "")
@@ -1129,6 +1148,9 @@ process_net_job :: proc(app: ^Desktop_App, job: ^Net_Job) {
 		sync.mutex_lock(&app.job_mu)
 		app.signed_in = false
 		app.connecting = false
+		// #43/#44 Sidebar & Polish
+		app.loading_history = false
+		app.switching_workspace = false
 		sync.mutex_unlock(&app.job_mu)
 		set_status_banner(app, "Signed out")
 		_ = sdlhost.request_rebuild(app.rebuild_handle)

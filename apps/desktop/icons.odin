@@ -22,6 +22,10 @@ IMG_ICON_FORWARD    :: u64(11)
 IMG_ICON_MORE       :: u64(12)
 // Preferences Modal
 IMG_ICON_GEAR       :: u64(13)
+// #43/#44 Sidebar & Polish (reserved 22..24)
+IMG_ICON_CHEVRON_RIGHT :: u64(22)
+IMG_ICON_HASH          :: u64(23)
+IMG_ICON_USERS         :: u64(24)
 
 // Clean filled/stroked 20x20 Lucide-style SVGs rasterized and tinted by Dagda's SVG engine.
 @(private = "file")
@@ -116,6 +120,28 @@ SVG_GEAR_STR :: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" wid
 	`d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>` +
 	`</svg>`
 
+// #43/#44 Sidebar & Polish
+@(private = "file")
+SVG_CHEVRON_RIGHT_STR :: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24">` +
+	`<path fill="none" stroke="#ffffff" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" d="M9 6l6 6-6 6"/>` +
+	`</svg>`
+
+@(private = "file")
+SVG_HASH_STR :: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24">` +
+	`<path fill="none" stroke="#ffffff" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" d="M4 9h16"/>` +
+	`<path fill="none" stroke="#ffffff" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" d="M4 15h16"/>` +
+	`<path fill="none" stroke="#ffffff" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" d="M10 3L8 21"/>` +
+	`<path fill="none" stroke="#ffffff" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" d="M16 3l-2 18"/>` +
+	`</svg>`
+
+@(private = "file")
+SVG_USERS_STR :: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24">` +
+	`<path fill="none" stroke="#ffffff" stroke-width="2.0" stroke-linecap="round" stroke-linejoin="round" d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/>` +
+	`<circle fill="none" stroke="#ffffff" stroke-width="2.0" cx="9" cy="7" r="4"/>` +
+	`<path fill="none" stroke="#ffffff" stroke-width="2.0" stroke-linecap="round" stroke-linejoin="round" d="M22 21v-2a4 4 0 0 0-3-3.87"/>` +
+	`<path fill="none" stroke="#ffffff" stroke-width="2.0" stroke-linecap="round" stroke-linejoin="round" d="M16 3.13a4 4 0 0 1 0 7.75"/>` +
+	`</svg>`
+
 // Populates the reserved trailing slots of app.dagda_images with monochrome SVG icons.
 register_ui_svg_icons :: proc(app: ^Desktop_App) {
 	base := MAX_CACHED_IMAGES
@@ -135,6 +161,10 @@ register_ui_svg_icons :: proc(app: ^Desktop_App) {
 	app.dagda_images[base + 11] = {id = IMG_ICON_MORE,       format = .SVG, bytes = transmute([]byte)string(SVG_MORE_STR)}
 	// Preferences Modal
 	app.dagda_images[base + 12] = {id = IMG_ICON_GEAR,       format = .SVG, bytes = transmute([]byte)string(SVG_GEAR_STR)}
+	// #43/#44 Sidebar & Polish
+	app.dagda_images[base + 13] = {id = IMG_ICON_CHEVRON_RIGHT, format = .SVG, bytes = transmute([]byte)string(SVG_CHEVRON_RIGHT_STR)}
+	app.dagda_images[base + 14] = {id = IMG_ICON_HASH,          format = .SVG, bytes = transmute([]byte)string(SVG_HASH_STR)}
+	app.dagda_images[base + 15] = {id = IMG_ICON_USERS,         format = .SVG, bytes = transmute([]byte)string(SVG_USERS_STR)}
 }
 
 // Emits a crisp monochrome tinted SVG icon element (non-interactive; safe to layer over buttons).

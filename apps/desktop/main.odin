@@ -320,6 +320,8 @@ step_channel :: proc(app: ^Desktop_App, delta: int) -> bool {
 	sync.mutex_unlock(&app.client_state.mu)
 	if next_id != "" {
 		_ = cancel_editing_message(app, focus_composer = false)
+		// #43/#44 Sidebar & Polish
+		mark_channel_loading_if_uncached(app, next_id)
 		enqueue_job(app, {kind = .Select_Channel, str1 = next_id})
 		return true
 	}
@@ -378,7 +380,8 @@ on_handle :: proc(ud: rawptr, id: dagda.Object_Id, action: dagda.Action) -> bool
 		enqueue_job(app, {kind = .Connect_Token, str1 = srv, str2 = tok, str3 = app.initial_ws_id, flag = true})
 		return true
 
-	case ID_WS_DROPDOWN_BTN, ID_WS_TITLE, ID_WS_STATUS, ID_WS_STATUS_DOT, ID_WS_CHEVRON_ICON, ID_WS_MARK_BG, ID_WS_MARK_TXT:
+	// #43/#44 Sidebar & Polish
+	case ID_WS_DROPDOWN_BTN, ID_WS_TITLE, ID_SIDE_WS_TITLE_LBL, ID_WS_STATUS, ID_WS_STATUS_DOT, ID_WS_CHEVRON_ICON, ID_WS_MARK_BG, ID_WS_MARK_TXT:
 		app.ws_picker_open = !app.ws_picker_open
 		if app.ws_picker_open {
 			app.emoji_picker_open = false
@@ -612,6 +615,11 @@ on_handle :: proc(ud: rawptr, id: dagda.Object_Id, action: dagda.Action) -> bool
 		}
 	}
 
+	// #43/#44 Sidebar & Polish: collapsible sections, AI Agents rows & "+" button
+	if handle_sidebar_polish_click(app, id) {
+		return true
+	}
+
 	// Sidebar channel buttons (plus decorative overlays: lock icon, DM avatar/dot, unread badge).
 	sidebar_slot := -1
 	if id >= ID_SIDEBAR_CH_BASE && id < ID_SIDEBAR_CH_BASE + dagda.Object_Id(app.sidebar_ch_count) {
@@ -631,6 +639,8 @@ on_handle :: proc(ud: rawptr, id: dagda.Object_Id, action: dagda.Action) -> bool
 		cid := app.sidebar_ch_ids[sidebar_slot]
 		if cid != "" {
 			_ = cancel_editing_message(app, focus_composer = false)
+			// #43/#44 Sidebar & Polish
+			mark_channel_loading_if_uncached(app, cid)
 			enqueue_job(app, {kind = .Select_Channel, str1 = cid})
 			return true
 		}
