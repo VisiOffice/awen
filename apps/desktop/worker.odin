@@ -118,8 +118,13 @@ stop_ws_if_running :: proc(app: ^Desktop_App) {
 }
 
 @(private = "file")
-connect_and_load_workspace :: proc(app: ^Desktop_App, server_url, token, workspace_id: string, save_creds: bool) {
-	set_status_banner(app, "Connecting to %s…", server_url)
+connect_and_load_workspace :: proc(app: ^Desktop_App, server_url, token, workspace_id: string, save_creds: bool, is_switch := false) {
+	// Clone inputs before destroying app.api, since .Switch_Workspace passes app.api.base_url / app.api.token!
+	srv_copy := strings.clone(server_url, context.temp_allocator)
+	tok_copy := strings.clone(token, context.temp_allocator)
+	ws_copy := strings.clone(workspace_id, context.temp_allocator)
+
+	set_status_banner(app, is_switch ? "Switching workspace…" : "Connecting to %s…", srv_copy)
 	sync.mutex_lock(&app.job_mu)
 	app.connecting = true
 	sync.mutex_unlock(&app.job_mu)
@@ -127,23 +132,25 @@ connect_and_load_workspace :: proc(app: ^Desktop_App, server_url, token, workspa
 
 	stop_ws_if_running(app)
 	client.api_client_destroy(&app.api)
-	app.api = client.api_client_init(server_url, token, workspace_id)
+	app.api = client.api_client_init(srv_copy, tok_copy, ws_copy)
 
-	err := client.state_load_workspace(&app.client_state, &app.api, workspace_id = workspace_id)
+	err := client.state_load_workspace(&app.client_state, &app.api, workspace_id = ws_copy)
 	if err != "" {
 		sync.mutex_lock(&app.job_mu)
 		app.connecting = false
-		app.signed_in = false
+		if !is_switch {
+			app.signed_in = false
+		}
 		sync.mutex_unlock(&app.job_mu)
-		set_status_banner(app, "Sign-in failed: %s", err)
+		set_status_banner(app, is_switch ? "Workspace switch failed: %s" : "Sign-in failed: %s", err)
 		_ = sdlhost.request_rebuild(app.rebuild_handle)
 		return
 	}
 
-	if save_creds && token != "" {
+	if save_creds && tok_copy != "" {
 		// Store device token securely in OS credential store (#351).
-		_ = sdlhost.credential_set(CRED_SERVICE, CRED_ACCOUNT, token)
-		_ = sdlhost.credential_set(CRED_SERVICE, CRED_SERVER_KEY, server_url)
+		_ = sdlhost.credential_set(CRED_SERVICE, CRED_ACCOUNT, tok_copy)
+		_ = sdlhost.credential_set(CRED_SERVICE, CRED_SERVER_KEY, srv_copy)
 	}
 
 	// Pick default channel ("general" or first channel).
@@ -167,8 +174,8 @@ connect_and_load_workspace :: proc(app: ^Desktop_App, server_url, token, workspa
 	// Start live RFC 6455 WebSocket stream.
 	client.ws_client_init(
 		&app.ws,
-		server_url,
-		token,
+		srv_copy,
+		tok_copy,
 		ws_id,
 		app,
 		ws_on_status_cb,
@@ -307,7 +314,7 @@ process_net_job :: proc(app: ^Desktop_App, job: ^Net_Job) {
 	case .Switch_Workspace:
 		if job.str1 != "" {
 			clear_all_pending_attachments(app)
-			connect_and_load_workspace(app, app.api.base_url, app.api.token, job.str1, save_creds = false)
+			connect_and_load_workspace(app, app.api.base_url, app.api.token, job.str1, save_creds = false, is_switch = true)
 		}
 
 	case .Select_Channel:
