@@ -83,6 +83,7 @@ Agent_Profile :: struct {
 	allowed_tools:     Maybe([]string) `json:"allowed_tools"`, // nil = safe default set
 	created_at:        i64             `json:"created_at"`,
 	updated_at:        i64             `json:"updated_at"`,
+	client_name:       string          `json:"client_name,omitempty"`, // runtime client reported by external agents
 }
 
 Channel_Notif_Pref :: struct {

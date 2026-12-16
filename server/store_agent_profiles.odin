@@ -867,6 +867,7 @@ handle_agent_profile_route :: proc(
 				}
 				return json_error(status, serr)
 			}
+			prof.client_name = agent_client_get(&srv.agent_clients, prof.actor_id, context.temp_allocator)
 			return json_response(200, prof)
 		}
 		if req.method == "PATCH" {
@@ -896,6 +897,7 @@ handle_agent_profile_route :: proc(
 			if prof.enabled {
 				trigger_notifier_wake(&srv.trigger_notifier)
 			}
+			prof.client_name = agent_client_get(&srv.agent_clients, prof.actor_id, context.temp_allocator)
 			return json_response(200, prof)
 		}
 	}
