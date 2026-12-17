@@ -8,7 +8,7 @@
     "build": "tsc --noEmit && tsc -p tsconfig.worker.json && vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.worker.json",
-    "test:worker": "node --test worker/",
+    "test:worker": "node --experimental-strip-types --test worker/index.test.ts",
     "deploy": "pnpm build && pnpm dlx wrangler@4.172.1 deploy",
     "dev:worker": "pnpm build && pnpm dlx wrangler@4.172.1 dev"
   },
