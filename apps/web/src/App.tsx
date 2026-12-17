@@ -5,9 +5,11 @@ import {
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type ClipboardEvent,
   type DragEvent,
   type KeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
 } from "react";
 import {
   Activity,
@@ -155,6 +157,31 @@ import {
 
 const SESSION_KEY = "awen_web_session_v1";
 const NOTIFS_KEY = "awen_desktop_notifs_v1";
+const SIDEBAR_WIDTH_KEY = "awen_sidebar_width_v1";
+const DENSITY_KEY = "awen_density_v1";
+const ONBOARDING_DISMISSED_PREFIX = "awen_onboarding_dismissed_v1:";
+
+type UiDensity = "compact" | "comfortable" | "spacious";
+
+function loadSidebarWidth(): number {
+  try {
+    const raw = Number(localStorage.getItem(SIDEBAR_WIDTH_KEY));
+    if (Number.isFinite(raw) && raw >= 220 && raw <= 360) return Math.round(raw);
+  } catch {
+    // ignore storage errors
+  }
+  return 268;
+}
+
+function loadUiDensity(): UiDensity {
+  try {
+    const raw = localStorage.getItem(DENSITY_KEY);
+    if (raw === "compact" || raw === "comfortable" || raw === "spacious") return raw;
+  } catch {
+    // ignore storage errors
+  }
+  return "comfortable";
+}
 
 function formatActorStatus(actor?: Pick<Actor, "status_emoji" | "status_text"> | null): string {
   if (!actor) return "";
@@ -396,10 +423,131 @@ export function App() {
   } | null>(null);
   const [collapsedSections, setCollapsedSections] = useState<Record<string, boolean>>({});
   const [showJumpLatest, setShowJumpLatest] = useState(false);
+  const [sidebarWidth, setSidebarWidth] = useState<number>(() => loadSidebarWidth());
+  const [isResizingSidebar, setIsResizingSidebar] = useState(false);
+  const [density, setDensity] = useState<UiDensity>(() => loadUiDensity());
+  const [statusPopoverOpen, setStatusPopoverOpen] = useState(false);
+  const [statusDraft, setStatusDraft] = useState("");
+  const [statusSaving, setStatusSaving] = useState(false);
+  const statusPopoverRef = useRef<HTMLDivElement | null>(null);
+  const [editingTopic, setEditingTopic] = useState(false);
+  const [topicDraft, setTopicDraft] = useState("");
+  const [topicSaving, setTopicSaving] = useState(false);
+  const [onboardingDismissed, setOnboardingDismissed] = useState(false);
   const toggleSidebarSection = useCallback((key: string) => {
     setCollapsedSections((prev) => ({ ...prev, [key]: !prev[key] }));
   }, []);
   const copyToastTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (!activeWorkspaceId) return;
+    try {
+      setOnboardingDismissed(localStorage.getItem(`${ONBOARDING_DISMISSED_PREFIX}${activeWorkspaceId}`) === "1");
+    } catch {
+      setOnboardingDismissed(false);
+    }
+  }, [activeWorkspaceId]);
+
+  useEffect(() => {
+    setEditingTopic(false);
+  }, [activeChannelId]);
+
+  useEffect(() => {
+    if (!statusPopoverOpen) return;
+    const onPointerDown = (e: globalThis.MouseEvent) => {
+      if (statusPopoverRef.current && !statusPopoverRef.current.contains(e.target as Node)) {
+        setStatusPopoverOpen(false);
+      }
+    };
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      if (e.key === "Escape") setStatusPopoverOpen(false);
+    };
+    window.addEventListener("mousedown", onPointerDown);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("mousedown", onPointerDown);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [statusPopoverOpen]);
+
+  const startSidebarResize = useCallback((e: ReactMouseEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startWidth = sidebarWidth;
+    let latestWidth = startWidth;
+    setIsResizingSidebar(true);
+    const onMove = (ev: globalThis.MouseEvent) => {
+      latestWidth = Math.max(220, Math.min(360, Math.round(startWidth + (ev.clientX - startX))));
+      setSidebarWidth(latestWidth);
+    };
+    const onUp = () => {
+      setIsResizingSidebar(false);
+      try {
+        localStorage.setItem(SIDEBAR_WIDTH_KEY, String(latestWidth));
+      } catch {
+        // ignore
+      }
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  }, [sidebarWidth]);
+
+  const updateDensity = useCallback((next: UiDensity) => {
+    setDensity(next);
+    try {
+      localStorage.setItem(DENSITY_KEY, next);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const dismissOnboarding = useCallback(() => {
+    setOnboardingDismissed(true);
+    if (!activeWorkspaceId) return;
+    try {
+      localStorage.setItem(`${ONBOARDING_DISMISSED_PREFIX}${activeWorkspaceId}`, "1");
+    } catch {
+      // ignore
+    }
+  }, [activeWorkspaceId]);
+
+  async function saveQuickStatus(raw: string) {
+    if (!api || !workspace || statusSaving) return;
+    const { statusText, statusEmoji } = parseStatusArgs(raw);
+    setStatusSaving(true);
+    try {
+      const updated = await api.updateMyStatus(statusText, statusEmoji, workspace.id);
+      setMe((prev) =>
+        prev
+          ? { ...prev, status_text: updated.status_text ?? "", status_emoji: updated.status_emoji ?? "" }
+          : prev,
+      );
+      setActors((prev) =>
+        prev.map((a) =>
+          a.id === updated.id
+            ? { ...a, status_text: updated.status_text ?? "", status_emoji: updated.status_emoji ?? "" }
+            : a,
+        ),
+      );
+      setStatusPopoverOpen(false);
+    } finally {
+      setStatusSaving(false);
+    }
+  }
+
+  async function saveInlineTopic() {
+    if (!api || !activeChannel || topicSaving) return;
+    setTopicSaving(true);
+    try {
+      const updated = await api.updateChannel(activeChannel.id, { topic: topicDraft.trim() });
+      setChannels((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
+      setEditingTopic(false);
+    } finally {
+      setTopicSaving(false);
+    }
+  }
 
   const socketRef = useRef<AwenSocket | null>(null);
   const lastTypingSentRef = useRef<number>(0);
@@ -3800,7 +3948,11 @@ export function App() {
   }
 
   return (
-    <div className={`app-shell ${hasDrawer ? "with-drawer" : ""} ${sidebarCollapsed ? "sidebar-collapsed" : ""}`}>
+    <div
+      className={`app-shell ${hasDrawer ? "with-drawer" : ""} ${sidebarCollapsed ? "sidebar-collapsed" : ""} ${isResizingSidebar ? "resizing-sidebar" : ""}`}
+      data-density={density}
+      style={{ "--sidebar-width": `${sidebarWidth}px` } as CSSProperties}
+    >
       {mobileSidebarOpen && (
         <div
           className="mobile-sidebar-backdrop"
@@ -3811,6 +3963,22 @@ export function App() {
       {/* Left Sidebar */}
       {(!sidebarCollapsed || mobileSidebarOpen) && (
       <aside className={`sidebar ${mobileSidebarOpen ? "mobile-open" : ""}`}>
+        <div
+          className="sidebar-resize-handle"
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize sidebar"
+          title="Drag to resize sidebar (double-click to reset)"
+          onMouseDown={startSidebarResize}
+          onDoubleClick={() => {
+            setSidebarWidth(268);
+            try {
+              localStorage.setItem(SIDEBAR_WIDTH_KEY, "268");
+            } catch {
+              // ignore
+            }
+          }}
+        />
         <div className="sidebar-header" ref={wsMenuRef}>
           <button
             type="button"
@@ -3906,6 +4074,28 @@ export function App() {
                   <span className="ws-menu-count">{customEmoji.length}</span>
                 )}
               </button>
+              <div className="ws-menu-divider" />
+              <div className="ws-density-row">
+                <span className="ws-density-label">Density</span>
+                <div className="ws-density-seg" role="group" aria-label="Message density">
+                  {(
+                    [
+                      ["compact", "Compact"],
+                      ["comfortable", "Default"],
+                      ["spacious", "Spacious"],
+                    ] as const
+                  ).map(([val, label]) => (
+                    <button
+                      key={val}
+                      type="button"
+                      className={`ws-density-opt ${density === val ? "active" : ""}`}
+                      onClick={() => updateDensity(val)}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
               <div className="ws-menu-divider" />
               <div className="ws-menu-status">
                 <span className={`status-dot ${wsStatus}`} />
@@ -4242,8 +4432,74 @@ export function App() {
           })}
         </div>
 
-        <div className="sidebar-footer">
-          <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+        <div className="sidebar-footer" ref={statusPopoverRef}>
+          {statusPopoverOpen && (
+            <div className="status-popover" role="dialog" aria-label="Set your status">
+              <div className="status-popover-header">
+                <span>Set a status</span>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  style={{ width: 22, height: 22 }}
+                  onClick={() => setStatusPopoverOpen(false)}
+                  aria-label="Close status menu"
+                >
+                  <X size={13} />
+                </button>
+              </div>
+              <form
+                className="status-popover-form"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void saveQuickStatus(statusDraft);
+                }}
+              >
+                <input
+                  type="text"
+                  className="status-popover-input"
+                  placeholder="e.g. 🎧 Deep focus"
+                  value={statusDraft}
+                  onChange={(e) => setStatusDraft(e.target.value)}
+                  maxLength={90}
+                  autoFocus
+                />
+                <div className="status-popover-presets">
+                  {[
+                    "🗓️ In a meeting",
+                    "🎧 Deep focus",
+                    "🌴 Stepping away",
+                    "🏠 Working remotely",
+                  ].map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      className="status-preset-btn"
+                      disabled={statusSaving}
+                      onClick={() => void saveQuickStatus(preset)}
+                    >
+                      {preset}
+                    </button>
+                  ))}
+                </div>
+                <div className="status-popover-actions">
+                  {formatActorStatus(me) && (
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      disabled={statusSaving}
+                      onClick={() => void saveQuickStatus("clear")}
+                    >
+                      Clear
+                    </button>
+                  )}
+                  <button type="submit" className="btn btn-primary btn-sm" disabled={statusSaving}>
+                    {statusSaving ? "Saving..." : "Save"}
+                  </button>
+                </div>
+              </form>
+            </div>
+          )}
+          <div style={{ display: "flex", alignItems: "center", gap: 9, minWidth: 0 }}>
             <span className="avatar-wrap">
               <ActorAvatar name={me?.display_name ?? "?"} isAgent={me?.kind === "agent"} size="md" />
               <span
@@ -4269,7 +4525,7 @@ export function App() {
                   display: "flex",
                   alignItems: "center",
                   gap: 5,
-                  fontSize: 12.5,
+                  fontSize: 13,
                   fontWeight: 600,
                   overflow: "hidden",
                 }}
@@ -4287,18 +4543,17 @@ export function App() {
                   </span>
                 )}
               </div>
-              <div
-                style={{
-                  fontSize: 11,
-                  color: "var(--text-muted)",
-                  whiteSpace: "nowrap",
-                  overflow: "hidden",
-                  textOverflow: "ellipsis",
+              <button
+                type="button"
+                className={`sidebar-status-btn ${formatActorStatus(me) ? "has-status" : ""}`}
+                title={formatActorStatus(me) ? "Update your status" : "Set a custom status"}
+                onClick={() => {
+                  setStatusDraft(formatActorStatus(me));
+                  setStatusPopoverOpen((v) => !v);
                 }}
-                title={formatActorStatus(me) || `@${me?.handle ?? ""} · Use /status <text> to set status`}
               >
-                {formatActorStatus(me) || `@${me?.handle ?? ""}`}
-              </div>
+                {formatActorStatus(me) || "Set a status"}
+              </button>
             </div>
           </div>
           <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
@@ -4714,24 +4969,125 @@ export function App() {
                       : `This is the beginning of the #${activeChannel.name} channel.`}
               </p>
               {(activeChannel.kind === "public" || activeChannel.kind === "private") && (
-                <div className="channel-intro-actions">
-                  <button
-                    type="button"
-                    className="channel-intro-btn"
-                    onClick={() => setShowAddMember(true)}
-                  >
-                    <UserPlus size={14} />
-                    <span>Invite teammates</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="channel-intro-btn"
-                    onClick={() => toggleDetailsDrawer("members")}
-                  >
-                    <Info size={14} />
-                    <span>Channel details</span>
-                  </button>
-                </div>
+                <>
+                  <div className="channel-intro-actions">
+                    <button
+                      type="button"
+                      className="channel-intro-btn"
+                      onClick={() => setShowAddMember(true)}
+                    >
+                      <UserPlus size={14} />
+                      <span>Invite teammates</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="channel-intro-btn"
+                      onClick={() => {
+                        setTopicDraft(activeChannel.topic ?? "");
+                        setEditingTopic((v) => !v);
+                      }}
+                    >
+                      <Pencil size={13} />
+                      <span>{activeChannel.topic ? "Edit topic" : "Set channel topic"}</span>
+                    </button>
+                  </div>
+                  {editingTopic && (
+                    <form
+                      className="channel-topic-form"
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        void saveInlineTopic();
+                      }}
+                    >
+                      <input
+                        type="text"
+                        className="channel-topic-input"
+                        placeholder="What is this channel about?"
+                        value={topicDraft}
+                        onChange={(e) => setTopicDraft(e.target.value)}
+                        maxLength={250}
+                        autoFocus
+                      />
+                      <button type="submit" className="btn btn-primary btn-sm" disabled={topicSaving}>
+                        {topicSaving ? "Saving..." : "Save"}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={() => setEditingTopic(false)}
+                      >
+                        Cancel
+                      </button>
+                    </form>
+                  )}
+                  {!onboardingDismissed && activeChannel.kind === "public" && activeMessages.length <= 10 && (() => {
+                    const steps = [
+                      {
+                        id: "invite",
+                        label: "Invite your team",
+                        done: humans.length > 1,
+                        onClick: () => setShowAddMember(true),
+                      },
+                      {
+                        id: "channel",
+                        label: "Create a channel",
+                        done: channels.filter((c) => c.kind === "public" || c.kind === "private").length > 1,
+                        onClick: () => setShowNewChannel(true),
+                      },
+                      {
+                        id: "agent",
+                        label: "Connect an AI agent",
+                        done: agents.length > 0,
+                        onClick: () => setShowSpawnAgent(true),
+                      },
+                      {
+                        id: "sync",
+                        label: "Start your first Sync",
+                        done: Boolean(activeJamInChannel || joinedJam),
+                        onClick: () => void handleStartOrJoinJam(),
+                      },
+                    ];
+                    const doneCount = steps.filter((s) => s.done).length;
+                    if (doneCount === steps.length) return null;
+                    return (
+                      <div className="onboarding-card">
+                        <div className="onboarding-card-header">
+                          <div className="onboarding-card-title">
+                            <span>Get started with {workspace?.name ?? "your workspace"}</span>
+                            <span className="onboarding-progress">
+                              {doneCount}/{steps.length}
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            className="icon-btn"
+                            style={{ width: 22, height: 22 }}
+                            title="Dismiss checklist"
+                            aria-label="Dismiss checklist"
+                            onClick={dismissOnboarding}
+                          >
+                            <X size={13} />
+                          </button>
+                        </div>
+                        <div className="onboarding-steps">
+                          {steps.map((step) => (
+                            <button
+                              key={step.id}
+                              type="button"
+                              className={`onboarding-step ${step.done ? "done" : ""}`}
+                              onClick={step.onClick}
+                            >
+                              <span className="onboarding-check" aria-hidden="true">
+                                {step.done ? <Check size={11} /> : null}
+                              </span>
+                              <span>{step.label}</span>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    );
+                  })()}
+                </>
               )}
             </div>
           )}

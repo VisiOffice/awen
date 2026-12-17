@@ -1,0 +1,15 @@
+# Overlay for hil-1, where Awen runs in a VM on a private network (VM address 10.10.0.11).
+# A separate Caddy container reaches Awen and LiveKit over that network, so they bind to
+# the VM address instead of 127.0.0.1. The host forwards LiveKit's public
+# ports (TCP 7881, UDP 50000-50050) to this VM.
+#   cd /srv/awen/deploy
+#   docker compose -f docker-compose.prod.yml -f docker-compose.hil1.yml --env-file .env.prod up -d
+services:
+  awen:
+    ports: !override
+      - "10.10.0.11:8080:8080"
+  livekit:
+    ports: !override
+      - "10.10.0.11:7880:7880"
+      - "7881:7881"
+      - "50000-50050:50000-50050/udp"

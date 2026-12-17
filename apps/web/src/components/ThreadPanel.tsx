@@ -186,6 +186,13 @@ export function ThreadPanel({
     inputRef.current?.focus();
   }, [root.id]);
 
+  useEffect(() => {
+    const el = inputRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 140)}px`;
+  }, [draft, root.id]);
+
   async function handleFiles(files: FileList | File[]) {
     const list = Array.from(files);
     if (list.length === 0) return;
@@ -723,15 +730,16 @@ export function ThreadPanel({
           </div>
         )}
 
-        {fmtBarOpen && (
-          <FormattingToolbar
-            textareaRef={inputRef}
-            value={draft}
-            onChange={(next) => onDraftChange(root.id, next)}
-          />
-        )}
-
-        <div className="composer-box">
+        <div className="composer-card thread-composer-card">
+          {fmtBarOpen && (
+            <div className="composer-fmt-row">
+              <FormattingToolbar
+                textareaRef={inputRef}
+                value={draft}
+                onChange={(next) => onDraftChange(root.id, next)}
+              />
+            </div>
+          )}
           <input
             ref={fileInputRef}
             type="file"
@@ -742,52 +750,62 @@ export function ThreadPanel({
               e.target.value = "";
             }}
           />
-          <button
-            type="button"
-            className="icon-btn"
-            title="Attach file"
-            disabled={uploading}
-            onClick={() => fileInputRef.current?.click()}
-          >
-            <Paperclip size={14} />
-          </button>
-          <button
-            type="button"
-            className="icon-btn"
-            title="Insert emoji"
-            onClick={() => setEmojiTarget((cur) => (cur?.kind === "composer" ? null : { kind: "composer" }))}
-          >
-            <Smile size={14} />
-          </button>
-          <button
-            type="button"
-            className={`icon-btn fmt-toggle-btn ${fmtBarOpen ? "active" : ""}`}
-            title={fmtBarOpen ? "Hide formatting toolbar" : "Show formatting toolbar"}
-            aria-label="Toggle formatting toolbar"
-            aria-pressed={fmtBarOpen}
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={handleToggleFmtBar}
-          >
-            Aa
-          </button>
           <textarea
             ref={inputRef}
             className="composer-input"
-            rows={1}
+            rows={2}
             placeholder="Reply in thread..."
             value={draft}
             onChange={(e) => onDraftChange(root.id, e.target.value)}
             onKeyDown={onKeyDown}
             onPaste={handlePaste}
           />
-          <button
-            type="button"
-            className="btn btn-primary btn-sm"
-            disabled={sending || uploading || (!draft.trim() && pendingAttachments.length === 0)}
-            onClick={() => void send()}
-          >
-            <Send size={13} />
-          </button>
+          <div className="composer-footer">
+            <div className="composer-tools">
+              <button
+                type="button"
+                className="icon-btn composer-tool-btn"
+                title="Attach file"
+                aria-label="Attach file"
+                disabled={uploading}
+                onClick={() => fileInputRef.current?.click()}
+              >
+                <Paperclip size={15} />
+              </button>
+              <button
+                type="button"
+                className={`icon-btn composer-tool-btn fmt-toggle-btn ${fmtBarOpen ? "active" : ""}`}
+                title={fmtBarOpen ? "Hide formatting toolbar" : "Show formatting toolbar"}
+                aria-label="Toggle formatting toolbar"
+                aria-pressed={fmtBarOpen}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={handleToggleFmtBar}
+              >
+                Aa
+              </button>
+              <button
+                type="button"
+                className={`icon-btn composer-tool-btn ${emojiTarget?.kind === "composer" ? "active" : ""}`}
+                title="Insert emoji"
+                aria-label="Insert emoji"
+                onClick={() => setEmojiTarget((cur) => (cur?.kind === "composer" ? null : { kind: "composer" }))}
+              >
+                <Smile size={15} />
+              </button>
+            </div>
+            <div className="composer-actions">
+              <button
+                type="button"
+                className={`composer-send-btn ${draft.trim() || pendingAttachments.length > 0 ? "ready" : ""}`}
+                title="Send reply (Enter)"
+                aria-label="Send reply"
+                disabled={sending || uploading || (!draft.trim() && pendingAttachments.length === 0)}
+                onClick={() => void send()}
+              >
+                <Send size={14} />
+              </button>
+            </div>
+          </div>
         </div>
 
         <label className="thread-broadcast-toggle">
