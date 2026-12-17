@@ -37,18 +37,19 @@ test_agent_formatting_and_tools_helpers :: proc(t: ^testing.T) {
 	testing.expect(t, strings.has_suffix(short, "…"))
 	testing.expect(t, len(short) <= 23)
 
-	// Default allowed tools match server DEFAULT_AGENT_ALLOWED_TOOLS (9 safe tools)
-	testing.expect_value(t, len(DEFAULT_AGENT_ALLOWED_TOOLS), 9)
+	// Default allowed tools match server DEFAULT_AGENT_ALLOWED_TOOLS (10 safe tools)
+	testing.expect_value(t, len(DEFAULT_AGENT_ALLOWED_TOOLS), 10)
 	testing.expect(t, is_default_allowed_tool("read_messages"))
 	testing.expect(t, is_default_allowed_tool("create_draft"))
 	testing.expect(t, is_default_allowed_tool("create_suggestion"))
+	testing.expect(t, is_default_allowed_tool("read_sync_transcript"))
 	testing.expect(t, !is_default_allowed_tool("post_message"))
 	testing.expect(t, !is_default_allowed_tool("edit_page"))
 
 	// nil allowed_tools resolves to safe default set; explicit slice preserves custom set
 	def_prof := protocol.Agent_Profile{actor_id = "ag1", allowed_tools = nil}
 	eff_def := effective_agent_allowed_tools(def_prof)
-	testing.expect_value(t, len(eff_def), 9)
+	testing.expect_value(t, len(eff_def), 10)
 
 	custom_tools := []string{"read_messages", "post_message"}
 	custom_prof := protocol.Agent_Profile{actor_id = "ag1", allowed_tools = custom_tools}
@@ -132,6 +133,17 @@ test_state_ws_agent_status_drafts_suggestions_and_profile :: proc(t: ^testing.T)
 
 	state_apply_ws_frame(&st, `{"op":"event","event":{"seq":16,"id":"e16","workspace_id":"ws1","channel_id":"ch1","actor_id":"u1","type":"agent.suggestion_resolved","payload_json":"{\"id\":\"sug_1\",\"workspace_id\":\"ws1\",\"channel_id\":\"ch1\",\"agent_actor_id\":\"ag1\",\"summary\":\"Summarize Q3 risks\",\"proposed_action\":\"Post summary in #general\",\"state\":\"accepted\",\"resolved_by\":\"u1\",\"created_at\":300}","created_at":305}}`)
 	testing.expect_value(t, len(st.suggestions_by_channel["ch1"]), 0)
+
+	// 6. Revoking an actor clears live statuses, external client cache, and paused flag cleanly (0 leaks)
+	state_apply_ws_frame(&st, `{"op":"ephemeral","type":"agent.client_updated","actor_id":"ag1","client_name":"Claude Code","ts":1200}`)
+	state_apply_ws_frame(&st, `{"op":"ephemeral","type":"agent.status","channel_id":"ch1","actor_id":"ag1","state":"working","payload":{"actor_id":"ag1","channel_id":"ch1","state":"working","updated_at":1200,"expires_at":1260}}`)
+	sync.mutex_lock(&st.mu)
+	state_clear_revoked_agent_locked(&st, "ag1")
+	sync.mutex_unlock(&st.mu)
+	testing.expect_value(t, len(state_active_agent_statuses(&st, "ch1", "", true, 1210)), 0)
+	_, has_rev_client := st.agent_clients_by_id["ag1"]
+	testing.expect(t, !has_rev_client)
+	testing.expect(t, !st.paused_agent_ids["ag1"])
 }
 
 @(private = "file")
@@ -267,6 +279,7 @@ test_agent_rest_endpoints :: proc(t: ^testing.T) {
 	ms.bound_port = ep.port
 	ms.thr = thread.create_and_start_with_poly_data(ms, mock_agents_http_loop)
 	defer {
+		_ = net.shutdown(ms.listen_sock, .Both)
 		net.close(ms.listen_sock)
 		thread.join(ms.thr)
 		thread.destroy(ms.thr)

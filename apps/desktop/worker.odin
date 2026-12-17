@@ -229,7 +229,7 @@ sign_out_locally :: proc(app: ^Desktop_App, notice: bool) {
 	// #32 Channel Details
 	ch_det_clear_state(app)
 	// #59 Agents
-	agents_ui_reset_for_workspace(app)
+	request_agents_ui_reset_for_workspace(app)
 	stop_ws_if_running(app)
 	_ = sdlhost.credential_delete(CRED_SERVICE, CRED_ACCOUNT)
 	client.api_client_destroy(&app.api)
@@ -1102,7 +1102,12 @@ process_net_job :: proc(app: ^Desktop_App, job: ^Net_Job) {
 				if matched {
 					a.status = "revoked"
 					delete_key(&app.client_state.online_actor_ids, a.id)
+					client.state_clear_revoked_agent_locked(&app.client_state, a.id)
 				}
+			}
+			client.state_clear_revoked_agent_locked(&app.client_state, job.str1)
+			for rid in revoked_ids {
+				client.state_clear_revoked_agent_locked(&app.client_state, rid)
 			}
 			sync.mutex_unlock(&app.client_state.mu)
 			if job.str2 != "" {

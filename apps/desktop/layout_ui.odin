@@ -918,6 +918,10 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 	// #59 Agents: reset per-frame visible draft & suggestion card slot counts
 	app.agents.draft_count = 0
 	app.agents.sug_count = 0
+	app.agents.draft_edit_emitted = false
+	if app.right_panel != .Thread && app.agents.editing_draft_in_thread {
+		app.agents.editing_draft_in_thread = false
+	}
 	// Preferences Modal: reset per-frame mention handle string pool
 	app.prefs.mention_handle_n = 0
 
@@ -955,7 +959,11 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 	sync.mutex_lock(&app.job_mu)
 	signed_in := app.signed_in
 	banner := app.status_banner
+	agents_reset := app.agents.reset_pending
 	sync.mutex_unlock(&app.job_mu)
+	if agents_reset {
+		agents_ui_reset_for_workspace(app)
+	}
 
 	if !signed_in {
 		app.emoji_picker_open = false
@@ -1165,6 +1173,17 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 	is_editing := app.editing_msg_id != ""
 	edit_bar_h: f32 = is_editing ? EDIT_BANNER_H : 0
 	active_cid := has_active ? active_ch.id : ""
+	// #59 Agents: clear inline draft edit state whenever the active channel changes.
+	if active_cid != app.agents.last_channel_id {
+		app.agents.editing_draft_id = ""
+		app.agents.editing_draft_in_thread = false
+		app.agents.draft_edit_text = ""
+		n := min(len(active_cid), len(app.agents.last_channel_buf))
+		if n > 0 {
+			copy(app.agents.last_channel_buf[:n], active_cid[:n])
+		}
+		app.agents.last_channel_id = string(app.agents.last_channel_buf[:n])
+	}
 	pending_n := pending_attachments_count_for_channel(app, active_cid)
 	pending_h := pending_n > 0 ? PENDING_BAR_H : f32(0)
 
@@ -1173,8 +1192,7 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 
 	// #59 Agents: reserve space for pending Draft & Suggestion cards above typing/composer.
 	avail_before_cards := win.height - comp_h - edit_bar_h - pending_h - typing_h - tl_top - 10
-	raw_cards_h := compute_channel_agent_cards_height(app, active_cid, main_w)
-	agent_cards_h := min(raw_cards_h, max(avail_before_cards - 140, 0))
+	agent_cards_h := compute_channel_agent_cards_height(app, active_cid, main_w, max(avail_before_cards - 140, 0))
 
 	// Hover Pill: full-width timeline viewport so hovered row highlights span edge-to-edge.
 	tl_vp := dagda.Rect{
@@ -1550,7 +1568,7 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 			row_anchor_canvas = {
 				x      = tl_vp.x + av_x - scroll_off.x,
 				y      = tl_vp.y + msg_y + 7 - scroll_off.y,
-				width  = (content_x + author_w) - av_x,
+				width  = (content_x + author_w) - av_x + (f32(30) if item.is_agent else f32(0)),
 				height = 38,
 			}
 		}

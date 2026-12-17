@@ -140,7 +140,7 @@ ID_AG_SET_SAVE_BTN            :: dagda.Object_Id(6_686)
 ID_AG_SET_TOOLS_DEF_BTN       :: dagda.Object_Id(6_700)
 ID_AG_SET_TOOLS_NONE_BTN      :: dagda.Object_Id(6_701)
 ID_AG_SET_TOOLS_SUMMARY       :: dagda.Object_Id(6_702)
-ID_AG_SET_TOOL_BTN_BASE       :: dagda.Object_Id(6_710) // 6_710 .. 6_725 (16 tools)
+ID_AG_SET_TOOL_BTN_BASE       :: dagda.Object_Id(6_710) // 6_710 .. 6_726 (17 tools; reserved through 6_729)
 ID_AG_SET_TOOLS_SAVE_BTN      :: dagda.Object_Id(6_730)
 
 ID_AG_SET_AUTO_NEW_BTN        :: dagda.Object_Id(6_750)
@@ -170,6 +170,8 @@ Agent_Settings_Tab :: enum {
 	Automations,
 }
 
+MAX_UNKNOWN_AGENT_TOOLS :: 16
+
 Draft_Card_Slot :: struct {
 	draft_id:       string,
 	draft_id_buf:   [96]u8,
@@ -182,6 +184,7 @@ Draft_Card_Slot :: struct {
 	agent_lbl_buf:  [96]u8,
 	badge_buf:      [64]u8,
 	body_buf:       [1024]u8,
+	in_thread:      bool,
 }
 
 Suggestion_Card_Slot :: struct {
@@ -205,13 +208,18 @@ Agents_UI_State :: struct {
 	thread_status_buf:   [220]u8,
 
 	// Visible draft & suggestion card slots (main channel + thread share MAX_VISIBLE_*).
-	draft_slots:         [MAX_VISIBLE_DRAFT_CARDS]Draft_Card_Slot,
-	draft_count:         int,
-	draft_more_buf:      [64]u8,
-	editing_draft_id:    string,
-	editing_draft_buf:   [96]u8,
-	draft_edit_text:     string,
-	draft_edit_buf:      [2048]u8,
+	draft_slots:             [MAX_VISIBLE_DRAFT_CARDS]Draft_Card_Slot,
+	draft_count:             int,
+	draft_more_buf:          [64]u8,
+	editing_draft_id:        string,
+	editing_draft_buf:       [96]u8,
+	editing_draft_in_thread: bool,
+	draft_edit_emitted:      bool,
+	draft_edit_text:         string,
+	draft_edit_buf:          [2048]u8,
+	last_channel_id:         string,
+	last_channel_buf:        [96]u8,
+	reset_pending:           bool, // set by worker under app.job_mu; drained on UI thread in build_canvas
 
 	sug_slots:           [MAX_VISIBLE_SUG_CARDS]Suggestion_Card_Slot,
 	sug_count:           int,
@@ -238,7 +246,8 @@ Agents_UI_State :: struct {
 	spawn_ch_selected:   [MAX_SPAWN_CHANNELS]bool,
 	spawn_ch_labels:     [MAX_SPAWN_CHANNELS][48]u8,
 	spawn_ch_count:      int,
-	spawn_joined_summary:[160]u8,
+	spawn_joined_summary:[160]u8, // protected by app.job_mu
+	spawn_joined_ui_buf: [160]u8, // UI-thread snapshot for canvas labels
 
 	// Inspected Agent Profile panel state.
 	profile_actor_id:    string,
@@ -267,21 +276,26 @@ Agents_UI_State :: struct {
 	settings_saving:     bool,
 	settings_confirm_rev:bool,
 
-	set_hdr_name_buf:    [96]u8,
-	set_hdr_state_buf:   [64]u8,
-	set_instr_text:      string,
-	set_instr_buf:       [1024]u8,
-	set_model_text:      string,
-	set_model_buf:       [128]u8,
-	set_budget_text:     string,
-	set_budget_buf:      [32]u8,
-	set_autonomy:        string,
-	set_send_mode:       string,
-	set_runtime:         string,
-	set_use_def_tools:   bool,
-	set_tool_flags:      [16]bool,
-	set_tools_sum_buf:   [96]u8,
-	set_tool_lbl_bufs:   [16][48]u8,
+	set_hdr_name_buf:     [96]u8,
+	set_hdr_state_buf:    [64]u8,
+	set_instr_text:       string,
+	set_instr_buf:        [8192]u8,
+	set_instr_dirty:      bool,
+	set_instr_truncated:  bool,
+	set_model_text:       string,
+	set_model_buf:        [128]u8,
+	set_budget_text:      string,
+	set_budget_buf:       [32]u8,
+	set_autonomy:         string,
+	set_send_mode:        string,
+	set_runtime:          string,
+	set_use_def_tools:    bool,
+	set_tool_flags:       [len(client.AGENT_TOOL_OPTIONS)]bool,
+	set_tools_sum_buf:    [96]u8,
+	set_tool_lbl_bufs:    [len(client.AGENT_TOOL_OPTIONS)][48]u8,
+	set_extra_tools:      [MAX_UNKNOWN_AGENT_TOOLS][64]u8,
+	set_extra_tool_lens:  [MAX_UNKNOWN_AGENT_TOOLS]int,
+	set_extra_tool_count: int,
 
 	// Agent Settings -> Automations tab state (protected by auto_mu when accessed from worker).
 	auto_mu:             sync.Mutex,
@@ -323,24 +337,61 @@ agents_ui_init :: proc(app: ^Desktop_App) {
 
 agents_ui_destroy :: proc(app: ^Desktop_App) {
 	sync.mutex_lock(&app.agents.auto_mu)
+	for au in app.agents.automations {
+		client.free_agent_automation(au)
+	}
 	delete(app.agents.automations)
 	app.agents.automations = nil
 	sync.mutex_unlock(&app.agents.auto_mu)
 }
 
+// Worker-safe workspace/sign-out reset trigger: clears mutex-protected worker state immediately
+// and flags UI-thread fields to be reset at the top of the next build_canvas frame.
+request_agents_ui_reset_for_workspace :: proc(app: ^Desktop_App) {
+	sync.mutex_lock(&app.job_mu)
+	app.agents.reset_pending = true
+	app.agents.settings_saving = false
+	app.agents.spawn_joined_summary = {}
+	sync.mutex_unlock(&app.job_mu)
+
+	sync.mutex_lock(&app.agents.auto_mu)
+	for au in app.agents.automations {
+		client.free_agent_automation(au)
+	}
+	clear(&app.agents.automations)
+	app.agents.auto_loading = false
+	sync.mutex_unlock(&app.agents.auto_mu)
+}
+
+// Host/UI-thread-only reset of all workspace-scoped agent UI fields.
 agents_ui_reset_for_workspace :: proc(app: ^Desktop_App) {
 	app.agents.editing_draft_id = ""
+	app.agents.editing_draft_in_thread = false
 	app.agents.draft_edit_text = ""
+	app.agents.last_channel_id = ""
 	app.agents.profile_actor_id = ""
 	app.agents.settings_actor_id = ""
 	app.agents.settings_synced_id = ""
 	app.agents.settings_synced_upd = 0
 	app.agents.settings_confirm_rev = false
+	app.agents.set_instr_dirty = false
+	app.agents.set_instr_truncated = false
+	app.agents.set_extra_tool_count = 0
 	app.agents.auto_form_open = false
 	app.agents.auto_edit_id = ""
 	app.agents.spawn_ch_count = 0
+	app.agents.spawn_joined_ui_buf = {}
+
+	sync.mutex_lock(&app.job_mu)
+	app.agents.reset_pending = false
+	app.agents.settings_saving = false
 	app.agents.spawn_joined_summary = {}
+	sync.mutex_unlock(&app.job_mu)
+
 	sync.mutex_lock(&app.agents.auto_mu)
+	for au in app.agents.automations {
+		client.free_agent_automation(au)
+	}
 	clear(&app.agents.automations)
 	app.agents.auto_loading = false
 	sync.mutex_unlock(&app.agents.auto_mu)
@@ -349,6 +400,11 @@ agents_ui_reset_for_workspace :: proc(app: ^Desktop_App) {
 @(private = "file")
 ag_copy_into :: proc(dst: []u8, src: string) -> string {
 	n := min(len(src), len(dst))
+	if n < len(src) {
+		for n > 0 && (src[n] & 0xC0) == 0x80 {
+			n -= 1
+		}
+	}
 	if n > 0 {
 		copy(dst[:n], src[:n])
 	}
@@ -415,16 +471,22 @@ format_message_approval_suffix :: proc(
 }
 
 // Measures height needed for the pending Draft + Suggestion cards stack in the active channel
-// (top-level channel cards; capped cleanly so the message timeline always remains usable).
-compute_channel_agent_cards_height :: proc(app: ^Desktop_App, channel_id: string, main_w: f32) -> f32 {
-	if channel_id == "" {
+// (top-level channel cards; capped cleanly so the message timeline always remains usable, and
+// returns 0 when available viewport space cannot fit even a single card).
+compute_channel_agent_cards_height :: proc(app: ^Desktop_App, channel_id: string, main_w: f32, max_avail_h: f32 = 290) -> f32 {
+	if channel_id == "" || max_avail_h <= 0 {
 		return 0
 	}
+	editing_in_main := app.agents.editing_draft_id != "" && !app.agents.editing_draft_in_thread
+	editing_first_draft := false
 	sync.mutex_lock(&app.client_state.mu)
 	drafts_n := 0
 	if dlist, ok := app.client_state.drafts_by_channel[channel_id]; ok {
 		for d in dlist {
 			if d.state == "pending" {
+				if drafts_n == 0 && editing_in_main && d.id == app.agents.editing_draft_id {
+					editing_first_draft = true
+				}
 				drafts_n += 1
 			}
 		}
@@ -443,6 +505,17 @@ compute_channel_agent_cards_height :: proc(app: ^Desktop_App, channel_id: string
 		return 0
 	}
 
+	// Ensure at least one card can actually render; otherwise reserve 0 so there is no empty gap.
+	first_card_h: f32 = 0
+	if drafts_n > 0 {
+		first_card_h = 144 if editing_first_draft else 102
+	} else {
+		first_card_h = 94
+	}
+	if max_avail_h < first_card_h {
+		return 0
+	}
+
 	_ = main_w
 	total: f32 = 6
 	vis_d := min(drafts_n, 2)
@@ -450,7 +523,7 @@ compute_channel_agent_cards_height :: proc(app: ^Desktop_App, channel_id: string
 		_ = i
 		total += 108
 	}
-	if app.agents.editing_draft_id != "" && vis_d > 0 {
+	if editing_in_main && vis_d > 0 {
 		total += 42
 	}
 	if drafts_n > vis_d {
@@ -459,12 +532,12 @@ compute_channel_agent_cards_height :: proc(app: ^Desktop_App, channel_id: string
 	vis_s := min(sugs_n, 2 if vis_d == 0 else 1)
 	for i in 0 ..< vis_s {
 		_ = i
-		total += 92
+		total += 100
 	}
 	if sugs_n > vis_s {
 		total += 20
 	}
-	return min(total, 290)
+	return min(total, min(max_avail_h, 290))
 }
 
 // Renders pending Draft cards (Send / Edit / Discard) and Suggestion cards (Do it / Not now)
@@ -487,7 +560,8 @@ build_channel_agent_cards :: proc(
 		return 0
 	}
 
-	// Snapshot drafts, suggestions, actors, and human permission under client_state.mu.
+	// Snapshot drafts, suggestions, actors, and human permission under client_state.mu
+	// (clone into context.temp_allocator BEFORE unlocking so concurrent WS frees never UAF).
 	sync.mutex_lock(&app.client_state.mu)
 	can_resolve := !app.client_state.has_me || app.client_state.me.kind == "human"
 	name_mode := prefs_name_display(app)
@@ -503,7 +577,7 @@ build_channel_agent_cards :: proc(
 					continue
 				}
 			}
-			append(&drafts, d)
+			append(&drafts, client.clone_agent_draft(d, context.temp_allocator))
 		}
 	}
 
@@ -518,13 +592,13 @@ build_channel_agent_cards :: proc(
 					continue
 				}
 			}
-			append(&sugs, s)
+			append(&sugs, client.clone_agent_suggestion(s, context.temp_allocator))
 		}
 	}
 
 	actor_names := make(map[string]string, len(app.client_state.actors) + 1, context.temp_allocator)
 	for a in app.client_state.actors {
-		actor_names[a.id] = format_actor_label_for_prefs(name_mode, a.display_name, a.handle, context.temp_allocator)
+		actor_names[strings.clone(a.id, context.temp_allocator)] = format_actor_label_for_prefs(name_mode, a.display_name, a.handle, context.temp_allocator)
 	}
 	sync.mutex_unlock(&app.client_state.mu)
 
@@ -548,10 +622,16 @@ build_channel_agent_cards :: proc(
 		if shown_d >= max_d || app.agents.draft_count >= MAX_VISIBLE_DRAFT_CARDS {
 			break
 		}
-		is_editing := app.agents.editing_draft_id != "" && app.agents.editing_draft_id == d.id
-		card_h: f32 = is_editing ? 142 : 100
+		is_editing := !app.agents.draft_edit_emitted &&
+			app.agents.editing_draft_id != "" &&
+			app.agents.editing_draft_id == d.id &&
+			(only_thread == app.agents.editing_draft_in_thread)
+		card_h: f32 = is_editing ? 144 : 102
 		if cur_y + card_h > max_y + 4 {
 			break
+		}
+		if is_editing {
+			app.agents.draft_edit_emitted = true
 		}
 		slot := app.agents.draft_count
 		app.agents.draft_count += 1
@@ -562,6 +642,7 @@ build_channel_agent_cards :: proc(
 		ds.channel_id = ag_copy_into(ds.channel_id_buf[:], d.channel_id)
 		ds.thread_root_id = ag_copy_into(ds.thread_buf[:], d.thread_root_id)
 		ds.agent_actor_id = ag_copy_into(ds.agent_id_buf[:], d.agent_actor_id)
+		ds.in_thread = only_thread
 
 		ag_name := actor_names[d.agent_actor_id]
 		if ag_name == "" {
@@ -570,21 +651,53 @@ build_channel_agent_cards :: proc(
 		ag_lbl := fmt.bprintf(ds.agent_lbl_buf[:], "%s", truncate_preview(ag_name, 22))
 		badge_lbl := fmt.bprintf(ds.badge_buf[:], "AI · Draft · Pending approval")
 
+		// Background & accent stripe first.
 		add_rect(app, c, ID_DRAFT_CARD_BG_BASE + dagda.Object_Id(slot), "agent_draft.card", {x + pad, cur_y, iw, card_h}, draft_bg, draft_border, 1, 9)
 		add_rect(app, c, ID_DRAFT_CARD_BAR_BASE + dagda.Object_Id(slot), "agent_draft.stripe", {x + pad, cur_y + 4, 3, card_h - 8}, draft_border, radius = 2)
 
-		// Header row: clickable agent name + AI Draft pill + optional "In thread" jump button.
+		// Compute header row geometry: [cur_y + 6 .. cur_y + 26].
 		hx := x + pad + 12
-		hy := cur_y + 7
+		hy := cur_y + 6
 		ag_w := clamp(math.ceil(sdlhost.measure_text(ag_lbl, 12).width) + 12, 48, min(iw * 0.42, 160))
-		add_button(app, c, ID_DRAFT_CARD_AGENT_BTN_BASE + dagda.Object_Id(slot), "agent_draft.agent", ag_lbl, {hx, hy, ag_w, 20}, {
-			fill = {0, 0, 0, 0}, hover = t.bg_hover, border = {0, 0, 0, 0}, text = t.text_primary, corner_radius = 5, font_size = 12, align = .Left, inset = 4,
-		})
 		th_btn_w: f32 = (!only_thread && d.thread_root_id != "") ? 68 : 0
 		badge_x := hx + ag_w + 4
-		badge_w := max(x + pad + iw - 10 - th_btn_w - badge_x - (th_btn_w > 0 ? 6 : 0), 60)
-		add_label(app, c, ID_DRAFT_CARD_BADGE_BASE + dagda.Object_Id(slot), "agent_draft.badge", badge_lbl, {badge_x, hy, badge_w, 20}, {
-			box = .None, color = t.amber_star, font_size = 11, align = .Left, valign = .Middle, inset = 0,
+		badge_w := max(x + pad + iw - 10 - th_btn_w - badge_x - (th_btn_w > 0 ? 6 : 0), 0)
+
+		// Emit decorative labels BEFORE interactive buttons so Dagda hit-testing never covers a button.
+		if badge_w >= 24 {
+			add_label(app, c, ID_DRAFT_CARD_BADGE_BASE + dagda.Object_Id(slot), "agent_draft.badge", badge_lbl, {badge_x, hy, badge_w, 20}, {
+				box = .None, color = t.amber_star, font_size = 11, align = .Left, valign = .Middle, inset = 0,
+			})
+		}
+		if is_editing {
+			// Editable body: [cur_y + 32 .. cur_y + 100] (cleanly below header & above buttons).
+			add_el(app, c, {
+				info   = {id = ID_DRAFT_EDIT_FLD, role = "agent_draft.edit_input"},
+				kind   = .Label,
+				text   = app.agents.draft_edit_text,
+				bounds = {hx, cur_y + 32, iw - 24, 68},
+			})
+			if c.wrap_n < MAX_WRAP {
+				app.wrap_targets[c.wrap_n] = ID_DRAFT_EDIT_FLD
+				c.wrap_n += 1
+			}
+		} else {
+			// Draft preview body: [cur_y + 28 .. cur_y + 64] (cleanly below header [6..26] & above buttons [68..94]).
+			plain := strip_markdown_for_measure(d.body, context.temp_allocator)
+			body_s := fmt.bprintf(ds.body_buf[:], "%s", truncate_preview(plain, 180))
+			body_id := ID_DRAFT_CARD_BODY_BASE + dagda.Object_Id(slot)
+			add_label(app, c, body_id, "agent_draft.body", body_s, {hx - 16, cur_y + 28, iw - 24 + 32, 36}, {
+				box = .None, color = t.text_primary, font_size = 12, align = .Left, valign = .Top, inset = 0,
+			}, rich = true)
+			if c.wrap_n < MAX_WRAP {
+				app.wrap_targets[c.wrap_n] = body_id
+				c.wrap_n += 1
+			}
+		}
+
+		// Interactive header & action buttons emitted AFTER decorative labels.
+		add_button(app, c, ID_DRAFT_CARD_AGENT_BTN_BASE + dagda.Object_Id(slot), "agent_draft.agent", ag_lbl, {hx, hy, ag_w, 20}, {
+			fill = {0, 0, 0, 0}, hover = t.bg_hover, border = {0, 0, 0, 0}, text = t.text_primary, corner_radius = 5, font_size = 12, align = .Left, inset = 4,
 		})
 		if th_btn_w > 0 {
 			add_button(app, c, ID_DRAFT_CARD_THREAD_BTN_BASE + dagda.Object_Id(slot), "agent_draft.thread_link", "In thread", {x + pad + iw - th_btn_w - 10, hy, th_btn_w, 20}, {
@@ -593,47 +706,24 @@ build_channel_agent_cards :: proc(
 		}
 
 		if is_editing {
-			// Editable body + Save & Send / Cancel
-			add_el(app, c, {
-				info   = {id = ID_DRAFT_EDIT_FLD, role = "agent_draft.edit_input"},
-				kind   = .Label,
-				text   = app.agents.draft_edit_text,
-				bounds = {hx, cur_y + 31, iw - 24, 68},
-			})
-			if c.wrap_n < MAX_WRAP {
-				app.wrap_targets[c.wrap_n] = ID_DRAFT_EDIT_FLD
-				c.wrap_n += 1
-			}
-			by := cur_y + 106
+			by := cur_y + 108
 			add_button(app, c, ID_DRAFT_EDIT_SAVE_BTN, "agent_draft.save_send", "Save & Send", {hx, by, 96, 26}, {
 				fill = t.online_green, hover = t.online_green, border = t.online_green, text = {255, 255, 255, 255}, corner_radius = 6, font_size = 12,
 			})
 			add_button(app, c, ID_DRAFT_EDIT_CANCEL_BTN, "agent_draft.cancel_edit", "Cancel", {hx + 104, by, 68, 26}, {
 				fill = t.bg_surface, hover = t.bg_hover, border = t.border, text = t.text_secondary, corner_radius = 6, font_size = 12,
 			})
-		} else {
-			plain := strip_markdown_for_measure(d.body, context.temp_allocator)
-			body_s := fmt.bprintf(ds.body_buf[:], "%s", truncate_preview(plain, 180))
-			body_id := ID_DRAFT_CARD_BODY_BASE + dagda.Object_Id(slot)
-			add_label(app, c, body_id, "agent_draft.body", body_s, {hx - 16, cur_y + 20, iw - 24 + 32, 54}, {
-				box = .None, color = t.text_primary, font_size = 12, align = .Left, valign = .Top, inset = 0,
-			}, rich = true)
-			if c.wrap_n < MAX_WRAP {
-				app.wrap_targets[c.wrap_n] = body_id
-				c.wrap_n += 1
-			}
-			if can_resolve {
-				by := cur_y + 66
-				add_button(app, c, ID_DRAFT_CARD_SEND_BTN_BASE + dagda.Object_Id(slot), "agent_draft.send", "Send", {hx, by, 66, 26}, {
-					fill = t.online_green, hover = t.online_green, border = t.online_green, text = {255, 255, 255, 255}, corner_radius = 6, font_size = 12,
-				})
-				add_button(app, c, ID_DRAFT_CARD_EDIT_BTN_BASE + dagda.Object_Id(slot), "agent_draft.edit", "Edit", {hx + 74, by, 58, 26}, {
-					fill = t.bg_surface, hover = t.bg_hover, border = t.border, text = t.text_primary, corner_radius = 6, font_size = 12,
-				})
-				add_button(app, c, ID_DRAFT_CARD_DISCARD_BTN_BASE + dagda.Object_Id(slot), "agent_draft.discard", "Discard", {hx + 140, by, 72, 26}, {
-					fill = t.bg_surface, hover = t.bg_hover, border = t.danger, text = t.danger, corner_radius = 6, font_size = 12,
-				})
-			}
+		} else if can_resolve {
+			by := cur_y + 68
+			add_button(app, c, ID_DRAFT_CARD_SEND_BTN_BASE + dagda.Object_Id(slot), "agent_draft.send", "Send", {hx, by, 66, 26}, {
+				fill = t.online_green, hover = t.online_green, border = t.online_green, text = {255, 255, 255, 255}, corner_radius = 6, font_size = 12,
+			})
+			add_button(app, c, ID_DRAFT_CARD_EDIT_BTN_BASE + dagda.Object_Id(slot), "agent_draft.edit", "Edit", {hx + 74, by, 58, 26}, {
+				fill = t.bg_surface, hover = t.bg_hover, border = t.border, text = t.text_primary, corner_radius = 6, font_size = 12,
+			})
+			add_button(app, c, ID_DRAFT_CARD_DISCARD_BTN_BASE + dagda.Object_Id(slot), "agent_draft.discard", "Discard", {hx + 140, by, 72, 26}, {
+				fill = t.bg_surface, hover = t.bg_hover, border = t.danger, text = t.danger, corner_radius = 6, font_size = 12,
+			})
 		}
 		cur_y += card_h + 6
 	}
@@ -651,7 +741,7 @@ build_channel_agent_cards :: proc(
 		if shown_s >= max_s || app.agents.sug_count >= MAX_VISIBLE_SUG_CARDS {
 			break
 		}
-		card_h: f32 = 88
+		card_h: f32 = 94
 		if cur_y + card_h > max_y + 4 {
 			break
 		}
@@ -672,41 +762,47 @@ build_channel_agent_cards :: proc(
 		ag_lbl := fmt.bprintf(ss.agent_lbl_buf[:], "%s", truncate_preview(ag_name, 22))
 		badge_lbl := fmt.bprintf(ss.badge_buf[:], "AI · Suggestion")
 
+		// Background & accent stripe first.
 		add_rect(app, c, ID_SUG_CARD_BG_BASE + dagda.Object_Id(slot), "agent_suggestion.card", {x + pad, cur_y, iw, card_h}, sug_bg, sug_border, 1, 9)
 		add_rect(app, c, ID_SUG_CARD_BAR_BASE + dagda.Object_Id(slot), "agent_suggestion.stripe", {x + pad, cur_y + 4, 3, card_h - 8}, sug_border, radius = 2)
 
 		hx := x + pad + 12
 		hy := cur_y + 6
 		ag_w := clamp(math.ceil(sdlhost.measure_text(ag_lbl, 12).width) + 12, 48, min(iw * 0.42, 160))
-		add_button(app, c, ID_SUG_CARD_AGENT_BTN_BASE + dagda.Object_Id(slot), "agent_suggestion.agent", ag_lbl, {hx, hy, ag_w, 20}, {
-			fill = {0, 0, 0, 0}, hover = t.bg_hover, border = {0, 0, 0, 0}, text = t.text_primary, corner_radius = 5, font_size = 12, align = .Left, inset = 4,
-		})
 		th_btn_w: f32 = (!only_thread && s.thread_root_id != "") ? 68 : 0
 		badge_x := hx + ag_w + 4
-		badge_w := max(x + pad + iw - 10 - th_btn_w - badge_x - (th_btn_w > 0 ? 6 : 0), 60)
-		add_label(app, c, ID_SUG_CARD_BADGE_BASE + dagda.Object_Id(slot), "agent_suggestion.badge", badge_lbl, {badge_x, hy, badge_w, 20}, {
-			box = .None, color = t.accent_hover, font_size = 11, align = .Left, valign = .Middle, inset = 0,
+		badge_w := max(x + pad + iw - 10 - th_btn_w - badge_x - (th_btn_w > 0 ? 6 : 0), 0)
+
+		// Emit decorative labels BEFORE interactive buttons with non-overlapping vertical tracks:
+		// Header [6..26], Summary [28..44], Action [45..60], Buttons [63..87].
+		if badge_w >= 24 {
+			add_label(app, c, ID_SUG_CARD_BADGE_BASE + dagda.Object_Id(slot), "agent_suggestion.badge", badge_lbl, {badge_x, hy, badge_w, 20}, {
+				box = .None, color = t.accent_hover, font_size = 11, align = .Left, valign = .Middle, inset = 0,
+			})
+		}
+		max_sum := max(int((iw - 24) / 6.5), 28)
+		sum_s := fmt.bprintf(ss.summary_buf[:], "%s", truncate_preview(s.summary, max_sum))
+		add_label(app, c, ID_SUG_CARD_SUMMARY_BASE + dagda.Object_Id(slot), "agent_suggestion.summary", sum_s, {hx, cur_y + 28, iw - 24, 16}, {
+			box = .None, color = t.text_primary, font_size = 12, align = .Left, valign = .Middle, inset = 0,
+		})
+		if strings.trim_space(s.proposed_action) != "" && strings.trim_space(s.proposed_action) != strings.trim_space(s.summary) {
+			act_s := fmt.bprintf(ss.action_buf[:], "%s", truncate_preview(s.proposed_action, max_sum + 8))
+			add_label(app, c, ID_SUG_CARD_ACTION_BASE + dagda.Object_Id(slot), "agent_suggestion.action", act_s, {hx, cur_y + 45, iw - 24, 15}, {
+				box = .None, color = t.text_secondary, font_size = 11, align = .Left, valign = .Middle, inset = 0,
+			})
+		}
+
+		// Interactive header & action buttons AFTER decorative labels.
+		add_button(app, c, ID_SUG_CARD_AGENT_BTN_BASE + dagda.Object_Id(slot), "agent_suggestion.agent", ag_lbl, {hx, hy, ag_w, 20}, {
+			fill = {0, 0, 0, 0}, hover = t.bg_hover, border = {0, 0, 0, 0}, text = t.text_primary, corner_radius = 5, font_size = 12, align = .Left, inset = 4,
 		})
 		if th_btn_w > 0 {
 			add_button(app, c, ID_SUG_CARD_THREAD_BTN_BASE + dagda.Object_Id(slot), "agent_suggestion.thread_link", "In thread", {x + pad + iw - th_btn_w - 10, hy, th_btn_w, 20}, {
 				fill = t.bg_surface, hover = t.bg_hover, border = t.border, text = t.text_secondary, corner_radius = 5, font_size = 10,
 			})
 		}
-
-		max_sum := max(int((iw - 24) / 6.5), 28)
-		sum_s := fmt.bprintf(ss.summary_buf[:], "%s", truncate_preview(s.summary, max_sum))
-		add_label(app, c, ID_SUG_CARD_SUMMARY_BASE + dagda.Object_Id(slot), "agent_suggestion.summary", sum_s, {hx, cur_y + 26, iw - 24, 18}, {
-			box = .None, color = t.text_primary, font_size = 12, align = .Left, valign = .Middle, inset = 0,
-		})
-		if strings.trim_space(s.proposed_action) != "" && strings.trim_space(s.proposed_action) != strings.trim_space(s.summary) {
-			act_s := fmt.bprintf(ss.action_buf[:], "%s", truncate_preview(s.proposed_action, max_sum + 8))
-			add_label(app, c, ID_SUG_CARD_ACTION_BASE + dagda.Object_Id(slot), "agent_suggestion.action", act_s, {hx, cur_y + 42, iw - 24, 16}, {
-				box = .None, color = t.text_secondary, font_size = 11, align = .Left, valign = .Middle, inset = 0,
-			})
-		}
-
 		if can_resolve {
-			by := cur_y + 56
+			by := cur_y + 63
 			add_button(app, c, ID_SUG_CARD_ACCEPT_BTN_BASE + dagda.Object_Id(slot), "agent_suggestion.accept", "Do it", {hx, by, 72, 24}, {
 				fill = t.accent, hover = t.accent_hover, border = t.accent, text = {255, 255, 255, 255}, corner_radius = 6, font_size = 12,
 			})
@@ -735,6 +831,7 @@ handle_agent_cards_click :: proc(app: ^Desktop_App, id: dagda.Object_Id) -> bool
 	}
 	if id == ID_DRAFT_EDIT_CANCEL_BTN {
 		app.agents.editing_draft_id = ""
+		app.agents.editing_draft_in_thread = false
 		app.agents.draft_edit_text = ""
 		return true
 	}
@@ -765,6 +862,7 @@ handle_agent_cards_click :: proc(app: ^Desktop_App, id: dagda.Object_Id) -> bool
 			}
 			sync.mutex_unlock(&app.client_state.mu)
 			app.agents.editing_draft_id = ag_copy_into(app.agents.editing_draft_buf[:], ds.draft_id)
+			app.agents.editing_draft_in_thread = ds.in_thread
 			app.agents.draft_edit_text = ag_copy_into(app.agents.draft_edit_buf[:], full_body)
 			_ = sdlhost.request_text_selection(ID_DRAFT_EDIT_FLD, len(app.agents.draft_edit_text), len(app.agents.draft_edit_text))
 			return true
@@ -776,6 +874,7 @@ handle_agent_cards_click :: proc(app: ^Desktop_App, id: dagda.Object_Id) -> bool
 		if ds.draft_id != "" {
 			if app.agents.editing_draft_id == ds.draft_id {
 				app.agents.editing_draft_id = ""
+				app.agents.editing_draft_in_thread = false
 				app.agents.draft_edit_text = ""
 			}
 			enqueue_job(app, {kind = .Discard_Agent_Draft, str1 = ds.channel_id, str2 = ds.draft_id})
@@ -862,6 +961,7 @@ submit_edited_draft :: proc(app: ^Desktop_App) -> bool {
 		flag = true,
 	})
 	app.agents.editing_draft_id = ""
+	app.agents.editing_draft_in_thread = false
 	app.agents.draft_edit_text = ""
 	return true
 }
@@ -869,6 +969,7 @@ submit_edited_draft :: proc(app: ^Desktop_App) -> bool {
 // Worker handlers for Drafts & Suggestions.
 worker_send_agent_draft :: proc(app: ^Desktop_App, job: ^Net_Job) {
 	res, err := client.api_send_draft(&app.api, job.str2, job.str3, job.flag)
+	defer client.free_agent_draft(res.draft)
 	if err != "" {
 		set_status_banner(app, "Send draft failed: %s", err)
 	} else {
@@ -925,7 +1026,7 @@ worker_send_agent_draft :: proc(app: ^Desktop_App, job: ^Net_Job) {
 }
 
 worker_discard_agent_draft :: proc(app: ^Desktop_App, job: ^Net_Job) {
-	draft, err := client.api_discard_draft(&app.api, job.str2)
+	draft, err := client.api_discard_draft(&app.api, job.str2, context.temp_allocator)
 	if err != "" {
 		set_status_banner(app, "Discard draft failed: %s", err)
 	} else {
@@ -937,7 +1038,7 @@ worker_discard_agent_draft :: proc(app: ^Desktop_App, job: ^Net_Job) {
 }
 
 worker_accept_agent_suggestion :: proc(app: ^Desktop_App, job: ^Net_Job) {
-	res, err := client.api_accept_suggestion(&app.api, job.str2)
+	res, err := client.api_accept_suggestion(&app.api, job.str2, context.temp_allocator)
 	if err != "" {
 		set_status_banner(app, "Accept suggestion failed: %s", err)
 	} else {
@@ -949,7 +1050,7 @@ worker_accept_agent_suggestion :: proc(app: ^Desktop_App, job: ^Net_Job) {
 }
 
 worker_dismiss_agent_suggestion :: proc(app: ^Desktop_App, job: ^Net_Job) {
-	sug, err := client.api_dismiss_suggestion(&app.api, job.str2)
+	sug, err := client.api_dismiss_suggestion(&app.api, job.str2, context.temp_allocator)
 	if err != "" {
 		set_status_banner(app, "Dismiss suggestion failed: %s", err)
 	} else {

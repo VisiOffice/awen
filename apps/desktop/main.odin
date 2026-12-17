@@ -500,7 +500,8 @@ on_handle :: proc(ud: rawptr, id: dagda.Object_Id, action: dagda.Action) -> bool
 		clear_minted_agent_token(app)
 		return true
 	case ID_AGENT_SPAWN_BTN:
-		return submit_spawn_agent(app)
+		_ = submit_spawn_agent(app)
+		return true
 	case ID_WS_NAME_SAVE_BTN:
 		return submit_rename_workspace(app)
 	case ID_SETTINGS_INVITE_BTN:
@@ -927,7 +928,17 @@ on_action :: proc(ud: rawptr, inv: sdlhost.Action_Invocation) -> bool {
 		}
 		if app.agents.editing_draft_id != "" {
 			app.agents.editing_draft_id = ""
+			app.agents.editing_draft_in_thread = false
 			app.agents.draft_edit_text = ""
+			return true
+		}
+		if app.agents.settings_confirm_rev {
+			app.agents.settings_confirm_rev = false
+			return true
+		}
+		if app.agents.auto_form_open {
+			app.agents.auto_form_open = false
+			app.agents.auto_edit_id = ""
 			return true
 		}
 		if app.hdr.right_is_overlay && app.right_panel != .None {
@@ -1033,7 +1044,17 @@ on_key :: proc(ud: rawptr, key: sdlhost.Key, mods: sdlhost.Key_Mods, repeat: boo
 		}
 		if app.agents.editing_draft_id != "" {
 			app.agents.editing_draft_id = ""
+			app.agents.editing_draft_in_thread = false
 			app.agents.draft_edit_text = ""
+			return true
+		}
+		if app.agents.settings_confirm_rev {
+			app.agents.settings_confirm_rev = false
+			return true
+		}
+		if app.agents.auto_form_open {
+			app.agents.auto_form_open = false
+			app.agents.auto_edit_id = ""
 			return true
 		}
 		if app.hdr.right_is_overlay && app.right_panel != .None {

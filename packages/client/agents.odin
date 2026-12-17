@@ -19,7 +19,7 @@ Agent_Tool_Option :: struct {
 }
 
 // Mirrors server DEFAULT_AGENT_ALLOWED_TOOLS (`server/store_agent_profiles.odin`).
-DEFAULT_AGENT_ALLOWED_TOOLS :: [9]string{
+DEFAULT_AGENT_ALLOWED_TOOLS :: [10]string{
 	"read_messages",
 	"search",
 	"reply_in_thread",
@@ -29,10 +29,11 @@ DEFAULT_AGENT_ALLOWED_TOOLS :: [9]string{
 	"create_suggestion",
 	"search_pages",
 	"read_page",
+	"read_sync_transcript",
 }
 
 // Full catalog of agent tools (safe defaults + opt-in tools), matching apps/web/src/lib/agents.ts.
-AGENT_TOOL_OPTIONS :: [16]Agent_Tool_Option{
+AGENT_TOOL_OPTIONS :: [17]Agent_Tool_Option{
 	{id = "read_messages", label = "Read messages", description = "Read channel history and threads", default_safe = true},
 	{id = "search", label = "Search", description = "Search messages and Sync transcripts", default_safe = true},
 	{id = "reply_in_thread", label = "Reply in thread", description = "Post replies inside an existing thread", default_safe = true},
@@ -42,6 +43,7 @@ AGENT_TOOL_OPTIONS :: [16]Agent_Tool_Option{
 	{id = "create_suggestion", label = "Suggest actions", description = "Offer suggestion cards to accept or dismiss", default_safe = true},
 	{id = "search_pages", label = "Search pages", description = "Search readable VisiWrite pages", default_safe = true},
 	{id = "read_page", label = "Read pages", description = "Read readable VisiWrite pages", default_safe = true},
+	{id = "read_sync_transcript", label = "Read Sync transcripts", description = "Read Sync meeting transcripts", default_safe = true},
 	{id = "post_message", label = "Post messages", description = "Post top-level messages directly", default_safe = false},
 	{id = "start_jam", label = "Start Syncs", description = "Start or join live Syncs in channels", default_safe = false},
 	{id = "create_automation", label = "Create automations", description = "Create or modify recurring automations", default_safe = false},
@@ -711,6 +713,287 @@ api_run_automation_now :: proc(
 	return res, ""
 }
 
+// --- Memory management helpers for agent models ---
+
+@(private = "file")
+clone_non_empty :: proc(s: string, allocator := context.allocator) -> string {
+	return strings.clone(s, allocator) if len(s) > 0 else ""
+}
+
+@(private = "file")
+free_non_empty :: proc(s: string, allocator := context.allocator) {
+	if len(s) > 0 {
+		delete(s, allocator)
+	}
+}
+
+clone_agent_status :: proc(s: protocol.Agent_Status, allocator := context.allocator) -> protocol.Agent_Status {
+	return protocol.Agent_Status{
+		actor_id       = clone_non_empty(s.actor_id, allocator),
+		channel_id     = clone_non_empty(s.channel_id, allocator),
+		thread_root_id = clone_non_empty(s.thread_root_id, allocator),
+		state          = clone_non_empty(s.state, allocator),
+		detail         = clone_non_empty(s.detail, allocator),
+		updated_at     = s.updated_at,
+		expires_at     = s.expires_at,
+	}
+}
+
+free_agent_status :: proc(s: protocol.Agent_Status, allocator := context.allocator) {
+	free_non_empty(s.actor_id, allocator)
+	free_non_empty(s.channel_id, allocator)
+	free_non_empty(s.thread_root_id, allocator)
+	free_non_empty(s.state, allocator)
+	free_non_empty(s.detail, allocator)
+}
+
+clone_agent_profile :: proc(p: protocol.Agent_Profile, allocator := context.allocator) -> protocol.Agent_Profile {
+	out := protocol.Agent_Profile{
+		actor_id          = clone_non_empty(p.actor_id, allocator),
+		workspace_id      = clone_non_empty(p.workspace_id, allocator),
+		instructions      = clone_non_empty(p.instructions, allocator),
+		model             = clone_non_empty(p.model, allocator),
+		autonomy          = clone_non_empty(p.autonomy, allocator),
+		send_mode         = clone_non_empty(p.send_mode, allocator),
+		runtime           = clone_non_empty(p.runtime, allocator),
+		enabled           = p.enabled,
+		daily_turn_budget = p.daily_turn_budget,
+		created_at        = p.created_at,
+		updated_at        = p.updated_at,
+		client_name       = clone_non_empty(p.client_name, allocator),
+	}
+	if custom, ok := p.allowed_tools.?; ok {
+		tools := make([]string, len(custom), allocator)
+		for t, i in custom {
+			tools[i] = clone_non_empty(t, allocator)
+		}
+		out.allowed_tools = tools
+	}
+	if acc_id, ok := p.accounts_agent_id.?; ok {
+		out.accounts_agent_id = clone_non_empty(acc_id, allocator)
+	}
+	return out
+}
+
+free_agent_profile :: proc(p: protocol.Agent_Profile, allocator := context.allocator) {
+	free_non_empty(p.actor_id, allocator)
+	free_non_empty(p.workspace_id, allocator)
+	free_non_empty(p.instructions, allocator)
+	free_non_empty(p.model, allocator)
+	free_non_empty(p.autonomy, allocator)
+	free_non_empty(p.send_mode, allocator)
+	free_non_empty(p.runtime, allocator)
+	free_non_empty(p.client_name, allocator)
+	if custom, ok := p.allowed_tools.?; ok {
+		for t in custom {
+			free_non_empty(t, allocator)
+		}
+		delete(custom, allocator)
+	}
+	if acc_id, ok := p.accounts_agent_id.?; ok {
+		free_non_empty(acc_id, allocator)
+	}
+}
+
+clone_agent_automation :: proc(a: protocol.Agent_Automation, allocator := context.allocator) -> protocol.Agent_Automation {
+	return protocol.Agent_Automation{
+		id             = clone_non_empty(a.id, allocator),
+		workspace_id   = clone_non_empty(a.workspace_id, allocator),
+		agent_actor_id = clone_non_empty(a.agent_actor_id, allocator),
+		schedule       = clone_non_empty(a.schedule, allocator),
+		timezone       = clone_non_empty(a.timezone, allocator),
+		channel_id     = clone_non_empty(a.channel_id, allocator),
+		prompt         = clone_non_empty(a.prompt, allocator),
+		enabled        = a.enabled,
+		next_run_at    = a.next_run_at,
+		last_run_at    = a.last_run_at,
+		last_result    = clone_non_empty(a.last_result, allocator),
+		created_by     = clone_non_empty(a.created_by, allocator),
+		created_at     = a.created_at,
+		updated_at     = a.updated_at,
+	}
+}
+
+free_agent_automation :: proc(a: protocol.Agent_Automation, allocator := context.allocator) {
+	free_non_empty(a.id, allocator)
+	free_non_empty(a.workspace_id, allocator)
+	free_non_empty(a.agent_actor_id, allocator)
+	free_non_empty(a.schedule, allocator)
+	free_non_empty(a.timezone, allocator)
+	free_non_empty(a.channel_id, allocator)
+	free_non_empty(a.prompt, allocator)
+	free_non_empty(a.last_result, allocator)
+	free_non_empty(a.created_by, allocator)
+}
+
+clone_agent_draft :: proc(d: protocol.Agent_Draft, allocator := context.allocator) -> protocol.Agent_Draft {
+	return protocol.Agent_Draft{
+		id             = clone_non_empty(d.id, allocator),
+		workspace_id   = clone_non_empty(d.workspace_id, allocator),
+		channel_id     = clone_non_empty(d.channel_id, allocator),
+		thread_root_id = clone_non_empty(d.thread_root_id, allocator),
+		agent_actor_id = clone_non_empty(d.agent_actor_id, allocator),
+		body           = clone_non_empty(d.body, allocator),
+		state          = clone_non_empty(d.state, allocator),
+		resolved_by    = clone_non_empty(d.resolved_by, allocator),
+		resolved_at    = d.resolved_at,
+		message_id     = clone_non_empty(d.message_id, allocator),
+		created_at     = d.created_at,
+	}
+}
+
+free_agent_draft :: proc(d: protocol.Agent_Draft, allocator := context.allocator) {
+	free_non_empty(d.id, allocator)
+	free_non_empty(d.workspace_id, allocator)
+	free_non_empty(d.channel_id, allocator)
+	free_non_empty(d.thread_root_id, allocator)
+	free_non_empty(d.agent_actor_id, allocator)
+	free_non_empty(d.body, allocator)
+	free_non_empty(d.state, allocator)
+	free_non_empty(d.resolved_by, allocator)
+	free_non_empty(d.message_id, allocator)
+}
+
+clone_agent_suggestion :: proc(s: protocol.Agent_Suggestion, allocator := context.allocator) -> protocol.Agent_Suggestion {
+	return protocol.Agent_Suggestion{
+		id              = clone_non_empty(s.id, allocator),
+		workspace_id    = clone_non_empty(s.workspace_id, allocator),
+		channel_id      = clone_non_empty(s.channel_id, allocator),
+		thread_root_id  = clone_non_empty(s.thread_root_id, allocator),
+		agent_actor_id  = clone_non_empty(s.agent_actor_id, allocator),
+		summary         = clone_non_empty(s.summary, allocator),
+		proposed_action = clone_non_empty(s.proposed_action, allocator),
+		state           = clone_non_empty(s.state, allocator),
+		resolved_by     = clone_non_empty(s.resolved_by, allocator),
+		resolved_at     = s.resolved_at,
+		created_at      = s.created_at,
+		expires_at      = s.expires_at,
+	}
+}
+
+free_agent_suggestion :: proc(s: protocol.Agent_Suggestion, allocator := context.allocator) {
+	free_non_empty(s.id, allocator)
+	free_non_empty(s.workspace_id, allocator)
+	free_non_empty(s.channel_id, allocator)
+	free_non_empty(s.thread_root_id, allocator)
+	free_non_empty(s.agent_actor_id, allocator)
+	free_non_empty(s.summary, allocator)
+	free_non_empty(s.proposed_action, allocator)
+	free_non_empty(s.state, allocator)
+	free_non_empty(s.resolved_by, allocator)
+}
+
+free_presence_full_response :: proc(res: ^Presence_Full_Response, allocator := context.allocator) {
+	for id in res.online_actor_ids {
+		free_non_empty(id, allocator)
+	}
+	delete(res.online_actor_ids, allocator)
+	res.online_actor_ids = nil
+
+	for id in res.paused_agent_ids {
+		free_non_empty(id, allocator)
+	}
+	delete(res.paused_agent_ids, allocator)
+	res.paused_agent_ids = nil
+
+	for k, v in res.agent_clients {
+		free_non_empty(k, allocator)
+		free_non_empty(v, allocator)
+	}
+	delete(res.agent_clients)
+	res.agent_clients = nil
+}
+
+@(private)
+delete_owned_str_key_bool :: proc(m: ^map[string]bool, target: string) {
+	for k in m {
+		if k == target {
+			old_k := k
+			delete_key(m, target)
+			free_non_empty(old_k)
+			return
+		}
+	}
+}
+
+@(private)
+delete_owned_str_key_str :: proc(m: ^map[string]string, target: string) {
+	for k, v in m {
+		if k == target {
+			old_k := k
+			old_v := v
+			delete_key(m, target)
+			free_non_empty(old_k)
+			free_non_empty(old_v)
+			return
+		}
+	}
+}
+
+@(private)
+clear_agent_state_locked :: proc(st: ^Client_State) {
+	for k, p in st.agent_profiles_by_id {
+		free_agent_profile(p)
+		free_non_empty(k)
+	}
+	clear(&st.agent_profiles_by_id)
+
+	for k in st.paused_agent_ids {
+		free_non_empty(k)
+	}
+	clear(&st.paused_agent_ids)
+
+	for k, v in st.agent_clients_by_id {
+		free_non_empty(k)
+		free_non_empty(v)
+	}
+	clear(&st.agent_clients_by_id)
+
+	for k, list in st.agent_statuses_by_channel {
+		for s in list {
+			free_agent_status(s)
+		}
+		delete(list)
+		free_non_empty(k)
+	}
+	clear(&st.agent_statuses_by_channel)
+
+	for k, list in st.drafts_by_channel {
+		for d in list {
+			free_agent_draft(d)
+		}
+		delete(list)
+		free_non_empty(k)
+	}
+	clear(&st.drafts_by_channel)
+
+	for k, list in st.suggestions_by_channel {
+		for s in list {
+			free_agent_suggestion(s)
+		}
+		delete(list)
+		free_non_empty(k)
+	}
+	clear(&st.suggestions_by_channel)
+}
+
+// Clears live status, external client name, and paused flag for a revoked actor (caller holds st.mu).
+state_clear_revoked_agent_locked :: proc(st: ^Client_State, actor_id: string) {
+	if actor_id == "" {
+		return
+	}
+	_ = purge_agent_statuses_for_actor_locked(st, actor_id)
+	delete_owned_str_key_str(&st.agent_clients_by_id, actor_id)
+	delete_owned_str_key_bool(&st.paused_agent_ids, actor_id)
+	if prof, has := st.agent_profiles_by_id[actor_id]; has {
+		if prof.client_name != "" {
+			free_non_empty(prof.client_name)
+			prof.client_name = ""
+			st.agent_profiles_by_id[actor_id] = prof
+		}
+	}
+}
+
 // --- Client_State helpers for agent statuses, drafts, suggestions, profiles ---
 
 // Returns active (non-expired, non-idle) agent statuses for `channel_id` (optionally filtered by `thread_root_id`;
@@ -736,6 +1019,7 @@ state_active_agent_statuses :: proc(
 	for i := len(list) - 1; i >= 0; i -= 1 {
 		s := list[i]
 		if s.state == "" || s.state == "idle" || (s.expires_at > 0 && s.expires_at <= now) || st.paused_agent_ids[s.actor_id] {
+			free_agent_status(s)
 			ordered_remove(&list, i)
 			pruned = true
 		}
@@ -750,7 +1034,7 @@ state_active_agent_statuses :: proc(
 		if filter_thread && s.thread_root_id != thread_root_id {
 			continue
 		}
-		append(&out, s)
+		append(&out, clone_agent_status(s, allocator))
 	}
 	return out[:]
 }
@@ -766,6 +1050,7 @@ state_prune_expired_agent_statuses :: proc(st: ^Client_State, now_unix: i64 = 0)
 		for i := len(list) - 1; i >= 0; i -= 1 {
 			s := list[i]
 			if s.state == "" || s.state == "idle" || (s.expires_at > 0 && s.expires_at <= now) || st.paused_agent_ids[s.actor_id] {
+				free_agent_status(s)
 				ordered_remove(&list, i)
 				pruned = true
 			}
@@ -778,12 +1063,13 @@ state_prune_expired_agent_statuses :: proc(st: ^Client_State, now_unix: i64 = 0)
 }
 
 // Returns whether an agent currently has any non-expired, non-idle live status in `channel_id`
-// (or across all channels if `channel_id == ""`).
+// (or across all channels if `channel_id == ""`). Returned strings are cloned into `allocator`.
 state_agent_live_status :: proc(
 	st: ^Client_State,
 	actor_id: string,
 	channel_id := "",
 	now_unix: i64 = 0,
+	allocator := context.temp_allocator,
 ) -> (
 	status: protocol.Agent_Status,
 	ok: bool,
@@ -791,7 +1077,11 @@ state_agent_live_status :: proc(
 	now := now_unix if now_unix > 0 else protocol.now_unix()
 	sync.mutex_lock(&st.mu)
 	defer sync.mutex_unlock(&st.mu)
-	return agent_live_status_locked(st, actor_id, channel_id, now)
+	s, found := agent_live_status_locked(st, actor_id, channel_id, now)
+	if !found {
+		return {}, false
+	}
+	return clone_agent_status(s, allocator), true
 }
 
 agent_live_status_locked :: proc(
@@ -840,6 +1130,7 @@ upsert_agent_status_locked :: proc(st: ^Client_State, status: protocol.Agent_Sta
 		removed := false
 		for i := len(list) - 1; i >= 0; i -= 1 {
 			if list[i].actor_id == status.actor_id && list[i].thread_root_id == status.thread_root_id {
+				free_agent_status(list[i])
 				ordered_remove(&list, i)
 				removed = true
 			}
@@ -853,15 +1144,7 @@ upsert_agent_status_locked :: proc(st: ^Client_State, status: protocol.Agent_Sta
 	if !has {
 		list = make([dynamic]protocol.Agent_Status)
 	}
-	cloned := protocol.Agent_Status{
-		actor_id       = strings.clone(status.actor_id),
-		channel_id     = strings.clone(status.channel_id),
-		thread_root_id = strings.clone(status.thread_root_id) if status.thread_root_id != "" else "",
-		state          = strings.clone(status.state),
-		detail         = strings.clone(status.detail) if status.detail != "" else "",
-		updated_at     = status.updated_at,
-		expires_at     = status.expires_at,
-	}
+	cloned := clone_agent_status(status)
 	if cloned.expires_at <= 0 {
 		base := cloned.updated_at if cloned.updated_at > 0 else protocol.now_unix()
 		cloned.expires_at = base + AGENT_STATUS_DEFAULT_TTL_SECONDS
@@ -869,6 +1152,7 @@ upsert_agent_status_locked :: proc(st: ^Client_State, status: protocol.Agent_Sta
 	replaced := false
 	for &existing in list {
 		if existing.actor_id == cloned.actor_id && existing.thread_root_id == cloned.thread_root_id {
+			free_agent_status(existing)
 			existing = cloned
 			replaced = true
 			break
@@ -894,6 +1178,7 @@ purge_agent_statuses_for_actor_locked :: proc(st: ^Client_State, actor_id: strin
 	for _, &list in st.agent_statuses_by_channel {
 		for i := len(list) - 1; i >= 0; i -= 1 {
 			if list[i].actor_id == actor_id {
+				free_agent_status(list[i])
 				ordered_remove(&list, i)
 				removed = true
 			}
@@ -911,16 +1196,18 @@ upsert_channel_draft_locked :: proc(st: ^Client_State, draft: protocol.Agent_Dra
 	if !has {
 		list = make([dynamic]protocol.Agent_Draft)
 	}
+	owned := clone_agent_draft(draft)
 	found := false
 	for &existing in list {
-		if existing.id == draft.id {
-			existing = draft
+		if existing.id == owned.id {
+			free_agent_draft(existing)
+			existing = owned
 			found = true
 			break
 		}
 	}
 	if !found {
-		append(&list, draft)
+		append(&list, owned)
 	}
 	slice.sort_by(list[:], proc(a, b: protocol.Agent_Draft) -> bool {
 		if a.created_at != b.created_at {
@@ -945,6 +1232,7 @@ remove_channel_draft_locked :: proc(st: ^Client_State, channel_id, draft_id: str
 		if list, has := st.drafts_by_channel[channel_id]; has {
 			for d, idx in list {
 				if d.id == draft_id {
+					free_agent_draft(d)
 					ordered_remove(&list, idx)
 					st.drafts_by_channel[channel_id] = list
 					return true
@@ -956,6 +1244,7 @@ remove_channel_draft_locked :: proc(st: ^Client_State, channel_id, draft_id: str
 	for _, &list in st.drafts_by_channel {
 		for d, idx in list {
 			if d.id == draft_id {
+				free_agent_draft(d)
 				ordered_remove(&list, idx)
 				return true
 			}
@@ -973,16 +1262,18 @@ upsert_channel_suggestion_locked :: proc(st: ^Client_State, sug: protocol.Agent_
 	if !has {
 		list = make([dynamic]protocol.Agent_Suggestion)
 	}
+	owned := clone_agent_suggestion(sug)
 	found := false
 	for &existing in list {
-		if existing.id == sug.id {
-			existing = sug
+		if existing.id == owned.id {
+			free_agent_suggestion(existing)
+			existing = owned
 			found = true
 			break
 		}
 	}
 	if !found {
-		append(&list, sug)
+		append(&list, owned)
 	}
 	slice.sort_by(list[:], proc(a, b: protocol.Agent_Suggestion) -> bool {
 		if a.created_at != b.created_at {
@@ -1007,6 +1298,7 @@ remove_channel_suggestion_locked :: proc(st: ^Client_State, channel_id, suggesti
 		if list, has := st.suggestions_by_channel[channel_id]; has {
 			for s, idx in list {
 				if s.id == suggestion_id {
+					free_agent_suggestion(s)
 					ordered_remove(&list, idx)
 					st.suggestions_by_channel[channel_id] = list
 					return true
@@ -1018,6 +1310,7 @@ remove_channel_suggestion_locked :: proc(st: ^Client_State, channel_id, suggesti
 	for _, &list in st.suggestions_by_channel {
 		for s, idx in list {
 			if s.id == suggestion_id {
+				free_agent_suggestion(s)
 				ordered_remove(&list, idx)
 				return true
 			}
@@ -1042,24 +1335,25 @@ set_agent_profile_locked :: proc(st: ^Client_State, prof: protocol.Agent_Profile
 	if prof.actor_id == "" {
 		return
 	}
-	if prof.actor_id in st.agent_profiles_by_id {
-		st.agent_profiles_by_id[prof.actor_id] = prof
+	owned := clone_agent_profile(prof)
+	if old, exists := st.agent_profiles_by_id[prof.actor_id]; exists {
+		free_agent_profile(old)
+		st.agent_profiles_by_id[prof.actor_id] = owned
 	} else {
-		st.agent_profiles_by_id[strings.clone(prof.actor_id)] = prof
+		st.agent_profiles_by_id[strings.clone(prof.actor_id)] = owned
 	}
 	if prof.client_name != "" {
-		if prof.actor_id in st.agent_clients_by_id {
+		if old_cn, exists := st.agent_clients_by_id[prof.actor_id]; exists {
+			free_non_empty(old_cn)
 			st.agent_clients_by_id[prof.actor_id] = strings.clone(prof.client_name)
 		} else {
 			st.agent_clients_by_id[strings.clone(prof.actor_id)] = strings.clone(prof.client_name)
 		}
 	}
 	if prof.enabled {
-		delete_key(&st.paused_agent_ids, prof.actor_id)
+		delete_owned_str_key_bool(&st.paused_agent_ids, prof.actor_id)
 	} else {
-		if prof.actor_id in st.paused_agent_ids {
-			st.paused_agent_ids[prof.actor_id] = true
-		} else {
+		if !(prof.actor_id in st.paused_agent_ids) {
 			st.paused_agent_ids[strings.clone(prof.actor_id)] = true
 		}
 		_ = purge_agent_statuses_for_actor_locked(st, prof.actor_id)

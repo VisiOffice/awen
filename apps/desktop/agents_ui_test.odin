@@ -2,8 +2,11 @@
 package main
 
 import "core:strings"
+import "core:sync"
 import "core:testing"
+import "core:unicode/utf8"
 import "dagda:dagda"
+import "dagda:dagda/sdlhost"
 
 import "awen:client"
 import "awen:protocol"
@@ -106,7 +109,21 @@ ag_make_test_app :: proc() -> ^Desktop_App {
 }
 
 @(private = "file")
+ag_free_jobs :: proc(app: ^Desktop_App) {
+	for j in app.jobs {
+		if j.str1 != "" { delete(j.str1) }
+		if j.str2 != "" { delete(j.str2) }
+		if j.str3 != "" { delete(j.str3) }
+		for k in 0 ..< min(j.att_count, MAX_PENDING_ATTACHMENTS) {
+			if j.att_ids[k] != "" { delete(j.att_ids[k]) }
+		}
+	}
+	clear(&app.jobs)
+}
+
+@(private = "file")
 ag_destroy_test_app :: proc(app: ^Desktop_App) {
+	ag_free_jobs(app)
 	agents_ui_destroy(app)
 	admin_ext_destroy(app)
 	destroy_schedule_forward_drafts(app)
@@ -118,6 +135,57 @@ ag_destroy_test_app :: proc(app: ^Desktop_App) {
 	delete(app.timeline_row_had_footer)
 	client.state_destroy(&app.client_state)
 	free(app)
+}
+
+@(private = "file")
+ag_rects_overlap :: proc(a, b: dagda.Rect) -> bool {
+	return a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y
+}
+
+@(private = "file")
+ag_audit_canvas :: proc(t: ^testing.T, app: ^Desktop_App, elements: []dagda.Canvas_Element, label: string, min_x, max_x: f32) {
+	ag_check_unique_ids(t, elements, label)
+
+	scroll_set := make(map[dagda.Object_Id]bool, len(app.scroll_containers[0].child_ids), context.temp_allocator)
+	for cid in app.scroll_containers[0].child_ids {
+		scroll_set[cid] = true
+	}
+
+	for bi in 0 ..< len(elements) {
+		b := elements[bi]
+		if b.kind != .Button {
+			continue
+		}
+		b_scroll := b.info.id in scroll_set
+		if !b_scroll {
+			if b.bounds.x + b.bounds.width <= min_x || b.bounds.x >= max_x {
+				continue
+			}
+		}
+		for di := bi + 1; di < len(elements); di += 1 {
+			d := elements[di]
+			if (d.info.id in scroll_set) != b_scroll {
+				continue
+			}
+			if d.kind != .Image && d.kind != .Label && d.kind != .Rectangle {
+				continue
+			}
+			if d.info.role == "message.presence" {
+				continue
+			}
+			if b.info.role == "message.avatar" && d.info.role == "message.body" {
+				continue
+			}
+			if ag_rects_overlap(b.bounds, d.bounds) {
+				testing.expectf(
+					t,
+					false,
+					"%s: decorative %v (%d %s) drawn AFTER button (%d %s) overlaps hit target",
+					label, d.kind, d.info.id, d.info.role, b.info.id, b.info.role,
+				)
+			}
+		}
+	}
 }
 
 @(private = "file")
@@ -197,8 +265,8 @@ test_agent_live_status_channel_and_thread :: proc(t: ^testing.T) {
 	// Thread-scoped agent status inside Thread right panel
 	msgs := make([dynamic]protocol.Message)
 	append(&msgs, protocol.Message{id = "m_root", seq = 1, channel_id = "ch1", author_id = "u1", body = "Check pricing?", created_at = 100})
-	app.client_state.messages_by_channel[strings.clone("ch1")] = msgs
-	app.client_state.active_thread_root_id = strings.clone("m_root")
+	app.client_state.messages_by_channel["ch1"] = msgs
+	app.client_state.active_thread_root_id = "m_root"
 	app.right_panel = .Thread
 
 	client.state_apply_ws_frame(&app.client_state, `{"op":"ephemeral","type":"agent.status","channel_id":"ch1","thread_root_id":"m_root","actor_id":"ag1","state":"replying"}`)
@@ -232,7 +300,7 @@ test_agent_draft_suggestion_cards_and_approval_meta :: proc(t: ^testing.T) {
 		created_at = 200,
 		approval   = protocol.Message_Approval{approved_by = "u1", edited = true, draft_id = "dr_old"},
 	})
-	app.client_state.messages_by_channel[strings.clone("ch1")] = msgs
+	app.client_state.messages_by_channel["ch1"] = msgs
 
 	// Live agent.draft & agent.suggestion WS events
 	client.state_apply_ws_frame(&app.client_state, `{"op":"event","event":{"seq":10,"id":"e10","workspace_id":"ws1","channel_id":"ch1","actor_id":"ag1","type":"agent.draft","payload_json":"{\"id\":\"dr1\",\"workspace_id\":\"ws1\",\"channel_id\":\"ch1\",\"agent_actor_id\":\"ag1\",\"body\":\"Proposed answer for #general\",\"state\":\"pending\",\"created_at\":300}","created_at":300}}`)
@@ -336,7 +404,7 @@ test_agent_profile_members_group_and_mention_autocomplete :: proc(t: ^testing.T)
 	// 1b. Hover Profile Card for agent message shows owner, autonomy, client_name, and Profile button
 	msgs := make([dynamic]protocol.Message)
 	append(&msgs, protocol.Message{id = "m_ag", seq = 1, channel_id = "ch1", author_id = "ag1", body = "Checking now.", created_at = 100})
-	app.client_state.messages_by_channel[strings.clone("ch1")] = msgs
+	app.client_state.messages_by_channel["ch1"] = msgs
 	_ = build_canvas(app)
 	open_profile_card_for_slot(app, 0, app.msg_pill.vis_author_el_ids[0], pinned_click = true)
 	canvas_hov := build_canvas(app)
@@ -470,7 +538,7 @@ test_spawn_agent_extended_form_and_settings_panel :: proc(t: ^testing.T) {
 	canvas_tl := build_canvas(app)
 	ag_check_unique_ids(t, canvas_tl.elements, "agent_settings_tools")
 	testing.expect(t, app.agents.set_use_def_tools)
-	testing.expect(t, on_handle(app, ID_AG_SET_TOOL_BTN_BASE + 9, .Activate)) // post_message
+	testing.expect(t, on_handle(app, ID_AG_SET_TOOL_BTN_BASE + 10, .Activate)) // post_message
 	testing.expect(t, !app.agents.set_use_def_tools)
 	jobs_n = len(app.jobs)
 	testing.expect(t, on_handle(app, ID_AG_SET_TOOLS_SAVE_BTN, .Activate))
@@ -485,7 +553,7 @@ test_spawn_agent_extended_form_and_settings_panel :: proc(t: ^testing.T) {
 	testing.expect(t, app.agents.set_use_def_tools)
 
 	// Automations tab: seed 1 automation + create form + Run now / Delete
-	append(&app.agents.automations, protocol.Agent_Automation{
+	append(&app.agents.automations, client.clone_agent_automation(protocol.Agent_Automation{
 		id             = "auto1",
 		workspace_id   = "ws1",
 		agent_actor_id = "ag1",
@@ -494,7 +562,7 @@ test_spawn_agent_extended_form_and_settings_panel :: proc(t: ^testing.T) {
 		channel_id     = "ch1",
 		prompt         = "Morning digest",
 		enabled        = true,
-	})
+	}))
 	testing.expect(t, on_handle(app, ID_AG_SET_TAB_AUTOS, .Activate))
 	testing.expect(t, on_handle(app, ID_AG_SET_AUTO_NEW_BTN, .Activate))
 	canvas_au := build_canvas(app)
@@ -521,4 +589,224 @@ test_spawn_agent_extended_form_and_settings_panel :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(app.jobs), jobs_n + 1)
 	testing.expect_value(t, app.jobs[jobs_n].kind, Net_Job_Kind.Delete_Agent_Automation)
 	testing.expect_value(t, app.jobs[jobs_n].str1, "auto1")
+}
+
+@(test)
+test_thread_draft_edit_unique_ids_and_channel_switch_clears_edit :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	app := ag_make_test_app()
+	defer ag_destroy_test_app(app)
+
+	msgs := make([dynamic]protocol.Message)
+	append(&msgs, protocol.Message{id = "m_root", seq = 1, channel_id = "ch1", author_id = "u1", body = "Root message", created_at = 100})
+	app.client_state.messages_by_channel["ch1"] = msgs
+	app.client_state.active_thread_root_id = "m_root"
+	app.right_panel = .Thread
+
+	// Thread-scoped draft visible in both main channel and open Thread panel
+	client.state_apply_ws_frame(&app.client_state, `{"op":"event","event":{"seq":20,"id":"e20","workspace_id":"ws1","channel_id":"ch1","actor_id":"ag1","type":"agent.draft","payload_json":"{\"id\":\"dr_th\",\"workspace_id\":\"ws1\",\"channel_id\":\"ch1\",\"thread_root_id\":\"m_root\",\"agent_actor_id\":\"ag1\",\"body\":\"Thread draft reply\",\"state\":\"pending\",\"created_at\":400}","created_at":400}}`)
+
+	cv0 := build_canvas(app)
+	ag_check_unique_ids(t, cv0.elements, "thread_draft_both_surfaces")
+	testing.expect_value(t, app.agents.draft_count, 2)
+	testing.expect(t, !app.agents.draft_slots[0].in_thread)
+	testing.expect(t, app.agents.draft_slots[1].in_thread)
+
+	// Click Edit in main channel (slot 0) -> only main channel renders inline editor; 0 duplicate IDs
+	testing.expect(t, on_handle(app, ID_DRAFT_CARD_EDIT_BTN_BASE + 0, .Activate))
+	testing.expect_value(t, app.agents.editing_draft_id, "dr_th")
+	testing.expect(t, !app.agents.editing_draft_in_thread)
+	cv_main_edit := build_canvas(app)
+	ag_audit_canvas(t, app, cv_main_edit.elements, "thread_draft_edit_in_main", 0, DEFAULT_WIN_W)
+
+	// Cancel and click Edit inside open Thread panel (slot 1) -> only Thread panel renders inline editor; 0 duplicate IDs
+	testing.expect(t, on_handle(app, ID_DRAFT_EDIT_CANCEL_BTN, .Activate))
+	_ = build_canvas(app)
+	testing.expect(t, on_handle(app, ID_DRAFT_CARD_EDIT_BTN_BASE + 1, .Activate))
+	testing.expect_value(t, app.agents.editing_draft_id, "dr_th")
+	testing.expect(t, app.agents.editing_draft_in_thread)
+	cv_th_edit := build_canvas(app)
+	ag_audit_canvas(t, app, cv_th_edit.elements, "thread_draft_edit_in_thread", 0, DEFAULT_WIN_W)
+
+	// Switching active channel clears editing_draft_id & editing_draft_in_thread
+	app.client_state.active_channel_id = "ch2"
+	_ = build_canvas(app)
+	testing.expect_value(t, app.agents.editing_draft_id, "")
+	testing.expect(t, !app.agents.editing_draft_in_thread)
+}
+
+@(test)
+test_agent_cards_and_panels_hit_test_audit_and_short_window :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	app := ag_make_test_app()
+	defer ag_destroy_test_app(app)
+
+	msgs := make([dynamic]protocol.Message)
+	append(&msgs, protocol.Message{id = "m1", seq = 1, channel_id = "ch1", author_id = "ag1", body = "Hello team", created_at = 100})
+	app.client_state.messages_by_channel["ch1"] = msgs
+
+	client.state_apply_ws_frame(&app.client_state, `{"op":"event","event":{"seq":10,"id":"e10","workspace_id":"ws1","channel_id":"ch1","actor_id":"ag1","type":"agent.draft","payload_json":"{\"id\":\"dr1\",\"workspace_id\":\"ws1\",\"channel_id\":\"ch1\",\"thread_root_id\":\"m1\",\"agent_actor_id\":\"ag1\",\"body\":\"Proposed answer for #general\",\"state\":\"pending\",\"created_at\":300}","created_at":300}}`)
+	client.state_apply_ws_frame(&app.client_state, `{"op":"event","event":{"seq":11,"id":"e11","workspace_id":"ws1","channel_id":"ch1","actor_id":"ag1","type":"agent.suggestion","payload_json":"{\"id\":\"sg1\",\"workspace_id\":\"ws1\",\"channel_id\":\"ch1\",\"thread_root_id\":\"m1\",\"agent_actor_id\":\"ag1\",\"summary\":\"Summarize outage timeline\",\"proposed_action\":\"Post a 5-bullet timeline in #general\",\"state\":\"pending\",\"created_at\":305}","created_at":305}}`)
+
+	// 1. Draft & Suggestion cards hit-test audit (normal + editing + thread panel)
+	cv_cards := build_canvas(app)
+	ag_audit_canvas(t, app, cv_cards.elements, "draft_and_sug_cards_820", 0, DEFAULT_WIN_W)
+
+	// Verify Draft body does NOT overlap header buttons or action buttons
+	ag_btn, has_ag_btn := ag_find_el(cv_cards.elements, ID_DRAFT_CARD_AGENT_BTN_BASE)
+	th_btn, has_th_btn := ag_find_el(cv_cards.elements, ID_DRAFT_CARD_THREAD_BTN_BASE)
+	body_el, has_body := ag_find_el(cv_cards.elements, ID_DRAFT_CARD_BODY_BASE)
+	send_btn, has_send := ag_find_el(cv_cards.elements, ID_DRAFT_CARD_SEND_BTN_BASE)
+	testing.expect(t, has_ag_btn && has_th_btn && has_body && has_send)
+	testing.expect(t, !ag_rects_overlap(ag_btn.bounds, body_el.bounds), "draft body must not overlap agent button")
+	testing.expect(t, !ag_rects_overlap(th_btn.bounds, body_el.bounds), "draft body must not overlap In thread button")
+	testing.expect(t, !ag_rects_overlap(send_btn.bounds, body_el.bounds), "draft body must not overlap Send button")
+
+	// Verify Suggestion summary, action, and Do it button do not overlap
+	sug_sum, has_sum := ag_find_el(cv_cards.elements, ID_SUG_CARD_SUMMARY_BASE)
+	sug_act, has_act := ag_find_el(cv_cards.elements, ID_SUG_CARD_ACTION_BASE)
+	sug_acc, has_acc := ag_find_el(cv_cards.elements, ID_SUG_CARD_ACCEPT_BTN_BASE)
+	testing.expect(t, has_sum && has_act && has_acc)
+	testing.expect(t, !ag_rects_overlap(sug_sum.bounds, sug_act.bounds), "suggestion summary and action must not overlap")
+	testing.expect(t, !ag_rects_overlap(sug_act.bounds, sug_acc.bounds), "suggestion action and Do it button must not overlap")
+
+	// Guard: compute_channel_agent_cards_height returns 0 when available height cannot fit a card
+	testing.expect_value(t, compute_channel_agent_cards_height(app, "ch1", 600, 60), f32(0))
+
+	// 2. Audit .Spawn_Agent, .Agent_Profile, .Agent_Settings across default (820px) and short (560px) windows
+	heights := [2]f32{820, 560}
+	for wh in heights {
+		app.hdr.test_win_w = 1280
+		app.hdr.test_win_h = wh
+
+		// Spawn_Agent with minted token card visible
+		open_spawn_agent_panel(app)
+		sync.mutex_lock(&app.job_mu)
+		app.minted_agent_token = "awen_agt_test_token_123456"
+		app.minted_agent_handle = "scout"
+		_ = copy(app.agents.spawn_joined_summary[:], "Joined: #general, #ops")
+		sync.mutex_unlock(&app.job_mu)
+		cv_sp := build_canvas(app)
+		ag_audit_canvas(t, app, cv_sp.elements, "spawn_agent_with_token", 0, 1280)
+		sp_btn, has_sp := ag_find_el(cv_sp.elements, ID_AGENT_SPAWN_BTN)
+		testing.expect(t, has_sp)
+		testing.expectf(t, sp_btn.bounds.y + sp_btn.bounds.height <= wh, "Spawn Agent button overflows %.0fpx window (bottom=%.1f)", wh, sp_btn.bounds.y + sp_btn.bounds.height)
+
+		// Agent_Profile
+		open_agent_profile_panel(app, "ag1")
+		cv_pr := build_canvas(app)
+		ag_audit_canvas(t, app, cv_pr.elements, "agent_profile", 0, 1280)
+
+		// Agent_Settings -> Profile (normal and with revoke confirmation expanded)
+		open_agent_settings_panel(app, "ag1", .Profile)
+		for rev_open in ([2]bool{false, true}) {
+			app.agents.settings_confirm_rev = rev_open
+			cv_set := build_canvas(app)
+			ag_audit_canvas(t, app, cv_set.elements, "agent_settings_profile", 0, 1280)
+			bud_el, has_bud := ag_find_el(cv_set.elements, ID_AG_SET_BUDGET_FLD)
+			sav_el, has_sav := ag_find_el(cv_set.elements, ID_AG_SET_SAVE_BTN)
+			testing.expect(t, has_bud && has_sav)
+			testing.expectf(t, !ag_rects_overlap(bud_el.bounds, sav_el.bounds), "Save Profile overlaps Budget field at h=%.0f rev=%v", wh, rev_open)
+			testing.expectf(t, sav_el.bounds.y + sav_el.bounds.height <= wh, "Save Profile overflows %.0fpx window", wh)
+		}
+		app.agents.settings_confirm_rev = false
+
+		// Agent_Settings -> Tools
+		app.agents.settings_tab = .Tools
+		cv_tl := build_canvas(app)
+		ag_audit_canvas(t, app, cv_tl.elements, "agent_settings_tools", 0, 1280)
+
+		// Agent_Settings -> Automations
+		app.agents.settings_tab = .Automations
+		app.agents.auto_form_open = true
+		cv_au := build_canvas(app)
+		ag_audit_canvas(t, app, cv_au.elements, "agent_settings_automations", 0, 1280)
+	}
+	app.hdr.test_win_w = 0
+	app.hdr.test_win_h = 0
+}
+
+@(test)
+test_long_instructions_preserved_utf8_safe_unknown_tools_and_reset :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	app := ag_make_test_app()
+	defer ag_destroy_test_app(app)
+
+	// 1. Seed >8 KiB instructions containing multi-byte UTF-8 runes crossing the 8192-byte boundary
+	//    AND an unknown future tool alongside known tools.
+	b := strings.builder_make(0, 9000, context.temp_allocator)
+	for _ in 0 ..< 2200 {
+		strings.write_string(&b, "🚀") // 4 bytes each -> 8800 bytes total
+	}
+	long_instr := strings.to_string(b)
+	custom_tools := []string{"read_messages", "read_sync_transcript", "future_super_tool"}
+	client.state_set_agent_profile(&app.client_state, protocol.Agent_Profile{
+		actor_id      = "ag1",
+		workspace_id  = "ws1",
+		instructions  = long_instr,
+		autonomy      = "suggest",
+		send_mode     = "draft",
+		runtime       = "hosted",
+		enabled       = true,
+		allowed_tools = custom_tools,
+		updated_at    = 99,
+	})
+
+	open_agent_settings_panel(app, "ag1", .Profile)
+	testing.expect(t, app.agents.set_instr_truncated, "expected set_instr_truncated for >8 KiB instructions")
+	testing.expect(t, !app.agents.set_instr_dirty, "instructions must not be marked dirty on load")
+	testing.expect(t, utf8.valid_string(app.agents.set_instr_text), "truncated instructions must remain valid UTF-8")
+	testing.expect_value(t, app.agents.set_extra_tool_count, 1)
+
+	// Saving autonomy without editing instructions MUST set flag=false (does NOT clobber server instructions)
+	testing.expect(t, on_handle(app, ID_AG_SET_AUTO_ACT, .Activate))
+	jobs_n := len(app.jobs)
+	testing.expect(t, on_handle(app, ID_AG_SET_SAVE_BTN, .Activate))
+	testing.expect_value(t, len(app.jobs), jobs_n + 1)
+	testing.expect_value(t, app.jobs[jobs_n].kind, Net_Job_Kind.Update_Agent_Profile)
+	testing.expect(t, !app.jobs[jobs_n].flag, "saving non-instruction fields must NOT send has_instructions=true")
+
+	// Committing identical text still keeps dirty=false
+	testing.expect(t, on_text_commit(app, ID_AG_SET_INSTR_FLD, app.agents.set_instr_text))
+	testing.expect(t, !app.agents.set_instr_dirty)
+
+	// Explicitly editing instructions sets dirty=true -> Save sends flag=true
+	testing.expect(t, on_text_commit(app, ID_AG_SET_INSTR_FLD, "Concise new instructions"))
+	testing.expect(t, app.agents.set_instr_dirty)
+	jobs_n = len(app.jobs)
+	testing.expect(t, on_handle(app, ID_AG_SET_SAVE_BTN, .Activate))
+	testing.expect(t, app.jobs[jobs_n].flag, "explicit instruction edit must send has_instructions=true")
+	testing.expect_value(t, app.jobs[jobs_n].str2, "Concise new instructions")
+
+	// 2. Saving allowed tools preserves unknown future tools alongside toggled known tools
+	testing.expect(t, on_handle(app, ID_AG_SET_TAB_TOOLS, .Activate))
+	testing.expect(t, on_handle(app, ID_AG_SET_TOOL_BTN_BASE + 10, .Activate)) // toggle post_message on
+	jobs_n = len(app.jobs)
+	testing.expect(t, on_handle(app, ID_AG_SET_TOOLS_SAVE_BTN, .Activate))
+	testing.expect(t, strings.contains(app.jobs[jobs_n].str2, "read_messages"))
+	testing.expect(t, strings.contains(app.jobs[jobs_n].str2, "read_sync_transcript"))
+	testing.expect(t, strings.contains(app.jobs[jobs_n].str2, "post_message"))
+	testing.expect(t, strings.contains(app.jobs[jobs_n].str2, "future_super_tool"))
+
+	// 3. Escape dismisses settings_confirm_rev and auto_form_open
+	app.agents.settings_confirm_rev = true
+	testing.expect(t, on_key(app, .Escape, {}, false))
+	testing.expect(t, !app.agents.settings_confirm_rev)
+
+	app.agents.auto_form_open = true
+	testing.expect(t, on_key(app, .Escape, {}, false))
+	testing.expect(t, !app.agents.auto_form_open)
+
+	// 4. submit_spawn_agent_full returns false on invalid/empty handle (preserves field on Enter)
+	open_spawn_agent_panel(app)
+	app.agent_handle_text = ""
+	testing.expect(t, !submit_spawn_agent_full(app))
+
+	// 5. Worker-safe reset flag drains cleanly on next build_canvas
+	app.agents.profile_actor_id = "ag1"
+	request_agents_ui_reset_for_workspace(app)
+	testing.expect(t, app.agents.reset_pending)
+	_ = build_canvas(app)
+	testing.expect(t, !app.agents.reset_pending)
+	testing.expect_value(t, app.agents.profile_actor_id, "")
 }

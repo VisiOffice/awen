@@ -532,7 +532,7 @@ Msg_Row_Buf :: struct {
 	initials_buf:   [4]u8,
 	author_buf:     [96]u8,
 	author_span:    [1]dagda.Text_Style_Span,
-	meta_buf:       [96]u8,
+	meta_buf:       [160]u8,
 	body_buf:       [MAX_MSG_BODY_BUF]u8,
 	unfurl_site:    [64]u8,
 	unfurl_title:   [140]u8,

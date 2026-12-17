@@ -14,10 +14,42 @@ import "awen:protocol"
 @(private = "file")
 ap_copy_into :: proc(dst: []u8, src: string) -> string {
 	n := min(len(src), len(dst))
+	if n < len(src) {
+		for n > 0 && (src[n] & 0xC0) == 0x80 {
+			n -= 1
+		}
+	}
 	if n > 0 {
 		copy(dst[:n], src[:n])
 	}
 	return string(dst[:n])
+}
+
+@(private = "file")
+ap_canonical_autonomy :: proc(s: string) -> string {
+	switch s {
+	case "suggest":
+		return "suggest"
+	case "act":
+		return "act"
+	}
+	return "on_request"
+}
+
+@(private = "file")
+ap_canonical_send_mode :: proc(s: string) -> string {
+	if s == "direct" {
+		return "direct"
+	}
+	return "draft"
+}
+
+@(private = "file")
+ap_canonical_runtime :: proc(s: string) -> string {
+	if s == "external" {
+		return "external"
+	}
+	return "hosted"
 }
 
 // Returns true when `me` is allowed to manage `agent` (human workspace owner/admin OR the agent's owner).
@@ -55,7 +87,10 @@ open_spawn_agent_panel :: proc(app: ^Desktop_App) {
 	app.agents.spawn_autonomy = "on_request"
 	app.agents.spawn_send_mode = "draft"
 	app.agents.spawn_instr_text = ap_copy_into(app.agents.spawn_instr_buf[:], "")
+	app.agents.spawn_joined_ui_buf = {}
+	sync.mutex_lock(&app.job_mu)
 	app.agents.spawn_joined_summary = {}
+	sync.mutex_unlock(&app.job_mu)
 
 	// Populate selectable public/private channels and default-select active channel (or #general).
 	app.agents.spawn_ch_count = 0
@@ -122,7 +157,7 @@ sync_agent_settings_form_from_state :: proc(app: ^Desktop_App, force := false) {
 	has_prof := false
 	sync.mutex_lock(&app.client_state.mu)
 	if p, ok := app.client_state.agent_profiles_by_id[aid]; ok {
-		prof = p
+		prof = client.clone_agent_profile(p, context.temp_allocator)
 		has_prof = true
 	}
 	sync.mutex_unlock(&app.client_state.mu)
@@ -132,13 +167,17 @@ sync_agent_settings_form_from_state :: proc(app: ^Desktop_App, force := false) {
 	}
 	app.agents.settings_synced_id = ap_copy_into(app.agents.settings_synced_buf[:], aid)
 	app.agents.settings_synced_upd = prof.updated_at if has_prof else 0
+	app.agents.set_instr_dirty = false
+	app.agents.set_instr_truncated = false
+	app.agents.set_extra_tool_count = 0
 
 	if has_prof {
+		app.agents.set_instr_truncated = len(prof.instructions) > len(app.agents.set_instr_buf)
 		app.agents.set_instr_text = ap_copy_into(app.agents.set_instr_buf[:], prof.instructions)
 		app.agents.set_model_text = ap_copy_into(app.agents.set_model_buf[:], prof.model)
-		app.agents.set_autonomy = prof.autonomy != "" ? prof.autonomy : "on_request"
-		app.agents.set_send_mode = prof.send_mode != "" ? prof.send_mode : "draft"
-		app.agents.set_runtime = prof.runtime != "" ? prof.runtime : "hosted"
+		app.agents.set_autonomy = ap_canonical_autonomy(prof.autonomy)
+		app.agents.set_send_mode = ap_canonical_send_mode(prof.send_mode)
+		app.agents.set_runtime = ap_canonical_runtime(prof.runtime)
 		if b, has_b := prof.daily_turn_budget.?; has_b {
 			app.agents.set_budget_text = fmt.bprintf(app.agents.set_budget_buf[:], "%d", b)
 		} else {
@@ -155,6 +194,25 @@ sync_agent_settings_form_from_state :: proc(app: ^Desktop_App, force := false) {
 					}
 				}
 				app.agents.set_tool_flags[i] = found
+			}
+			// Preserve any future/unknown server tools not in AGENT_TOOL_OPTIONS so saving never strips them.
+			for ct in custom {
+				if ct == "" {
+					continue
+				}
+				known := false
+				for opt in client.AGENT_TOOL_OPTIONS {
+					if ct == opt.id {
+						known = true
+						break
+					}
+				}
+				if !known && app.agents.set_extra_tool_count < MAX_UNKNOWN_AGENT_TOOLS {
+					slot := app.agents.set_extra_tool_count
+					copied := ap_copy_into(app.agents.set_extra_tools[slot][:], ct)
+					app.agents.set_extra_tool_lens[slot] = len(copied)
+					app.agents.set_extra_tool_count += 1
+				}
 			}
 		} else {
 			app.agents.set_use_def_tools = true
@@ -195,35 +253,36 @@ build_spawn_agent_panel :: proc(app: ^Desktop_App, c: ^Builder_Cursor, x, y, w, 
 	minted_hdl := strings.clone(app.minted_agent_handle, context.temp_allocator)
 	minted_copied := app.minted_token_copied
 	spawning := app.agent_spawning
+	raw_joined := strings.trim_right(string(app.agents.spawn_joined_summary[:]), "\x00")
+	joined_s := ap_copy_into(app.agents.spawn_joined_ui_buf[:], raw_joined)
 	sync.mutex_unlock(&app.job_mu)
 
 	// One-time minted bearer token display card (preserved after spawning!).
 	if minted_tok != "" {
-		joined_s := strings.trim_right(string(app.agents.spawn_joined_summary[:]), "\x00")
-		card_h: f32 = joined_s != "" ? 152 : 132
+		card_h: f32 = joined_s != "" ? 148 : 128
 		add_rect(app, c, ID_AGENT_TOK_CARD, "spawn.token_card", {x + pad, cur_y, iw, card_h}, t.accent_soft, t.accent, 1, 9)
 		tok_title := fmt.bprintf(app.minted_token_title_buf[:], "Agent Token · @%s", minted_hdl)
-		add_label(app, c, ID_AGENT_TOK_TITLE, "spawn.token_title", tok_title, {x + pad + cpad, cur_y + 9, ciw, 18}, {
+		add_label(app, c, ID_AGENT_TOK_TITLE, "spawn.token_title", tok_title, {x + pad + cpad, cur_y + 8, ciw, 18}, {
 			box = .None, color = t.text_primary, font_size = 12, align = .Left, valign = .Middle, inset = 0,
 		})
-		add_label(app, c, ID_AGENT_TOK_SUB, "spawn.token_sub", "Save this bearer token — shown only once.", {x + pad + cpad, cur_y + 27, ciw, 16}, {
+		add_label(app, c, ID_AGENT_TOK_SUB, "spawn.token_sub", "Save this bearer token — shown only once.", {x + pad + cpad, cur_y + 26, ciw, 16}, {
 			box = .None, color = t.text_secondary, font_size = 11, align = .Left, valign = .Middle, inset = 0,
 		})
 		tok_prev := format_token_preview(app.minted_token_preview_buf[:], minted_tok)
-		add_rect(app, c, ID_AGENT_TOK_BOX, "spawn.token_box", {x + pad + cpad, cur_y + 47, ciw, 28}, t.bg_surface, t.border, 1, 6)
-		add_label(app, c, ID_AGENT_TOK_VAL, "spawn.token_value", tok_prev, {x + pad + cpad + 8, cur_y + 48, ciw - 16, 26}, {
+		add_rect(app, c, ID_AGENT_TOK_BOX, "spawn.token_box", {x + pad + cpad, cur_y + 45, ciw, 28}, t.bg_surface, t.border, 1, 6)
+		add_label(app, c, ID_AGENT_TOK_VAL, "spawn.token_value", tok_prev, {x + pad + cpad + 8, cur_y + 46, ciw - 16, 26}, {
 			box = .None, color = t.code_fg, font_size = 12, align = .Left, valign = .Middle, inset = 0,
 		})
 		if c.sel_n < MAX_SELECTABLE {
 			app.selectable_targets[c.sel_n] = ID_AGENT_TOK_VAL
 			c.sel_n += 1
 		}
-		btn_y := cur_y + 82
+		btn_y := cur_y + 80
 		if joined_s != "" {
-			add_label(app, c, ID_SPAWN_JOINED_LBL, "spawn.joined_channels", joined_s, {x + pad + cpad, cur_y + 80, ciw, 18}, {
+			add_label(app, c, ID_SPAWN_JOINED_LBL, "spawn.joined_channels", joined_s, {x + pad + cpad, cur_y + 78, ciw, 18}, {
 				box = .None, color = t.online_green, font_size = 11, align = .Left, valign = .Middle, inset = 0,
 			})
-			btn_y = cur_y + 104
+			btn_y = cur_y + 100
 		}
 		dismiss_w: f32 = 76
 		copy_w := ciw - dismiss_w - 8
@@ -233,44 +292,57 @@ build_spawn_agent_panel :: proc(app: ^Desktop_App, c: ^Builder_Cursor, x, y, w, 
 		add_button(app, c, ID_AGENT_TOK_DISMISS, "spawn.token_dismiss", "Dismiss", {x + pad + cpad + copy_w + 8, btn_y, dismiss_w, 30}, {
 			fill = t.bg_surface, hover = t.bg_hover, border = t.border, text = t.text_secondary, corner_radius = 7, font_size = 12,
 		})
-		cur_y += card_h + 12
+		cur_y += card_h + 10
 	}
 
-	// Main Spawn Agent Form Card
-	avail_h := max(y + h - cur_y - 12, 340)
+	// Main Spawn Agent Form Card (always clamped inside panel bounds so Submit stays visible on shorter windows).
+	avail_h := max(y + h - cur_y - 10, 200)
+	if y + h - cur_y - 10 > 0 {
+		avail_h = y + h - cur_y - 10
+	}
+	compact := avail_h < 390
+	lbl_h: f32 = 14 if compact else 16
+	lbl_step: f32 = 15 if compact else 18
+	fld_h: f32 = 26 if compact else 32
+	btn_h: f32 = 24 if compact else 28
+	row_gap: f32 = 4 if compact else 8
+	submit_h: f32 = 30 if compact else 36
+	instr_h: f32 = clamp(avail_h - 236, 30, 56) if compact else 60
+
 	add_rect(app, c, ID_AGENT_FORM_CARD, "spawn.card", {x + pad, cur_y, iw, avail_h}, t.bg_card, t.border, 1, 9)
-	fy := cur_y + 10
+	fy := cur_y + (8 if compact else 10)
+	btn_bottom_y := cur_y + avail_h - submit_h - 8
 
 	// Handle + Display Name side-by-side
 	half_w := math.floor((ciw - 8) / 2)
-	add_label(app, c, ID_AGENT_HANDLE_LBL, "spawn.handle_lbl", "Handle", {x + pad + cpad, fy, half_w, 16}, {
+	add_label(app, c, ID_AGENT_HANDLE_LBL, "spawn.handle_lbl", "Handle", {x + pad + cpad, fy, half_w, lbl_h}, {
 		box = .None, color = t.text_secondary, font_size = 11, align = .Left, valign = .Middle, inset = 0,
 	})
-	add_label(app, c, ID_AGENT_NAME_LBL, "spawn.name_lbl", "Display Name", {x + pad + cpad + half_w + 8, fy, ciw - half_w - 8, 16}, {
+	add_label(app, c, ID_AGENT_NAME_LBL, "spawn.name_lbl", "Display Name", {x + pad + cpad + half_w + 8, fy, ciw - half_w - 8, lbl_h}, {
 		box = .None, color = t.text_secondary, font_size = 11, align = .Left, valign = .Middle, inset = 0,
 	})
-	fy += 18
-	add_el(app, c, {info = {id = ID_AGENT_HANDLE_FLD, role = "spawn.handle_input"}, kind = .Label, text = app.agent_handle_text, bounds = {x + pad + cpad, fy, half_w, 32}})
-	add_el(app, c, {info = {id = ID_AGENT_NAME_FLD, role = "spawn.name_input"}, kind = .Label, text = app.agent_name_text, bounds = {x + pad + cpad + half_w + 8, fy, ciw - half_w - 8, 32}})
-	fy += 40
+	fy += lbl_step
+	add_el(app, c, {info = {id = ID_AGENT_HANDLE_FLD, role = "spawn.handle_input"}, kind = .Label, text = app.agent_handle_text, bounds = {x + pad + cpad, fy, half_w, fld_h}})
+	add_el(app, c, {info = {id = ID_AGENT_NAME_FLD, role = "spawn.name_input"}, kind = .Label, text = app.agent_name_text, bounds = {x + pad + cpad + half_w + 8, fy, ciw - half_w - 8, fld_h}})
+	fy += fld_h + row_gap
 
 	// Role / Instructions
-	add_label(app, c, ID_SPAWN_INSTR_LBL, "spawn.instr_lbl", "Role & Instructions", {x + pad + cpad, fy, ciw, 16}, {
+	add_label(app, c, ID_SPAWN_INSTR_LBL, "spawn.instr_lbl", "Role & Instructions", {x + pad + cpad, fy, ciw, lbl_h}, {
 		box = .None, color = t.text_secondary, font_size = 11, align = .Left, valign = .Middle, inset = 0,
 	})
-	fy += 18
-	add_el(app, c, {info = {id = ID_SPAWN_INSTR_FLD, role = "spawn.instr_input"}, kind = .Label, text = app.agents.spawn_instr_text, bounds = {x + pad + cpad, fy, ciw, 60}})
+	fy += lbl_step
+	add_el(app, c, {info = {id = ID_SPAWN_INSTR_FLD, role = "spawn.instr_input"}, kind = .Label, text = app.agents.spawn_instr_text, bounds = {x + pad + cpad, fy, ciw, instr_h}})
 	if c.wrap_n < MAX_WRAP {
 		app.wrap_targets[c.wrap_n] = ID_SPAWN_INSTR_FLD
 		c.wrap_n += 1
 	}
-	fy += 68
+	fy += instr_h + row_gap
 
 	// Autonomy selector: Only when asked / Suggest / Act
-	add_label(app, c, ID_SPAWN_AUTO_LBL, "spawn.autonomy_lbl", "Autonomy", {x + pad + cpad, fy, ciw, 16}, {
+	add_label(app, c, ID_SPAWN_AUTO_LBL, "spawn.autonomy_lbl", "Autonomy", {x + pad + cpad, fy, ciw, lbl_h}, {
 		box = .None, color = t.text_secondary, font_size = 11, align = .Left, valign = .Middle, inset = 0,
 	})
-	fy += 18
+	fy += lbl_step
 	ag_gap: f32 = 4
 	w_ask := math.floor(ciw * 0.44)
 	w_sug := math.floor((ciw - w_ask - ag_gap * 2) * 0.55)
@@ -278,69 +350,70 @@ build_spawn_agent_panel :: proc(app: ^Desktop_App, c: ^Builder_Cursor, x, y, w, 
 	ask_sel := app.agents.spawn_autonomy == "on_request" || app.agents.spawn_autonomy == ""
 	sug_sel := app.agents.spawn_autonomy == "suggest"
 	act_sel := app.agents.spawn_autonomy == "act"
-	add_button(app, c, ID_SPAWN_AUTO_ASK_BTN, "spawn.auto_ask", "Only when asked", {x + pad + cpad, fy, w_ask, 28}, {
+	add_button(app, c, ID_SPAWN_AUTO_ASK_BTN, "spawn.auto_ask", "Only when asked", {x + pad + cpad, fy, w_ask, btn_h}, {
 		fill = ask_sel ? t.accent_soft : t.bg_surface, hover = t.bg_hover, border = ask_sel ? t.accent : t.border, text = ask_sel ? t.text_primary : t.text_secondary, corner_radius = 6, font_size = 11,
 	})
-	add_button(app, c, ID_SPAWN_AUTO_SUG_BTN, "spawn.auto_suggest", "Suggest", {x + pad + cpad + w_ask + ag_gap, fy, w_sug, 28}, {
+	add_button(app, c, ID_SPAWN_AUTO_SUG_BTN, "spawn.auto_suggest", "Suggest", {x + pad + cpad + w_ask + ag_gap, fy, w_sug, btn_h}, {
 		fill = sug_sel ? t.accent_soft : t.bg_surface, hover = t.bg_hover, border = sug_sel ? t.accent : t.border, text = sug_sel ? t.text_primary : t.text_secondary, corner_radius = 6, font_size = 11,
 	})
-	add_button(app, c, ID_SPAWN_AUTO_ACT_BTN, "spawn.auto_act", "Act", {x + pad + cpad + w_ask + w_sug + ag_gap * 2, fy, w_act, 28}, {
+	add_button(app, c, ID_SPAWN_AUTO_ACT_BTN, "spawn.auto_act", "Act", {x + pad + cpad + w_ask + w_sug + ag_gap * 2, fy, w_act, btn_h}, {
 		fill = act_sel ? t.accent_soft : t.bg_surface, hover = t.bg_hover, border = act_sel ? t.accent : t.border, text = act_sel ? t.text_primary : t.text_secondary, corner_radius = 6, font_size = 11,
 	})
-	fy += 36
+	fy += btn_h + row_gap
 
 	// Send Mode selector: Draft for approval / Post directly
-	add_label(app, c, ID_SPAWN_SEND_LBL, "spawn.send_lbl", "Send Mode", {x + pad + cpad, fy, ciw, 16}, {
+	add_label(app, c, ID_SPAWN_SEND_LBL, "spawn.send_lbl", "Send Mode", {x + pad + cpad, fy, ciw, lbl_h}, {
 		box = .None, color = t.text_secondary, font_size = 11, align = .Left, valign = .Middle, inset = 0,
 	})
-	fy += 18
+	fy += lbl_step
 	draft_sel := app.agents.spawn_send_mode != "direct"
 	direct_sel := app.agents.spawn_send_mode == "direct"
-	add_button(app, c, ID_SPAWN_SEND_DRAFT_BTN, "spawn.send_draft", "Draft for approval", {x + pad + cpad, fy, half_w, 28}, {
+	add_button(app, c, ID_SPAWN_SEND_DRAFT_BTN, "spawn.send_draft", "Draft for approval", {x + pad + cpad, fy, half_w, btn_h}, {
 		fill = draft_sel ? t.accent_soft : t.bg_surface, hover = t.bg_hover, border = draft_sel ? t.accent : t.border, text = draft_sel ? t.text_primary : t.text_secondary, corner_radius = 6, font_size = 11,
 	})
-	add_button(app, c, ID_SPAWN_SEND_DIRECT_BTN, "spawn.send_direct", "Post directly", {x + pad + cpad + half_w + 8, fy, ciw - half_w - 8, 28}, {
+	add_button(app, c, ID_SPAWN_SEND_DIRECT_BTN, "spawn.send_direct", "Post directly", {x + pad + cpad + half_w + 8, fy, ciw - half_w - 8, btn_h}, {
 		fill = direct_sel ? t.accent_soft : t.bg_surface, hover = t.bg_hover, border = direct_sel ? t.accent : t.border, text = direct_sel ? t.text_primary : t.text_secondary, corner_radius = 6, font_size = 11,
 	})
-	fy += 36
+	fy += btn_h + row_gap
 
-	// Channels to join (2-column toggle chips)
-	add_label(app, c, ID_SPAWN_CH_LBL, "spawn.channels_lbl", "Channels to Join", {x + pad + cpad, fy, ciw, 16}, {
-		box = .None, color = t.text_secondary, font_size = 11, align = .Left, valign = .Middle, inset = 0,
-	})
-	fy += 18
-
-	btn_bottom_y := cur_y + avail_h - 46
-	sync.mutex_lock(&app.client_state.mu)
-	ch_names := make(map[string]string, len(app.client_state.channels) + 1, context.temp_allocator)
-	for ch in app.client_state.channels {
-		ch_names[ch.id] = strings.clone(ch.name, context.temp_allocator)
-	}
-	sync.mutex_unlock(&app.client_state.mu)
-
-	col_w := math.floor((ciw - 6) / 2)
-	for i in 0 ..< app.agents.spawn_ch_count {
-		row := i / 2
-		col := i % 2
-		cy := fy + f32(row) * 30
-		if cy + 26 > btn_bottom_y - 6 {
-			break
-		}
-		cid := string(app.agents.spawn_ch_ids[i][:app.agents.spawn_ch_lens[i]])
-		cname := ch_names[cid]
-		if cname == "" {
-			cname = cid
-		}
-		sel := app.agents.spawn_ch_selected[i]
-		lbl := fmt.bprintf(app.agents.spawn_ch_labels[i][:], "%s#%s", sel ? "✓ " : "", truncate_preview(cname, 15))
-		cx := x + pad + cpad + f32(col) * (col_w + 6)
-		add_button(app, c, ID_SPAWN_CH_BTN_BASE + dagda.Object_Id(i), "spawn.channel_toggle", lbl, {cx, cy, col_w, 26}, {
-			fill = sel ? t.accent_soft : t.bg_surface, hover = t.bg_hover, border = sel ? t.accent : t.border, text = sel ? t.text_primary : t.text_secondary, corner_radius = 6, font_size = 11, align = .Left, inset = 8,
+	// Channels to join (2-column toggle chips; only rendered when vertical space fits cleanly above Submit).
+	if fy + lbl_step + 26 <= btn_bottom_y - 4 {
+		add_label(app, c, ID_SPAWN_CH_LBL, "spawn.channels_lbl", "Channels to Join", {x + pad + cpad, fy, ciw, lbl_h}, {
+			box = .None, color = t.text_secondary, font_size = 11, align = .Left, valign = .Middle, inset = 0,
 		})
+		fy += lbl_step
+
+		sync.mutex_lock(&app.client_state.mu)
+		ch_names := make(map[string]string, len(app.client_state.channels) + 1, context.temp_allocator)
+		for ch in app.client_state.channels {
+			ch_names[strings.clone(ch.id, context.temp_allocator)] = strings.clone(ch.name, context.temp_allocator)
+		}
+		sync.mutex_unlock(&app.client_state.mu)
+
+		col_w := math.floor((ciw - 6) / 2)
+		for i in 0 ..< app.agents.spawn_ch_count {
+			row := i / 2
+			col := i % 2
+			cy := fy + f32(row) * 30
+			if cy + 26 > btn_bottom_y - 6 {
+				break
+			}
+			cid := string(app.agents.spawn_ch_ids[i][:app.agents.spawn_ch_lens[i]])
+			cname := ch_names[cid]
+			if cname == "" {
+				cname = cid
+			}
+			sel := app.agents.spawn_ch_selected[i]
+			lbl := fmt.bprintf(app.agents.spawn_ch_labels[i][:], "%s#%s", sel ? "✓ " : "", truncate_preview(cname, 15))
+			cx := x + pad + cpad + f32(col) * (col_w + 6)
+			add_button(app, c, ID_SPAWN_CH_BTN_BASE + dagda.Object_Id(i), "spawn.channel_toggle", lbl, {cx, cy, col_w, 26}, {
+				fill = sel ? t.accent_soft : t.bg_surface, hover = t.bg_hover, border = sel ? t.accent : t.border, text = sel ? t.text_primary : t.text_secondary, corner_radius = 6, font_size = 11, align = .Left, inset = 8,
+			})
+		}
 	}
 
-	// Submit button pinned to bottom of card
-	add_button(app, c, ID_AGENT_SPAWN_BTN, "spawn.submit", spawning ? "Spawning…" : "Spawn Agent", {x + pad + cpad, btn_bottom_y, ciw, 36}, {
+	// Submit button pinned inside the bottom of the card.
+	add_button(app, c, ID_AGENT_SPAWN_BTN, "spawn.submit", spawning ? "Spawning…" : "Spawn Agent", {x + pad + cpad, btn_bottom_y, ciw, submit_h}, {
 		fill = t.accent, hover = t.accent_hover, border = t.accent, text = {255, 255, 255, 255}, corner_radius = 7, font_size = 13,
 	})
 }
@@ -351,14 +424,14 @@ submit_spawn_agent_full :: proc(app: ^Desktop_App) -> bool {
 	sync.mutex_unlock(&app.client_state.mu)
 	if !is_human {
 		set_status_banner(app, "Only human workspace members can spawn AI agents")
-		return true
+		return false
 	}
 
 	raw_handle := strings.trim_left(strings.trim_space(app.agent_handle_text), "@")
 	handle, _, ok := client.parse_agent_args(raw_handle, context.temp_allocator)
 	if !ok || handle == "" {
 		set_status_banner(app, "Enter a valid agent handle (e.g. scout)")
-		return true
+		return false
 	}
 	display := strings.trim_space(app.agent_name_text)
 	if display == "" {
@@ -417,15 +490,17 @@ build_agent_profile_panel :: proc(app: ^Desktop_App, c: ^Builder_Cursor, x, y, w
 		return
 	}
 
-	// Snapshot agent, profile, owner, live status, and management permissions.
-	agent: protocol.Actor
+	// Snapshot agent, profile, owner, live status, and management permissions
+	// (clone all borrowed strings into context.temp_allocator BEFORE unlocking client_state.mu).
+	dname := aid
+	hdl := aid
 	found_agent := false
+	is_revoked := false
 	prof: protocol.Agent_Profile
 	has_prof := false
 	owner_name := "—"
 	client_name := ""
 	is_paused := false
-	live_status: protocol.Agent_Status
 	has_live := false
 	can_manage := false
 	live_line := ""
@@ -440,6 +515,7 @@ build_agent_profile_panel :: proc(app: ^Desktop_App, c: ^Builder_Cursor, x, y, w
 			break
 		}
 	}
+	agent: protocol.Actor
 	for a in app.client_state.actors {
 		if a.id == aid {
 			agent = a
@@ -447,18 +523,25 @@ build_agent_profile_panel :: proc(app: ^Desktop_App, c: ^Builder_Cursor, x, y, w
 			break
 		}
 	}
-	if found_agent && agent.owner_actor_id != "" {
-		owner_name = agent.owner_actor_id
-		for a in app.client_state.actors {
-			if a.id == agent.owner_actor_id {
-				d := a.display_name if a.display_name != "" else a.handle
-				owner_name = fmt.tprintf("%s (@%s)", d, a.handle)
-				break
+	if found_agent {
+		raw_d := agent.display_name if agent.display_name != "" else (agent.handle if agent.handle != "" else aid)
+		dname = strings.clone(raw_d, context.temp_allocator)
+		raw_h := agent.handle if agent.handle != "" else aid
+		hdl = strings.clone(raw_h, context.temp_allocator)
+		is_revoked = agent.status == "revoked"
+		if agent.owner_actor_id != "" {
+			owner_name = strings.clone(agent.owner_actor_id, context.temp_allocator)
+			for a in app.client_state.actors {
+				if a.id == agent.owner_actor_id {
+					d := a.display_name if a.display_name != "" else a.handle
+					owner_name = fmt.tprintf("%s (@%s)", d, a.handle)
+					break
+				}
 			}
 		}
 	}
 	if p, ok := app.client_state.agent_profiles_by_id[aid]; ok {
-		prof = p
+		prof = client.clone_agent_profile(p, context.temp_allocator)
 		has_prof = true
 	}
 	if cn, ok := app.client_state.agent_clients_by_id[aid]; ok && cn != "" {
@@ -466,18 +549,15 @@ build_agent_profile_panel :: proc(app: ^Desktop_App, c: ^Builder_Cursor, x, y, w
 	} else if has_prof && prof.client_name != "" {
 		client_name = strings.clone(prof.client_name, context.temp_allocator)
 	}
-	is_revoked := found_agent && agent.status == "revoked"
 	is_paused = !is_revoked && ((has_prof && !prof.enabled) || app.client_state.paused_agent_ids[aid])
-	live_status, has_live = client.agent_live_status_locked(&app.client_state, aid, "", protocol.now_unix())
+	live_status, live_ok := client.agent_live_status_locked(&app.client_state, aid, "", protocol.now_unix())
+	has_live = live_ok
 	if has_live {
 		tmp_arr := [1]protocol.Agent_Status{live_status}
 		live_line = format_agent_statuses_line(app.agents.prof_banner_buf[:], tmp_arr[:], app.client_state.actors[:], prefs_name_display(app))
 	}
 	can_manage = found_agent && can_manage_agent(me, has_me, cur_ws, agent)
 	sync.mutex_unlock(&app.client_state.mu)
-
-	dname := agent.display_name if (found_agent && agent.display_name != "") else (agent.handle if found_agent else aid)
-	hdl := agent.handle if (found_agent && agent.handle != "") else aid
 
 	// Header Card
 	hdr_h: f32 = 72
@@ -581,7 +661,7 @@ build_agent_profile_panel :: proc(app: ^Desktop_App, c: ^Builder_Cursor, x, y, w
 	cur_y += instr_h + 12
 
 	// Allowed tools summary
-	if cur_y + 72 <= footer_y {
+	if cur_y + 76 <= footer_y {
 		tools := client.effective_agent_allowed_tools(prof, context.temp_allocator)
 		using_def := !has_prof || prof.allowed_tools == nil
 		tools_hdr := fmt.bprintf(app.agents.prof_tools_hdr_buf[:], "ALLOWED TOOLS · %s", using_def ? "Safe defaults" : (len(tools) == 0 ? "All denied" : fmt.tprintf("Custom (%d)", len(tools))))
@@ -591,7 +671,7 @@ build_agent_profile_panel :: proc(app: ^Desktop_App, c: ^Builder_Cursor, x, y, w
 		cur_y += 20
 		tools_list := strings.join(tools, ", ", context.temp_allocator) if len(tools) > 0 else "No tools enabled."
 		tools_s := fmt.bprintf(app.agents.prof_tools_buf[:], "%s", truncate_preview(tools_list, 220))
-		th := max(footer_y - cur_y - 10, 44)
+		th := max(footer_y - cur_y - 12, 40)
 		add_rect(app, c, ID_AG_PROF_TOOLS_CARD, "agent_profile.tools_card", {x + pad, cur_y, iw, th}, t.bg_card, t.border, 1, 8)
 		add_label(app, c, ID_AG_PROF_TOOLS_BODY, "agent_profile.tools_body", tools_s, {x + pad + cpad - 16, cur_y + 8 - 12, ciw + 32, th + 12}, {
 			box = .None, color = t.code_fg, font_size = 11, align = .Left, valign = .Top, inset = 0,
@@ -635,14 +715,20 @@ build_agent_settings_panel :: proc(app: ^Desktop_App, c: ^Builder_Cursor, x, y, 
 	}
 	sync_agent_settings_form_from_state(app)
 
-	agent: protocol.Actor
-	found_agent := false
+	dname := aid
+	hdl := aid
+	is_revoked := false
 	is_paused := false
 	sync.mutex_lock(&app.client_state.mu)
 	for a in app.client_state.actors {
 		if a.id == aid {
-			agent = a
-			found_agent = true
+			is_revoked = a.status == "revoked"
+			if a.display_name != "" {
+				dname = strings.clone(a.display_name, context.temp_allocator)
+			}
+			if a.handle != "" {
+				hdl = strings.clone(a.handle, context.temp_allocator)
+			}
 			break
 		}
 	}
@@ -652,10 +738,6 @@ build_agent_settings_panel :: proc(app: ^Desktop_App, c: ^Builder_Cursor, x, y, 
 		is_paused = app.client_state.paused_agent_ids[aid]
 	}
 	sync.mutex_unlock(&app.client_state.mu)
-
-	is_revoked := found_agent && agent.status == "revoked"
-	dname := agent.display_name if (found_agent && agent.display_name != "") else aid
-	hdl := agent.handle if (found_agent && agent.handle != "") else aid
 
 	// 1. Agent Header & Pause / Revoke Controls
 	hdr_h: f32 = app.agents.settings_confirm_rev ? 88 : 66
@@ -726,30 +808,46 @@ build_agent_settings_panel :: proc(app: ^Desktop_App, c: ^Builder_Cursor, x, y, 
 build_agent_settings_profile_tab :: proc(app: ^Desktop_App, c: ^Builder_Cursor, x, y, w, bottom_y: f32, is_revoked: bool) {
 	t := app.theme
 	fy := y
+	avail := bottom_y - y
+	compact := avail < 410
+	lbl_h: f32 = 14 if compact else 16
+	lbl_step: f32 = 15 if compact else 18
+	fld_h: f32 = 26 if compact else 32
+	btn_h: f32 = 24 if compact else 28
+	row_gap: f32 = 4 if compact else 8
+	save_h: f32 = 32 if compact else 36
+	// Fixed vertical consumption of all non-instructions rows + Save Profile button.
+	fixed_h := lbl_step * 6 + fld_h * 2 + btn_h * 3 + row_gap * 5 + (save_h + 8)
+	instr_h: f32 = clamp(avail - fixed_h, 30, 64) if compact else 64
 
-	add_label(app, c, ID_AG_SET_INSTR_LBL, "agent_settings.instr_lbl", "Role & Instructions", {x, fy, w, 16}, {
+	sync.mutex_lock(&app.job_mu)
+	saving := app.agents.settings_saving
+	sync.mutex_unlock(&app.job_mu)
+
+	instr_lbl := "Role & Instructions (truncated — edit to replace)" if (app.agents.set_instr_truncated && !app.agents.set_instr_dirty) else "Role & Instructions"
+	add_label(app, c, ID_AG_SET_INSTR_LBL, "agent_settings.instr_lbl", instr_lbl, {x, fy, w, lbl_h}, {
 		box = .None, color = t.text_secondary, font_size = 11, align = .Left, valign = .Middle, inset = 0,
 	})
-	fy += 18
-	add_el(app, c, {info = {id = ID_AG_SET_INSTR_FLD, role = "agent_settings.instr_input"}, kind = .Label, text = app.agents.set_instr_text, bounds = {x, fy, w, 64}})
+	fy += lbl_step
+	add_el(app, c, {info = {id = ID_AG_SET_INSTR_FLD, role = "agent_settings.instr_input"}, kind = .Label, text = app.agents.set_instr_text, bounds = {x, fy, w, instr_h}})
 	if c.wrap_n < MAX_WRAP {
 		app.wrap_targets[c.wrap_n] = ID_AG_SET_INSTR_FLD
 		c.wrap_n += 1
 	}
-	fy += 72
+	fy += instr_h + row_gap
 
-	add_label(app, c, ID_AG_SET_MODEL_LBL, "agent_settings.model_lbl", "Model (blank = workspace default)", {x, fy, w, 16}, {
+	add_label(app, c, ID_AG_SET_MODEL_LBL, "agent_settings.model_lbl", "Model (blank = workspace default)", {x, fy, w, lbl_h}, {
 		box = .None, color = t.text_secondary, font_size = 11, align = .Left, valign = .Middle, inset = 0,
 	})
-	fy += 18
-	add_el(app, c, {info = {id = ID_AG_SET_MODEL_FLD, role = "agent_settings.model_input"}, kind = .Label, text = app.agents.set_model_text, bounds = {x, fy, w, 32}})
-	fy += 40
+	fy += lbl_step
+	add_el(app, c, {info = {id = ID_AG_SET_MODEL_FLD, role = "agent_settings.model_input"}, kind = .Label, text = app.agents.set_model_text, bounds = {x, fy, w, fld_h}})
+	fy += fld_h + row_gap
 
 	// Autonomy
-	add_label(app, c, ID_AG_SET_AUTO_LBL, "agent_settings.auto_lbl", "Autonomy", {x, fy, w, 16}, {
+	add_label(app, c, ID_AG_SET_AUTO_LBL, "agent_settings.auto_lbl", "Autonomy", {x, fy, w, lbl_h}, {
 		box = .None, color = t.text_secondary, font_size = 11, align = .Left, valign = .Middle, inset = 0,
 	})
-	fy += 18
+	fy += lbl_step
 	gap: f32 = 4
 	w_ask := math.floor(w * 0.44)
 	w_sug := math.floor((w - w_ask - gap * 2) * 0.55)
@@ -757,59 +855,59 @@ build_agent_settings_profile_tab :: proc(app: ^Desktop_App, c: ^Builder_Cursor, 
 	ask_sel := app.agents.set_autonomy == "on_request" || app.agents.set_autonomy == ""
 	sug_sel := app.agents.set_autonomy == "suggest"
 	act_sel := app.agents.set_autonomy == "act"
-	add_button(app, c, ID_AG_SET_AUTO_ASK, "agent_settings.auto_ask", "Only when asked", {x, fy, w_ask, 28}, {
+	add_button(app, c, ID_AG_SET_AUTO_ASK, "agent_settings.auto_ask", "Only when asked", {x, fy, w_ask, btn_h}, {
 		fill = ask_sel ? t.accent_soft : t.bg_surface, hover = t.bg_hover, border = ask_sel ? t.accent : t.border, text = ask_sel ? t.text_primary : t.text_secondary, corner_radius = 6, font_size = 11,
 	})
-	add_button(app, c, ID_AG_SET_AUTO_SUG, "agent_settings.auto_suggest", "Suggest", {x + w_ask + gap, fy, w_sug, 28}, {
+	add_button(app, c, ID_AG_SET_AUTO_SUG, "agent_settings.auto_suggest", "Suggest", {x + w_ask + gap, fy, w_sug, btn_h}, {
 		fill = sug_sel ? t.accent_soft : t.bg_surface, hover = t.bg_hover, border = sug_sel ? t.accent : t.border, text = sug_sel ? t.text_primary : t.text_secondary, corner_radius = 6, font_size = 11,
 	})
-	add_button(app, c, ID_AG_SET_AUTO_ACT, "agent_settings.auto_act", "Act", {x + w_ask + w_sug + gap * 2, fy, w_act, 28}, {
+	add_button(app, c, ID_AG_SET_AUTO_ACT, "agent_settings.auto_act", "Act", {x + w_ask + w_sug + gap * 2, fy, w_act, btn_h}, {
 		fill = act_sel ? t.accent_soft : t.bg_surface, hover = t.bg_hover, border = act_sel ? t.accent : t.border, text = act_sel ? t.text_primary : t.text_secondary, corner_radius = 6, font_size = 11,
 	})
-	fy += 36
+	fy += btn_h + row_gap
 
 	// Send Mode
-	add_label(app, c, ID_AG_SET_SEND_LBL, "agent_settings.send_lbl", "Send Mode", {x, fy, w, 16}, {
+	add_label(app, c, ID_AG_SET_SEND_LBL, "agent_settings.send_lbl", "Send Mode", {x, fy, w, lbl_h}, {
 		box = .None, color = t.text_secondary, font_size = 11, align = .Left, valign = .Middle, inset = 0,
 	})
-	fy += 18
+	fy += lbl_step
 	half := math.floor((w - 6) / 2)
 	dr_sel := app.agents.set_send_mode != "direct"
 	di_sel := app.agents.set_send_mode == "direct"
-	add_button(app, c, ID_AG_SET_SEND_DRAFT, "agent_settings.send_draft", "Draft for approval", {x, fy, half, 28}, {
+	add_button(app, c, ID_AG_SET_SEND_DRAFT, "agent_settings.send_draft", "Draft for approval", {x, fy, half, btn_h}, {
 		fill = dr_sel ? t.accent_soft : t.bg_surface, hover = t.bg_hover, border = dr_sel ? t.accent : t.border, text = dr_sel ? t.text_primary : t.text_secondary, corner_radius = 6, font_size = 11,
 	})
-	add_button(app, c, ID_AG_SET_SEND_DIRECT, "agent_settings.send_direct", "Post directly", {x + half + 6, fy, w - half - 6, 28}, {
+	add_button(app, c, ID_AG_SET_SEND_DIRECT, "agent_settings.send_direct", "Post directly", {x + half + 6, fy, w - half - 6, btn_h}, {
 		fill = di_sel ? t.accent_soft : t.bg_surface, hover = t.bg_hover, border = di_sel ? t.accent : t.border, text = di_sel ? t.text_primary : t.text_secondary, corner_radius = 6, font_size = 11,
 	})
-	fy += 36
+	fy += btn_h + row_gap
 
 	// Runtime
-	add_label(app, c, ID_AG_SET_RT_LBL, "agent_settings.runtime_lbl", "Runtime", {x, fy, w, 16}, {
+	add_label(app, c, ID_AG_SET_RT_LBL, "agent_settings.runtime_lbl", "Runtime", {x, fy, w, lbl_h}, {
 		box = .None, color = t.text_secondary, font_size = 11, align = .Left, valign = .Middle, inset = 0,
 	})
-	fy += 18
+	fy += lbl_step
 	ho_sel := app.agents.set_runtime != "external"
 	ex_sel := app.agents.set_runtime == "external"
-	add_button(app, c, ID_AG_SET_RT_HOSTED, "agent_settings.rt_hosted", "Hosted", {x, fy, half, 28}, {
+	add_button(app, c, ID_AG_SET_RT_HOSTED, "agent_settings.rt_hosted", "Hosted", {x, fy, half, btn_h}, {
 		fill = ho_sel ? t.accent_soft : t.bg_surface, hover = t.bg_hover, border = ho_sel ? t.accent : t.border, text = ho_sel ? t.text_primary : t.text_secondary, corner_radius = 6, font_size = 11,
 	})
-	add_button(app, c, ID_AG_SET_RT_EXT, "agent_settings.rt_external", "External (MCP)", {x + half + 6, fy, w - half - 6, 28}, {
+	add_button(app, c, ID_AG_SET_RT_EXT, "agent_settings.rt_external", "External (MCP)", {x + half + 6, fy, w - half - 6, btn_h}, {
 		fill = ex_sel ? t.accent_soft : t.bg_surface, hover = t.bg_hover, border = ex_sel ? t.accent : t.border, text = ex_sel ? t.text_primary : t.text_secondary, corner_radius = 6, font_size = 11,
 	})
-	fy += 36
+	fy += btn_h + row_gap
 
 	// Daily turn budget
-	add_label(app, c, ID_AG_SET_BUDGET_LBL, "agent_settings.budget_lbl", "Daily Turn Budget (blank = unlimited)", {x, fy, w, 16}, {
+	add_label(app, c, ID_AG_SET_BUDGET_LBL, "agent_settings.budget_lbl", "Daily Turn Budget (blank = unlimited)", {x, fy, w, lbl_h}, {
 		box = .None, color = t.text_secondary, font_size = 11, align = .Left, valign = .Middle, inset = 0,
 	})
-	fy += 18
-	add_el(app, c, {info = {id = ID_AG_SET_BUDGET_FLD, role = "agent_settings.budget_input"}, kind = .Label, text = app.agents.set_budget_text, bounds = {x, fy, w, 32}})
-	fy += 42
+	fy += lbl_step
+	add_el(app, c, {info = {id = ID_AG_SET_BUDGET_FLD, role = "agent_settings.budget_input"}, kind = .Label, text = app.agents.set_budget_text, bounds = {x, fy, w, fld_h}})
+	fy += fld_h + (6 if compact else 10)
 
 	if !is_revoked {
-		save_y := min(fy, bottom_y - 38)
-		add_button(app, c, ID_AG_SET_SAVE_BTN, "agent_settings.save", app.agents.settings_saving ? "Saving…" : "Save Profile", {x, save_y, w, 36}, {
+		save_y := max(fy, min(fy, bottom_y - save_h))
+		add_button(app, c, ID_AG_SET_SAVE_BTN, "agent_settings.save", saving ? "Saving…" : "Save Profile", {x, save_y, w, save_h}, {
 			fill = t.accent, hover = t.accent_hover, border = t.accent, text = {255, 255, 255, 255}, corner_radius = 7, font_size = 13,
 		})
 	}
@@ -820,9 +918,13 @@ build_agent_settings_tools_tab :: proc(app: ^Desktop_App, c: ^Builder_Cursor, x,
 	t := app.theme
 	fy := y
 
+	sync.mutex_lock(&app.job_mu)
+	saving := app.agents.settings_saving
+	sync.mutex_unlock(&app.job_mu)
+
 	// Preset buttons: Safe defaults | Deny all
 	half := math.floor((w - 6) / 2)
-	add_button(app, c, ID_AG_SET_TOOLS_DEF_BTN, "agent_settings.tools_default", "Safe defaults (9)", {x, fy, half, 28}, {
+	add_button(app, c, ID_AG_SET_TOOLS_DEF_BTN, "agent_settings.tools_default", "Safe defaults (10)", {x, fy, half, 28}, {
 		fill = app.agents.set_use_def_tools ? t.accent_soft : t.bg_surface, hover = t.bg_hover, border = app.agents.set_use_def_tools ? t.accent : t.border, text = t.text_primary, corner_radius = 6, font_size = 11,
 	})
 	add_button(app, c, ID_AG_SET_TOOLS_NONE_BTN, "agent_settings.tools_none", "Deny all", {x + half + 6, fy, w - half - 6, 28}, {
@@ -836,32 +938,38 @@ build_agent_settings_tools_tab :: proc(app: ^Desktop_App, c: ^Builder_Cursor, x,
 			enabled_n += 1
 		}
 	}
-	sum_s := fmt.bprintf(app.agents.set_tools_sum_buf[:], "%d of %d tools enabled%s", enabled_n, len(client.AGENT_TOOL_OPTIONS), app.agents.set_use_def_tools ? " · Safe default set" : " · Custom")
+	extra_n := app.agents.set_extra_tool_count
+	sum_s: string
+	if extra_n > 0 {
+		sum_s = fmt.bprintf(app.agents.set_tools_sum_buf[:], "%d of %d tools (+%d custom) · Custom", enabled_n, len(client.AGENT_TOOL_OPTIONS), extra_n)
+	} else {
+		sum_s = fmt.bprintf(app.agents.set_tools_sum_buf[:], "%d of %d tools enabled%s", enabled_n, len(client.AGENT_TOOL_OPTIONS), app.agents.set_use_def_tools ? " · Safe default set" : " · Custom")
+	}
 	add_label(app, c, ID_AG_SET_TOOLS_SUMMARY, "agent_settings.tools_summary", sum_s, {x, fy, w, 16}, {
 		box = .None, color = t.text_muted, font_size = 11, align = .Left, valign = .Middle, inset = 0,
 	})
-	fy += 22
+	fy += 20
 
-	// 2-column grid of all 16 tools
+	// 2-column grid of all 17 tools (9 rows * 30px = 270px; fits comfortably even on shorter windows).
 	col_w := math.floor((w - 6) / 2)
 	save_btn_y := bottom_y - 38
 	for opt, i in client.AGENT_TOOL_OPTIONS {
 		row := i / 2
 		col := i % 2
-		ty := fy + f32(row) * 32
-		if ty + 28 > save_btn_y - 6 {
+		ty := fy + f32(row) * 30
+		if ty + 26 > save_btn_y - 6 {
 			break
 		}
 		on := app.agents.set_tool_flags[i]
 		lbl := fmt.bprintf(app.agents.set_tool_lbl_bufs[i][:], "%s%s", on ? "✓ " : "○ ", truncate_preview(opt.label, 16))
 		tx := x + f32(col) * (col_w + 6)
-		add_button(app, c, ID_AG_SET_TOOL_BTN_BASE + dagda.Object_Id(i), "agent_settings.tool_toggle", lbl, {tx, ty, col_w, 28}, {
+		add_button(app, c, ID_AG_SET_TOOL_BTN_BASE + dagda.Object_Id(i), "agent_settings.tool_toggle", lbl, {tx, ty, col_w, 26}, {
 			fill = on ? t.accent_soft : t.bg_surface, hover = t.bg_hover, border = on ? t.accent : t.border, text = on ? t.text_primary : t.text_secondary, corner_radius = 6, font_size = 11, align = .Left, inset = 8,
 		})
 	}
 
 	if !is_revoked {
-		add_button(app, c, ID_AG_SET_TOOLS_SAVE_BTN, "agent_settings.tools_save", app.agents.settings_saving ? "Saving…" : "Save Allowed Tools", {x, save_btn_y, w, 36}, {
+		add_button(app, c, ID_AG_SET_TOOLS_SAVE_BTN, "agent_settings.tools_save", saving ? "Saving…" : "Save Allowed Tools", {x, save_btn_y, w, 36}, {
 			fill = t.accent, hover = t.accent_hover, border = t.accent, text = {255, 255, 255, 255}, corner_radius = 7, font_size = 13,
 		})
 	}
@@ -943,11 +1051,13 @@ build_agent_settings_automations_tab :: proc(app: ^Desktop_App, c: ^Builder_Curs
 		fy += form_h + 10
 	}
 
-	// Automations list
+	// Automations list (deep-clone into context.temp_allocator before unlocking auto_mu).
 	sync.mutex_lock(&app.agents.auto_mu)
 	loading := app.agents.auto_loading
 	autos_snap := make([]protocol.Agent_Automation, len(app.agents.automations), context.temp_allocator)
-	copy(autos_snap, app.agents.automations[:])
+	for au, i in app.agents.automations {
+		autos_snap[i] = client.clone_agent_automation(au, context.temp_allocator)
+	}
 	sync.mutex_unlock(&app.agents.auto_mu)
 
 	app.agents.auto_vis_count = 0
@@ -1116,12 +1226,14 @@ handle_agent_panels_click :: proc(app: ^Desktop_App, id: dagda.Object_Id) -> boo
 	// Settings Tools presets & save
 	case ID_AG_SET_TOOLS_DEF_BTN:
 		app.agents.set_use_def_tools = true
+		app.agents.set_extra_tool_count = 0
 		for opt, i in client.AGENT_TOOL_OPTIONS {
 			app.agents.set_tool_flags[i] = opt.default_safe
 		}
 		return true
 	case ID_AG_SET_TOOLS_NONE_BTN:
 		app.agents.set_use_def_tools = false
+		app.agents.set_extra_tool_count = 0
 		for i in 0 ..< len(app.agents.set_tool_flags) {
 			app.agents.set_tool_flags[i] = false
 		}
@@ -1193,12 +1305,14 @@ handle_agent_panels_click :: proc(app: ^Desktop_App, id: dagda.Object_Id) -> boo
 	if id >= ID_AG_SET_TOOL_BTN_BASE && id < ID_AG_SET_TOOL_BTN_BASE + dagda.Object_Id(len(client.AGENT_TOOL_OPTIONS)) {
 		idx := int(id - ID_AG_SET_TOOL_BTN_BASE)
 		app.agents.set_tool_flags[idx] = !app.agents.set_tool_flags[idx]
-		// Check if flags still match safe defaults
-		matches_def := true
-		for opt, k in client.AGENT_TOOL_OPTIONS {
-			if app.agents.set_tool_flags[k] != opt.default_safe {
-				matches_def = false
-				break
+		// Check if flags still match safe defaults (only if no preserved extra tools exist).
+		matches_def := app.agents.set_extra_tool_count == 0
+		if matches_def {
+			for opt, k in client.AGENT_TOOL_OPTIONS {
+				if app.agents.set_tool_flags[k] != opt.default_safe {
+					matches_def = false
+					break
+				}
 			}
 		}
 		app.agents.set_use_def_tools = matches_def
@@ -1273,6 +1387,10 @@ handle_agent_panels_text_commit :: proc(app: ^Desktop_App, id: dagda.Object_Id, 
 		app.agents.spawn_instr_text = ap_copy_into(app.agents.spawn_instr_buf[:], new_text)
 		return true
 	case ID_AG_SET_INSTR_FLD:
+		if new_text != app.agents.set_instr_text {
+			app.agents.set_instr_dirty = true
+			app.agents.set_instr_truncated = false
+		}
 		app.agents.set_instr_text = ap_copy_into(app.agents.set_instr_buf[:], new_text)
 		return true
 	case ID_AG_SET_MODEL_FLD:
@@ -1352,13 +1470,16 @@ submit_agent_settings_profile :: proc(app: ^Desktop_App) -> bool {
 		budget_num = i64(v)
 	}
 
+	sync.mutex_lock(&app.job_mu)
 	app.agents.settings_saving = true
-	// num == 0 encodes full profile tab save; pack fields cleanly across str/att_ids.
+	sync.mutex_unlock(&app.job_mu)
+	// num == 0 encodes full profile tab save; flag = set_instr_dirty (only send instructions when edited).
 	job := Net_Job{
 		kind = .Update_Agent_Profile,
 		str1 = aid,
-		str2 = strings.trim_space(app.agents.set_instr_text),
+		str2 = strings.trim_space(app.agents.set_instr_text) if app.agents.set_instr_dirty else "",
 		str3 = strings.trim_space(app.agents.set_model_text),
+		flag = app.agents.set_instr_dirty,
 		num  = 0,
 	}
 	job.att_ids[0] = app.agents.set_autonomy if app.agents.set_autonomy != "" else "on_request"
@@ -1375,12 +1496,20 @@ submit_agent_settings_tools :: proc(app: ^Desktop_App) -> bool {
 	if aid == "" {
 		return false
 	}
+	sync.mutex_lock(&app.job_mu)
 	app.agents.settings_saving = true
+	sync.mutex_unlock(&app.job_mu)
 	// num == 1 encodes allowed_tools save; flag = use_default (null), str2 = comma-separated tool IDs.
-	tools := make([dynamic]string, 0, len(client.AGENT_TOOL_OPTIONS), context.temp_allocator)
+	tools := make([dynamic]string, 0, len(client.AGENT_TOOL_OPTIONS) + app.agents.set_extra_tool_count, context.temp_allocator)
 	for opt, i in client.AGENT_TOOL_OPTIONS {
 		if app.agents.set_tool_flags[i] {
 			append(&tools, opt.id)
+		}
+	}
+	for k in 0 ..< app.agents.set_extra_tool_count {
+		extra := string(app.agents.set_extra_tools[k][:app.agents.set_extra_tool_lens[k]])
+		if extra != "" {
+			append(&tools, extra)
 		}
 	}
 	joined := strings.join(tools[:], ",", context.temp_allocator)
@@ -1528,8 +1657,9 @@ worker_create_agent_full :: proc(app: ^Desktop_App, job: ^Net_Job) {
 	if res.profile.actor_id != "" {
 		client.state_set_agent_profile(&app.client_state, res.profile)
 	}
+	client.free_agent_profile(res.profile)
 
-	// Store one-time bearer token in memory (never log)
+	// Store one-time bearer token in memory (never log) & joined channel summary under job_mu.
 	sync.mutex_lock(&app.job_mu)
 	for i in 0 ..< len(app.minted_agent_token_buf) {
 		app.minted_agent_token_buf[i] = 0
@@ -1541,13 +1671,20 @@ worker_create_agent_full :: proc(app: ^Desktop_App, job: ^Net_Job) {
 	copy(app.minted_agent_handle_buf[:hn], res.actor.handle[:hn])
 	app.minted_agent_handle = string(app.minted_agent_handle_buf[:hn])
 	app.minted_token_copied = false
-	sync.mutex_unlock(&app.job_mu)
-
 	if len(joined_names) > 0 {
+		app.agents.spawn_joined_summary = {}
 		_ = fmt.bprintf(app.agents.spawn_joined_summary[:], "Joined: %s", strings.join(joined_names[:], ", ", context.temp_allocator))
-		set_status_banner(app, "Spawned @%s and added to %d channel(s)", res.actor.handle, len(joined_names))
 	} else {
 		app.agents.spawn_joined_summary = {}
+	}
+	sync.mutex_unlock(&app.job_mu)
+	if len(res.token) > 0 {
+		delete(res.token)
+	}
+
+	if len(joined_names) > 0 {
+		set_status_banner(app, "Spawned @%s and added to %d channel(s)", res.actor.handle, len(joined_names))
+	} else {
 		set_status_banner(app, "Spawned AI agent @%s", res.actor.handle)
 	}
 	_ = sdlhost.request_rebuild(app.rebuild_handle)
@@ -1557,7 +1694,7 @@ worker_load_agent_profile :: proc(app: ^Desktop_App, actor_id: string) {
 	if actor_id == "" {
 		return
 	}
-	prof, err := client.api_get_agent_profile(&app.api, actor_id)
+	prof, err := client.api_get_agent_profile(&app.api, actor_id, context.temp_allocator)
 	if err == "" && prof.actor_id != "" {
 		client.state_set_agent_profile(&app.client_state, prof)
 	}
@@ -1576,7 +1713,7 @@ worker_update_agent_profile :: proc(app: ^Desktop_App, job: ^Net_Job) {
 		if job.flag {
 			patch.allowed_tools_null = true
 		} else {
-			tools := make([dynamic]string, 0, 16, context.temp_allocator)
+			tools := make([dynamic]string, 0, 24, context.temp_allocator)
 			if job.str2 != "" {
 				for part in strings.split(job.str2, ",", context.temp_allocator) {
 					trimmed := strings.trim_space(part)
@@ -1588,9 +1725,11 @@ worker_update_agent_profile :: proc(app: ^Desktop_App, job: ^Net_Job) {
 			patch.allowed_tools = tools[:]
 		}
 	} else {
-		// Full profile update
-		patch.has_instructions = true
-		patch.instructions = job.str2
+		// Full profile update: only patch instructions when user explicitly modified them.
+		if job.flag {
+			patch.has_instructions = true
+			patch.instructions = job.str2
+		}
 		patch.has_model = true
 		patch.model = job.str3
 		patch.has_autonomy = true
@@ -1612,8 +1751,10 @@ worker_update_agent_profile :: proc(app: ^Desktop_App, job: ^Net_Job) {
 		}
 	}
 
-	prof, err := client.api_update_agent_profile(&app.api, job.str1, patch)
+	prof, err := client.api_update_agent_profile(&app.api, job.str1, patch, context.temp_allocator)
+	sync.mutex_lock(&app.job_mu)
 	app.agents.settings_saving = false
+	sync.mutex_unlock(&app.job_mu)
 	if err != "" {
 		set_status_banner(app, "Agent update failed: %s", err)
 	} else {
@@ -1634,13 +1775,16 @@ worker_load_agent_automations :: proc(app: ^Desktop_App, actor_id: string) {
 	app.agents.auto_loading = true
 	sync.mutex_unlock(&app.agents.auto_mu)
 
-	items, err := client.api_list_automations(&app.api, app.api.workspace_id, actor_id)
+	items, err := client.api_list_automations(&app.api, app.api.workspace_id, actor_id, context.temp_allocator)
 	sync.mutex_lock(&app.agents.auto_mu)
 	app.agents.auto_loading = false
 	if err == "" {
+		for old in app.agents.automations {
+			client.free_agent_automation(old)
+		}
 		clear(&app.agents.automations)
 		for it in items {
-			append(&app.agents.automations, it)
+			append(&app.agents.automations, client.clone_agent_automation(it))
 		}
 	}
 	sync.mutex_unlock(&app.agents.auto_mu)
@@ -1660,12 +1804,12 @@ worker_create_agent_automation :: proc(app: ^Desktop_App, job: ^Net_Job) {
 		channel_id     = cid,
 		prompt         = job.str3,
 		enabled        = job.flag,
-	})
+	}, context.temp_allocator)
 	if err != "" {
 		set_status_banner(app, "Create automation failed: %s", err)
 	} else {
 		sync.mutex_lock(&app.agents.auto_mu)
-		append(&app.agents.automations, auto)
+		append(&app.agents.automations, client.clone_agent_automation(auto))
 		sync.mutex_unlock(&app.agents.auto_mu)
 		set_status_banner(app, "Automation created")
 	}
@@ -1693,14 +1837,15 @@ worker_update_agent_automation :: proc(app: ^Desktop_App, job: ^Net_Job) {
 			patch.channel_id = job.att_ids[1]
 		}
 	}
-	updated, err := client.api_update_automation(&app.api, job.str1, patch)
+	updated, err := client.api_update_automation(&app.api, job.str1, patch, context.temp_allocator)
 	if err != "" {
 		set_status_banner(app, "Update automation failed: %s", err)
 	} else {
 		sync.mutex_lock(&app.agents.auto_mu)
 		for &au in app.agents.automations {
 			if au.id == updated.id {
-				au = updated
+				client.free_agent_automation(au)
+				au = client.clone_agent_automation(updated)
 				break
 			}
 		}
@@ -1717,6 +1862,7 @@ worker_delete_agent_automation :: proc(app: ^Desktop_App, automation_id: string)
 		sync.mutex_lock(&app.agents.auto_mu)
 		for au, idx in app.agents.automations {
 			if au.id == automation_id {
+				client.free_agent_automation(au)
 				ordered_remove(&app.agents.automations, idx)
 				break
 			}
@@ -1728,14 +1874,15 @@ worker_delete_agent_automation :: proc(app: ^Desktop_App, automation_id: string)
 }
 
 worker_run_agent_automation :: proc(app: ^Desktop_App, automation_id: string) {
-	res, err := client.api_run_automation_now(&app.api, automation_id)
+	res, err := client.api_run_automation_now(&app.api, automation_id, context.temp_allocator)
 	if err != "" {
 		set_status_banner(app, "Run automation failed: %s", err)
 	} else {
 		sync.mutex_lock(&app.agents.auto_mu)
 		for &au in app.agents.automations {
 			if au.id == res.automation.id {
-				au = res.automation
+				client.free_agent_automation(au)
+				au = client.clone_agent_automation(res.automation)
 				break
 			}
 		}

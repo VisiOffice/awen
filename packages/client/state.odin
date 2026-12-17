@@ -144,8 +144,16 @@ state_destroy :: proc(st: ^Client_State) {
 	}
 	delete(st.pins_by_channel)
 	delete(st.custom_emoji)
-	for _, list in st.typing_by_channel {
+	for k, list in st.typing_by_channel {
+		for entry in list {
+			if len(entry.actor_id) > 0 {
+				delete(entry.actor_id)
+			}
+		}
 		delete(list)
+		if len(k) > 0 {
+			delete(k)
+		}
 	}
 	delete(st.typing_by_channel)
 	delete(st.channel_unread_divider_seq)
@@ -155,20 +163,12 @@ state_destroy :: proc(st: ^Client_State) {
 	// #33 Status & Reminders
 	delete(st.reminders)
 	// #59 Agents
+	clear_agent_state_locked(st)
 	delete(st.agent_profiles_by_id)
 	delete(st.paused_agent_ids)
 	delete(st.agent_clients_by_id)
-	for _, list in st.agent_statuses_by_channel {
-		delete(list)
-	}
 	delete(st.agent_statuses_by_channel)
-	for _, list in st.drafts_by_channel {
-		delete(list)
-	}
 	delete(st.drafts_by_channel)
-	for _, list in st.suggestions_by_channel {
-		delete(list)
-	}
 	delete(st.suggestions_by_channel)
 	if st.accounts_console_url != "" {
 		delete(st.accounts_console_url)
@@ -187,6 +187,9 @@ clear_typer_locked :: proc(st: ^Client_State, channel_id, actor_id: string) -> b
 	removed := false
 	for i := len(list) - 1; i >= 0; i -= 1 {
 		if list[i].actor_id == actor_id {
+			if len(list[i].actor_id) > 0 {
+				delete(list[i].actor_id)
+			}
 			ordered_remove(&list, i)
 			removed = true
 		}
@@ -218,6 +221,9 @@ state_active_typers :: proc(
 	for i := len(list) - 1; i >= 0; i -= 1 {
 		entry := list[i]
 		if entry.expires_at <= now || (st.has_me && entry.actor_id == st.me.id) {
+			if len(entry.actor_id) > 0 {
+				delete(entry.actor_id)
+			}
 			ordered_remove(&list, i)
 			pruned = true
 		}
@@ -242,6 +248,9 @@ state_prune_expired_typers :: proc(st: ^Client_State, now_unix: i64 = 0) -> bool
 	for _, &list in st.typing_by_channel {
 		for i := len(list) - 1; i >= 0; i -= 1 {
 			if list[i].expires_at <= now || (st.has_me && list[i].actor_id == st.me.id) {
+				if len(list[i].actor_id) > 0 {
+					delete(list[i].actor_id)
+				}
 				ordered_remove(&list, i)
 				pruned = true
 			}
@@ -357,27 +366,21 @@ state_load_workspace_core :: proc(st: ^Client_State, api: ^API_Client, workspace
 	clear(&st.bookmarked_message_ids)
 	clear(&st.reminders)
 	clear(&st.custom_emoji)
-	for _, list in st.typing_by_channel {
+	for k, list in st.typing_by_channel {
+		for entry in list {
+			if len(entry.actor_id) > 0 {
+				delete(entry.actor_id)
+			}
+		}
 		delete(list)
+		if len(k) > 0 {
+			delete(k)
+		}
 	}
 	clear(&st.typing_by_channel)
 	clear(&st.channel_unread_divider_seq)
 	// #59 Agents: clear workspace-scoped agent caches
-	clear(&st.agent_profiles_by_id)
-	clear(&st.paused_agent_ids)
-	clear(&st.agent_clients_by_id)
-	for _, list in st.agent_statuses_by_channel {
-		delete(list)
-	}
-	clear(&st.agent_statuses_by_channel)
-	for _, list in st.drafts_by_channel {
-		delete(list)
-	}
-	clear(&st.drafts_by_channel)
-	for _, list in st.suggestions_by_channel {
-		delete(list)
-	}
-	clear(&st.suggestions_by_channel)
+	clear_agent_state_locked(st)
 	st.pending_actors_refresh = false
 	st.pending_channels_refresh = false
 
@@ -392,6 +395,7 @@ state_hydrate_workspace_extras :: proc(st: ^Client_State, api: ^API_Client, ws_i
 		return
 	}
 	pres_res, _ := api_get_presence_full(api, ws_id)
+	defer free_presence_full_response(&pres_res)
 	online_ids := pres_res.online_actor_ids
 	starred_ids, _ := api_list_stars(api)
 	notif_prefs, _ := api_get_notification_prefs(api)
@@ -418,9 +422,16 @@ state_hydrate_workspace_extras :: proc(st: ^Client_State, api: ^API_Client, ws_i
 	}
 	sync.mutex_unlock(&st.mu)
 	fetched_profiles := make([dynamic]protocol.Agent_Profile, 0, len(agent_ids), context.temp_allocator)
+	defer {
+		for prof in fetched_profiles {
+			free_agent_profile(prof)
+		}
+	}
 	for aid in agent_ids {
 		if prof, perr := api_get_agent_profile(api, aid); perr == "" && prof.actor_id != "" {
 			append(&fetched_profiles, prof)
+		} else {
+			free_agent_profile(prof)
 		}
 	}
 
@@ -446,21 +457,45 @@ state_hydrate_workspace_extras :: proc(st: ^Client_State, api: ^API_Client, ws_i
 
 	clear(&st.online_actor_ids)
 	for oid in online_ids {
-		st.online_actor_ids[oid] = true
+		if oid != "" && !(oid in st.online_actor_ids) {
+			st.online_actor_ids[strings.clone(oid)] = true
+		}
 	}
 	if st.has_me {
 		st.online_actor_ids[st.me.id] = true
 	}
 
 	// #59 Agents: hydrate paused agents, external clients, and prefetched profiles.
+	for k in st.paused_agent_ids {
+		if len(k) > 0 {
+			delete(k)
+		}
+	}
 	clear(&st.paused_agent_ids)
 	for pid in pres_res.paused_agent_ids {
-		st.paused_agent_ids[pid] = true
+		if pid != "" && !(pid in st.paused_agent_ids) {
+			st.paused_agent_ids[strings.clone(pid)] = true
+		}
+	}
+	for k, v in st.agent_clients_by_id {
+		if len(k) > 0 {
+			delete(k)
+		}
+		if len(v) > 0 {
+			delete(v)
+		}
 	}
 	clear(&st.agent_clients_by_id)
 	for aid, cname in pres_res.agent_clients {
 		if aid != "" && cname != "" {
-			st.agent_clients_by_id[aid] = cname
+			if old_cn, exists := st.agent_clients_by_id[aid]; exists {
+				if len(old_cn) > 0 {
+					delete(old_cn)
+				}
+				st.agent_clients_by_id[aid] = strings.clone(cname)
+			} else {
+				st.agent_clients_by_id[strings.clone(aid)] = strings.clone(cname)
+			}
 		}
 	}
 	for prof in fetched_profiles {
@@ -516,12 +551,9 @@ state_select_channel :: proc(st: ^Client_State, api: ^API_Client, channel_id: st
 		return err
 	}
 	msgs := page.messages
-	pins, _ := api_list_channel_pins(api, channel_id)
-	// #59 Agents: fetch pending drafts, suggestions, and active live statuses for this channel.
-	drafts, _ := api_list_channel_drafts(api, channel_id)
-	suggestions, _ := api_list_channel_suggestions(api, channel_id)
-	agent_statuses, _ := api_list_channel_agent_statuses(api, channel_id)
 
+	// Commit messages & channel selection BEFORE fetching secondary channel extras (pins, drafts,
+	// suggestions, live agent statuses) so the timeline updates immediately on channel switch.
 	last_seq: i64 = 0
 	sync.mutex_lock(&st.mu)
 	if st.active_channel_id != "" && st.active_channel_id != channel_id && mark_read {
@@ -587,57 +619,6 @@ state_select_channel :: proc(st: ^Client_State, api: ^API_Client, channel_id: st
 		st.messages_by_channel[strings.clone(channel_id)] = list
 	}
 
-	plist := make([dynamic]protocol.Pinned_Item, 0, len(pins))
-	for p in pins {
-		append(&plist, p)
-	}
-	if old_p, had_p := st.pins_by_channel[channel_id]; had_p {
-		delete(old_p)
-		st.pins_by_channel[channel_id] = plist
-	} else {
-		st.pins_by_channel[strings.clone(channel_id)] = plist
-	}
-
-	// #59 Agents: store pending drafts, pending suggestions, and active live statuses.
-	dlist := make([dynamic]protocol.Agent_Draft, 0, len(drafts))
-	for d in drafts {
-		if d.state == "pending" {
-			append(&dlist, d)
-		}
-	}
-	if old_d, had_d := st.drafts_by_channel[channel_id]; had_d {
-		delete(old_d)
-		st.drafts_by_channel[channel_id] = dlist
-	} else {
-		st.drafts_by_channel[strings.clone(channel_id)] = dlist
-	}
-
-	slist := make([dynamic]protocol.Agent_Suggestion, 0, len(suggestions))
-	for sg in suggestions {
-		if sg.state == "pending" {
-			append(&slist, sg)
-		}
-	}
-	if old_s, had_s := st.suggestions_by_channel[channel_id]; had_s {
-		delete(old_s)
-		st.suggestions_by_channel[channel_id] = slist
-	} else {
-		st.suggestions_by_channel[strings.clone(channel_id)] = slist
-	}
-
-	stlist := make([dynamic]protocol.Agent_Status, 0, len(agent_statuses))
-	for ast in agent_statuses {
-		if ast.state != "" && ast.state != "idle" {
-			append(&stlist, ast)
-		}
-	}
-	if old_st, had_st := st.agent_statuses_by_channel[channel_id]; had_st {
-		delete(old_st)
-		st.agent_statuses_by_channel[channel_id] = stlist
-	} else {
-		st.agent_statuses_by_channel[strings.clone(channel_id)] = stlist
-	}
-
 	for m in msgs {
 		if len(m.reactions) > 0 {
 			rlist := make([dynamic]protocol.Reaction, 0, len(m.reactions))
@@ -650,6 +631,94 @@ state_select_channel :: proc(st: ^Client_State, api: ^API_Client, channel_id: st
 			st.reactions_by_msg[strings.clone(m.id)] = rlist
 		}
 	}
+	bump_version_locked(st)
+	sync.mutex_unlock(&st.mu)
+
+	pins, _ := api_list_channel_pins(api, channel_id)
+	// #59 Agents: fetch pending drafts, suggestions, and active live statuses for this channel.
+	drafts, _ := api_list_channel_drafts(api, channel_id)
+	defer {
+		for d in drafts {
+			free_agent_draft(d)
+		}
+		delete(drafts)
+	}
+	suggestions, _ := api_list_channel_suggestions(api, channel_id)
+	defer {
+		for sg in suggestions {
+			free_agent_suggestion(sg)
+		}
+		delete(suggestions)
+	}
+	agent_statuses, _ := api_list_channel_agent_statuses(api, channel_id)
+	defer {
+		for ast in agent_statuses {
+			free_agent_status(ast)
+		}
+		delete(agent_statuses)
+	}
+
+	sync.mutex_lock(&st.mu)
+	plist := make([dynamic]protocol.Pinned_Item, 0, len(pins))
+	for p in pins {
+		append(&plist, p)
+	}
+	if old_p, had_p := st.pins_by_channel[channel_id]; had_p {
+		delete(old_p)
+		st.pins_by_channel[channel_id] = plist
+	} else {
+		st.pins_by_channel[strings.clone(channel_id)] = plist
+	}
+
+	// #59 Agents: store pending drafts, pending suggestions, and active live statuses (owned clones).
+	dlist := make([dynamic]protocol.Agent_Draft, 0, len(drafts))
+	for d in drafts {
+		if d.state == "pending" {
+			append(&dlist, clone_agent_draft(d))
+		}
+	}
+	if old_d, had_d := st.drafts_by_channel[channel_id]; had_d {
+		for od in old_d {
+			free_agent_draft(od)
+		}
+		delete(old_d)
+		st.drafts_by_channel[channel_id] = dlist
+	} else {
+		st.drafts_by_channel[strings.clone(channel_id)] = dlist
+	}
+
+	slist := make([dynamic]protocol.Agent_Suggestion, 0, len(suggestions))
+	for sg in suggestions {
+		if sg.state == "pending" {
+			append(&slist, clone_agent_suggestion(sg))
+		}
+	}
+	if old_s, had_s := st.suggestions_by_channel[channel_id]; had_s {
+		for os in old_s {
+			free_agent_suggestion(os)
+		}
+		delete(old_s)
+		st.suggestions_by_channel[channel_id] = slist
+	} else {
+		st.suggestions_by_channel[strings.clone(channel_id)] = slist
+	}
+
+	stlist := make([dynamic]protocol.Agent_Status, 0, len(agent_statuses))
+	for ast in agent_statuses {
+		if ast.state != "" && ast.state != "idle" {
+			append(&stlist, clone_agent_status(ast))
+		}
+	}
+	if old_st, had_st := st.agent_statuses_by_channel[channel_id]; had_st {
+		for ost in old_st {
+			free_agent_status(ost)
+		}
+		delete(old_st)
+		st.agent_statuses_by_channel[channel_id] = stlist
+	} else {
+		st.agent_statuses_by_channel[strings.clone(channel_id)] = stlist
+	}
+
 	bump_version_locked(st)
 	sync.mutex_unlock(&st.mu)
 
@@ -793,6 +862,9 @@ state_apply_ws_frame :: proc(st: ^Client_State, raw_json: string) {
 							list[i].expires_at = exp
 							found = true
 						} else if list[i].expires_at <= now {
+							if len(list[i].actor_id) > 0 {
+								delete(list[i].actor_id)
+							}
 							ordered_remove(&list, i)
 						}
 					}
@@ -842,13 +914,19 @@ state_apply_ws_frame :: proc(st: ^Client_State, raw_json: string) {
 			if aid != "" {
 				sync.mutex_lock(&st.mu)
 				if cname == "" {
-					delete_key(&st.agent_clients_by_id, aid)
-				} else if aid in st.agent_clients_by_id {
+					delete_owned_str_key_str(&st.agent_clients_by_id, aid)
+				} else if old_cn, has_cn := st.agent_clients_by_id[aid]; has_cn {
+					if len(old_cn) > 0 {
+						delete(old_cn)
+					}
 					st.agent_clients_by_id[aid] = strings.clone(cname)
 				} else {
 					st.agent_clients_by_id[strings.clone(aid)] = strings.clone(cname)
 				}
 				if prof, has := st.agent_profiles_by_id[aid]; has {
+					if len(prof.client_name) > 0 {
+						delete(prof.client_name)
+					}
 					prof.client_name = strings.clone(cname) if cname != "" else ""
 					st.agent_profiles_by_id[aid] = prof
 				}
@@ -1485,7 +1563,7 @@ state_apply_ws_frame :: proc(st: ^Client_State, raw_json: string) {
 	// #59 Agents: live profile updates, drafts, and proactive suggestions.
 	case "agent.profile_updated":
 		prof: protocol.Agent_Profile
-		if json.unmarshal(transmute([]byte)evt.payload_json, &prof) == nil && prof.actor_id != "" {
+		if json.unmarshal(transmute([]byte)evt.payload_json, &prof, allocator = context.temp_allocator) == nil && prof.actor_id != "" {
 			set_agent_profile_locked(st, prof)
 			known := false
 			for a in st.actors {
@@ -1502,7 +1580,7 @@ state_apply_ws_frame :: proc(st: ^Client_State, raw_json: string) {
 
 	case "agent.draft":
 		draft: protocol.Agent_Draft
-		if json.unmarshal(transmute([]byte)evt.payload_json, &draft) == nil && draft.id != "" && draft.channel_id != "" {
+		if json.unmarshal(transmute([]byte)evt.payload_json, &draft, allocator = context.temp_allocator) == nil && draft.id != "" && draft.channel_id != "" {
 			if upsert_channel_draft_locked(st, draft) {
 				bump_version_locked(st)
 			}
@@ -1518,7 +1596,7 @@ state_apply_ws_frame :: proc(st: ^Client_State, raw_json: string) {
 
 	case "agent.suggestion":
 		sug: protocol.Agent_Suggestion
-		if json.unmarshal(transmute([]byte)evt.payload_json, &sug) == nil && sug.id != "" && sug.channel_id != "" {
+		if json.unmarshal(transmute([]byte)evt.payload_json, &sug, allocator = context.temp_allocator) == nil && sug.id != "" && sug.channel_id != "" {
 			if upsert_channel_suggestion_locked(st, sug) {
 				bump_version_locked(st)
 			}

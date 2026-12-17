@@ -793,7 +793,13 @@ build_profile_card_popover :: proc(app: ^Desktop_App, c: ^Builder_Cursor) {
 	}
 
 	// Snapshot actor metadata, presence & optional agent profile under client_state.mu.
-	actor: protocol.Actor
+	// Clone all borrowed strings into context.temp_allocator BEFORE unlocking client_state.mu.
+	actor_display_name := ""
+	actor_handle := ""
+	actor_kind := ""
+	actor_status_emoji := ""
+	actor_status_text := ""
+	actor_dnd_until: i64 = 0
 	found_actor := false
 	is_online := false
 	is_self := false
@@ -807,6 +813,7 @@ build_profile_card_popover :: proc(app: ^Desktop_App, c: ^Builder_Cursor) {
 	ag_client_name := ""
 
 	sync.mutex_lock(&app.client_state.mu)
+	actor: protocol.Actor
 	if app.client_state.has_me && app.client_state.me.id == mp.profile_actor_id {
 		actor = app.client_state.me
 		found_actor = true
@@ -820,10 +827,18 @@ build_profile_card_popover :: proc(app: ^Desktop_App, c: ^Builder_Cursor) {
 			break
 		}
 	}
+	if found_actor {
+		actor_display_name = strings.clone(actor.display_name, context.temp_allocator) if actor.display_name != "" else ""
+		actor_handle = strings.clone(actor.handle, context.temp_allocator) if actor.handle != "" else ""
+		actor_kind = strings.clone(actor.kind, context.temp_allocator) if actor.kind != "" else ""
+		actor_status_emoji = strings.clone(actor.status_emoji, context.temp_allocator) if actor.status_emoji != "" else ""
+		actor_status_text = strings.clone(actor.status_text, context.temp_allocator) if actor.status_text != "" else ""
+		actor_dnd_until = actor.dnd_until
+	}
 	is_online = app.client_state.online_actor_ids[mp.profile_actor_id]
 	if found_actor && actor.kind == "agent" {
 		if p, ok := app.client_state.agent_profiles_by_id[actor.id]; ok {
-			ag_prof = p
+			ag_prof = client.clone_agent_profile(p, context.temp_allocator)
 			has_ag_prof = true
 		}
 		ag_paused = (has_ag_prof && !ag_prof.enabled) || app.client_state.paused_agent_ids[actor.id]
@@ -834,7 +849,7 @@ build_profile_card_popover :: proc(app: ^Desktop_App, c: ^Builder_Cursor) {
 			ag_client_name = strings.clone(ag_prof.client_name, context.temp_allocator)
 		}
 		if actor.owner_actor_id != "" {
-			ag_owner_name = actor.owner_actor_id
+			ag_owner_name = strings.clone(actor.owner_actor_id, context.temp_allocator)
 			for oa in app.client_state.actors {
 				if oa.id == actor.owner_actor_id {
 					ag_owner_name = strings.clone(oa.display_name != "" ? oa.display_name : oa.handle, context.temp_allocator)
@@ -853,16 +868,16 @@ build_profile_card_popover :: proc(app: ^Desktop_App, c: ^Builder_Cursor) {
 	}
 	sync.mutex_unlock(&app.client_state.mu)
 
-	disp_name := actor.display_name if (found_actor && actor.display_name != "") else (actor.handle if (found_actor && actor.handle != "") else mp.profile_author_fb)
+	disp_name := actor_display_name if (found_actor && actor_display_name != "") else (actor_handle if (found_actor && actor_handle != "") else mp.profile_author_fb)
 	if disp_name == "" {
 		disp_name = mp.profile_actor_id
 	}
-	handle := actor.handle if (found_actor && actor.handle != "") else disp_name
+	handle := actor_handle if (found_actor && actor_handle != "") else disp_name
 	mp.profile_handle = mhp_copy_into(mp.profile_handle_buf[:], handle)
 
-	is_agent := found_actor && actor.kind == "agent"
+	is_agent := found_actor && actor_kind == "agent"
 	now_ts := protocol.now_unix()
-	dnd_until := actor.dnd_until
+	dnd_until := actor_dnd_until
 	if is_self && self_dnd_until > dnd_until {
 		dnd_until = self_dnd_until
 	}
@@ -965,8 +980,8 @@ build_profile_card_popover :: proc(app: ^Desktop_App, c: ^Builder_Cursor) {
 		btn_y = status_y + 66
 	} else {
 		status_s: string
-		st_emoji := strings.trim_space(actor.status_emoji)
-		st_text := strings.trim_space(actor.status_text)
+		st_emoji := strings.trim_space(actor_status_emoji)
+		st_text := strings.trim_space(actor_status_text)
 		if found_actor && (st_emoji != "" || st_text != "") {
 			if st_emoji != "" && st_text != "" {
 				status_s = fmt.bprintf(mp.profile_status_buf[:], "%s  %s", st_emoji, truncate_preview(st_text, 34))
