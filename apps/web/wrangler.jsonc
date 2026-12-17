@@ -1,0 +1,23 @@
+// Awen's web client on Cloudflare Workers (chat.visioffice.app).
+// The built page comes from ./dist. The Worker (worker/index.ts) passes the
+// server's paths through to API_ORIGIN; see deploy/README.md.
+//   pnpm deploy                                   build and deploy
+//   pnpm dlx wrangler@4.172.1 secret put AWEN_ORIGIN_SECRET   once, matching the origin proxy
+{
+  "name": "awen-web",
+  "account_id": "dd62b147293c3bdb976802bec51a4a15",
+  "main": "worker/index.ts",
+  "compatibility_date": "2026-12-01",
+  "assets": {
+    "directory": "./dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/v1/*", "/auth/*", "/api/*", "/up"]
+  },
+  "vars": {
+    "API_ORIGIN": "https://chat-api.visioffice.app"
+  },
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [{ "pattern": "chat.visioffice.app", "custom_domain": true }]
+}

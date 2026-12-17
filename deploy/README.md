@@ -101,6 +101,50 @@ rtc.chat.visioffice.app {
 
 (If you are on a fresh box with no existing proxy, skip this and start Compose with `--profile caddy`.)
 
+### Option C: Web client on Cloudflare Workers
+
+Cloudflare can serve the web client, as with the other VisiOffice web apps. The Worker in
+[`apps/web/worker/index.ts`](../apps/web/worker/index.ts) serves the built page on `chat.visioffice.app`. It passes
+`/v1/*` (including the `/v1/ws` WebSocket), `/auth/*`, `/api/*` and `/up` through to the server at a separate
+origin name (`API_ORIGIN`, `chat-api.visioffice.app`). Browsers and the native apps keep using
+`chat.visioffice.app` as their one origin, so cookies, the OIDC callback and back-channel logout don't change.
+`AWEN_PUBLIC_URL` stays `https://chat.visioffice.app`.
+
+Each request passed on carries a shared secret in `X-Awen-Origin-Secret`, and the visitor's IP in
+`X-Awen-Client-IP`. The proxy in front of the server must refuse requests without the secret, and must turn the IP
+header into `X-Forwarded-For`, which the server's rate limits read. With Caddy, keep the secret in Caddy's
+environment, not in the Caddyfile:
+
+```caddyfile
+chat-api.visioffice.app {
+	@worker header X-Awen-Origin-Secret {$AWEN_ORIGIN_SECRET}
+	handle @worker {
+		reverse_proxy 127.0.0.1:8080 {
+			header_up -X-Awen-Origin-Secret
+			header_up X-Forwarded-For {http.request.header.X-Awen-Client-IP}
+			flush_interval -1
+		}
+	}
+	respond 403
+}
+```
+
+`rtc.chat.visioffice.app` keeps pointing straight at the server, DNS-only. WebRTC media can't go through Cloudflare.
+
+```bash
+cd apps/web
+pnpm dlx wrangler@4.172.1 secret put AWEN_ORIGIN_SECRET   # once, the same value as the proxy's
+pnpm deploy                                             # build, then wrangler deploy
+pnpm test:worker                                        # the Worker's routing and header tests
+```
+
+Switching an existing host over:
+1. Add the `chat-api` DNS record and the proxy site, and set the secret on both sides.
+2. Deploy the Worker. Its custom domain takes over `chat.visioffice.app` from the old `A` record.
+3. Remove the server's own `chat.visioffice.app` site from the proxy.
+
+The server image still contains the page, so a host without the Worker keeps working.
+
 ## 4. Secrets & Launch
 
 Copy `deploy/.env.prod.example` to `deploy/.env.prod` (`chmod 600 deploy/.env.prod`) and populate secrets from VisiPass (`vp`) — `op://Awen/GRID_CLIENT/credential` for `AWEN_OIDC_CLIENT_SECRET`, plus Postgres, LiveKit, and R2 credentials stored in the `Awen` vault. Or inject `op://` references directly at start time via `vp run` / `vp inject`.

@@ -67,6 +67,8 @@ jobs:
         run: pnpm --dir apps/web install --frozen-lockfile
       - name: Typecheck and build web client
         run: pnpm --dir apps/web build
+      - name: Test the web Worker
+        run: pnpm --dir apps/web test:worker
 
   ios-kit:
     runs-on: ubuntu-latest
