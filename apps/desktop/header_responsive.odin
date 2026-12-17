@@ -321,13 +321,13 @@ build_channel_header :: proc(
 			fill = clear_col, hover = live_hover, border = clear_col, text = clear_col, corner_radius = 15, font_size = 12,
 		})
 		if tip_n^ < MAX_TOOLTIPS {
-			tip_s := fmt.bprintf(app.tooltip_bufs[tip_n^][:], "Sync live — click to join (%s⇧H)", mod_s)
+			tip_s := fmt.bprintf(app.tooltip_bufs[tip_n^][:], "Sync live: join the call in this channel (%s⇧H)", mod_s)
 			app.tooltips[tip_n^] = {id = ID_BTN_JAM, text = tip_s}
 			tip_n^ += 1
 		}
 	} else {
 		rx -= HEADER_ICON_BTN_SZ
-		jam_tip := fmt.tprintf("Start a Sync (%sShift+H)", mod_s) when ODIN_OS != .Darwin else "Start a Sync (⌘⇧H)"
+		jam_tip := fmt.tprintf("Start a Sync: a live voice and video call with this channel (%sShift+H)", mod_s) when ODIN_OS != .Darwin else "Start a Sync: a live voice and video call with this channel (⌘⇧H)"
 		emit_hdr_icon_button(
 			app, c, tip_n,
 			ID_HDR_JAM_BG, ID_HDR_JAM_ICON, ID_BTN_JAM,
