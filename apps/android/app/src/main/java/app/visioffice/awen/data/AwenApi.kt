@@ -395,6 +395,166 @@ class AwenApi(
         request("POST", "/v1/me/push-devices", json.encodeToString(Body("fcm", fcmToken, blindWake)))
     }
 
+    // Agents: Create, Revoke, Profiles, Drafts, Suggestions, Autonomy, Statuses, Automations
+    suspend fun createAgent(workspaceId: String, payload: AgentCreateRequest): AgentCreateResponse {
+        val raw = request(
+            "POST",
+            "/v1/workspaces/$workspaceId/agents",
+            payload.toJsonString(json),
+            workspaceOverride = workspaceId,
+        )
+        return json.decodeFromString(raw)
+    }
+
+    suspend fun revokeActor(workspaceId: String, actorId: String): RevokeActorResponse {
+        val raw = request(
+            "DELETE",
+            "/v1/workspaces/$workspaceId/actors/$actorId",
+            workspaceOverride = workspaceId,
+        )
+        return json.decodeFromString(raw)
+    }
+
+    suspend fun getAgentProfile(actorId: String, workspaceId: String? = null): AgentProfile {
+        val raw = request("GET", "/v1/agents/$actorId/profile", workspaceOverride = workspaceId)
+        return json.decodeFromString(raw)
+    }
+
+    suspend fun updateAgentProfile(
+        actorId: String,
+        patch: AgentProfilePatch,
+        workspaceId: String? = null,
+    ): AgentProfile {
+        val raw = request(
+            "PATCH",
+            "/v1/agents/$actorId/profile",
+            patch.toJsonString(json),
+            workspaceOverride = workspaceId,
+        )
+        return json.decodeFromString(raw)
+    }
+
+    suspend fun listChannelDrafts(channelId: String): List<AgentDraft> {
+        val raw = request("GET", "/v1/channels/$channelId/drafts")
+        return json.decodeFromString<DraftsResponse>(raw).drafts
+    }
+
+    suspend fun sendDraft(draftId: String, body: String? = null): DraftSendResponse {
+        val bodyJson = if (body != null) """{"body":${json.encodeToString(body)}}""" else "{}"
+        val raw = request("POST", "/v1/drafts/$draftId/send", bodyJson)
+        return json.decodeFromString(raw)
+    }
+
+    suspend fun discardDraft(draftId: String): AgentDraft {
+        val raw = request("POST", "/v1/drafts/$draftId/discard", "{}")
+        return json.decodeFromString(raw)
+    }
+
+    suspend fun listChannelSuggestions(channelId: String): List<AgentSuggestion> {
+        val raw = request("GET", "/v1/channels/$channelId/suggestions")
+        return json.decodeFromString<SuggestionsResponse>(raw).suggestions
+    }
+
+    suspend fun acceptSuggestion(suggestionId: String): SuggestionAcceptResponse {
+        val raw = request("POST", "/v1/suggestions/$suggestionId/accept", "{}")
+        return json.decodeFromString(raw)
+    }
+
+    suspend fun dismissSuggestion(suggestionId: String): AgentSuggestion {
+        val raw = request("POST", "/v1/suggestions/$suggestionId/dismiss", "{}")
+        return json.decodeFromString(raw)
+    }
+
+    suspend fun listAgentAutonomy(actorId: String, workspaceId: String? = null): AgentAutonomyListResponse {
+        val raw = request("GET", "/v1/agents/$actorId/autonomy", workspaceOverride = workspaceId)
+        return json.decodeFromString(raw)
+    }
+
+    suspend fun getAgentChannelAutonomy(
+        actorId: String,
+        channelId: String,
+        workspaceId: String? = null,
+    ): ChannelAutonomyResponse {
+        val raw = request(
+            "GET",
+            "/v1/agents/$actorId/channels/$channelId/autonomy",
+            workspaceOverride = workspaceId,
+        )
+        return json.decodeFromString(raw)
+    }
+
+    suspend fun setAgentChannelAutonomy(
+        actorId: String,
+        channelId: String,
+        autonomy: String?,
+        workspaceId: String? = null,
+    ): ChannelAutonomyResponse {
+        val bodyJson = if (autonomy != null) {
+            """{"autonomy":${json.encodeToString(autonomy)}}"""
+        } else {
+            """{"autonomy":null}"""
+        }
+        val raw = request(
+            "PUT",
+            "/v1/agents/$actorId/channels/$channelId/autonomy",
+            bodyJson,
+            workspaceOverride = workspaceId,
+        )
+        return json.decodeFromString(raw)
+    }
+
+    suspend fun clearAgentChannelAutonomy(
+        actorId: String,
+        channelId: String,
+        workspaceId: String? = null,
+    ): ChannelAutonomyResponse {
+        val raw = request(
+            "DELETE",
+            "/v1/agents/$actorId/channels/$channelId/autonomy",
+            workspaceOverride = workspaceId,
+        )
+        return json.decodeFromString(raw)
+    }
+
+    suspend fun listChannelAgentStatuses(channelId: String): List<AgentStatus> {
+        val raw = request("GET", "/v1/channels/$channelId/agent-statuses")
+        return json.decodeFromString<AgentStatusesResponse>(raw).statuses
+    }
+
+    suspend fun listAutomations(workspaceId: String, agentActorId: String? = null): List<AgentAutomation> {
+        val qs = if (!agentActorId.isNullOrBlank()) {
+            "?agent_actor_id=${URLEncoder.encode(agentActorId, "UTF-8")}"
+        } else {
+            ""
+        }
+        val raw = request("GET", "/v1/workspaces/$workspaceId/automations$qs", workspaceOverride = workspaceId)
+        return json.decodeFromString<AutomationsResponse>(raw).automations
+    }
+
+    suspend fun createAutomation(workspaceId: String, payload: AgentAutomationCreate): AgentAutomation {
+        val raw = request(
+            "POST",
+            "/v1/workspaces/$workspaceId/automations",
+            json.encodeToString(payload),
+            workspaceOverride = workspaceId,
+        )
+        return json.decodeFromString(raw)
+    }
+
+    suspend fun updateAutomation(automationId: String, patch: AgentAutomationPatch): AgentAutomation {
+        val raw = request("PATCH", "/v1/automations/$automationId", patch.toJsonString(json))
+        return json.decodeFromString(raw)
+    }
+
+    suspend fun deleteAutomation(automationId: String) {
+        request("DELETE", "/v1/automations/$automationId")
+    }
+
+    suspend fun runAutomationNow(automationId: String): AutomationRunResponse {
+        val raw = request("POST", "/v1/automations/$automationId/run", "{}")
+        return json.decodeFromString(raw)
+    }
+
     private suspend fun request(
         method: String,
         path: String,

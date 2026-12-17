@@ -6,6 +6,7 @@ import android.os.Build
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import app.visioffice.awen.data.*
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -58,6 +59,10 @@ data class AwenUiState(
     val forwardingMessage: Message? = null,
     val composerDraft: String = "",
     val triggeredReminders: List<Reminder> = emptyList(),
+    // Agent teammates state (issue #59)
+    val agentState: AgentWorkspaceState = AgentWorkspaceState(),
+    val typingByChannel: Map<String, Set<String>> = emptyMap(),
+    val inspectedAgent: Actor? = null,
 ) {
     val activeChannel: Channel? get() = channels.firstOrNull { it.id == activeChannelId }
     val activeMessages: List<Message> get() = activeChannelId?.let { messagesByChannel[it] }.orEmpty()
@@ -65,7 +70,27 @@ data class AwenUiState(
     val isDndActive: Boolean get() = dndUntil > System.currentTimeMillis() / 1000L
     val activeChannelNotifLevel: String get() = activeChannelId?.let { notifPrefsByChannel[it] } ?: "all"
     val activeChannelPinnedIds: Set<String> get() = channelPins.map { it.messageId }.toSet()
+    val canResolveDrafts: Boolean get() = AgentStateReducer.canResolveDrafts(me)
+    val activeChannelDrafts: List<AgentDraft>
+        get() = activeChannelId?.let { agentState.pendingDraftsForChannel(it) }.orEmpty()
+    val activeChannelSuggestions: List<AgentSuggestion>
+        get() = activeChannelId?.let { agentState.pendingSuggestionsForChannel(it) }.orEmpty()
+    val activeChannelAgentStatuses: List<AgentStatus>
+        get() = activeChannelId?.let { agentState.activeStatusesFor(it, threadRootId = null) }.orEmpty()
+    val activeChannelTypingActorIds: Set<String>
+        get() = activeChannelId?.let { typingByChannel[it] }.orEmpty()
+    val activeChannelAcceptedSuggestions: List<AcceptedSuggestionNotice>
+        get() = activeChannelId?.let { agentState.acceptedSuggestionsFor(it, threadRootId = null) }.orEmpty()
+
+    fun canManageAgent(agent: Actor): Boolean =
+        AgentStateReducer.canManageAgent(agent, me, activeWorkspace)
 }
+
+data class AgentCreationOutcome(
+    val response: AgentCreateResponse,
+    val addedChannelNames: List<String>,
+    val channelWarnings: List<String>,
+)
 
 class AwenViewModel(app: Application) : AndroidViewModel(app) {
     private val store = SecureSessionStore(app)
@@ -79,6 +104,10 @@ class AwenViewModel(app: Application) : AndroidViewModel(app) {
 
     private var api: AwenApi? = null
     private var socket: AwenSocket? = null
+    private val agentStatusExpiryJobs = mutableMapOf<String, Job>()
+    private val typingExpiryJobs = mutableMapOf<String, Job>()
+    private var agentProfilePrefetchJob: Job? = null
+    private var lastTypingSentAtMs: Long = 0L
 
     init {
         val saved = store.load()
@@ -95,6 +124,23 @@ class AwenViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setComposerDraft(text: String) {
         _state.update { it.copy(composerDraft = text) }
+        val cid = _state.value.activeChannelId
+        val now = System.currentTimeMillis()
+        if (text.isNotBlank() && cid != null && now - lastTypingSentAtMs >= 3_000L) {
+            lastTypingSentAtMs = now
+            socket?.sendTyping(cid)
+        }
+    }
+
+    fun inspectAgent(actor: Actor?) {
+        _state.update { it.copy(inspectedAgent = actor) }
+        if (actor != null && actor.isAgent) {
+            viewModelScope.launch { loadAgentProfile(actor.id) }
+        }
+    }
+
+    fun showStatusNotice(message: String) {
+        _state.update { it.copy(statusMessage = message) }
     }
 
     fun clearStatusMessage() {
@@ -147,6 +193,7 @@ class AwenViewModel(app: Application) : AndroidViewModel(app) {
         val cur = store.load()
         if (cur != null) store.save(cur.copy(activeWorkspaceId = ws.id))
         api?.workspaceId = ws.id
+        cancelAgentBackgroundJobs()
         _state.update {
             it.copy(
                 activeChannelId = null,
@@ -156,6 +203,9 @@ class AwenViewModel(app: Application) : AndroidViewModel(app) {
                 channelFiles = emptyList(),
                 highlightedMessageId = null,
                 hasMoreMessages = false,
+                agentState = AgentWorkspaceState(),
+                typingByChannel = emptyMap(),
+                inspectedAgent = null,
             )
         }
         loadWorkspace(ws.id)
@@ -185,8 +235,11 @@ class AwenViewModel(app: Application) : AndroidViewModel(app) {
                 val channels = channelsDef.await()
                 val unread = channels.filter { it.unreadCount > 0 }.associate { it.id to it.unreadCount }
 
-                val onlineSet = presenceDef.await()?.onlineActorIds.orEmpty().toMutableSet()
+                val presenceRes = presenceDef.await()
+                val onlineSet = presenceRes?.onlineActorIds.orEmpty().toMutableSet()
                 onlineSet.add(meRes.actor.id)
+                val pausedIds = presenceRes?.pausedAgentIds.orEmpty()
+                val agentClients = presenceRes?.agentClients.orEmpty()
                 val stars = starsDef.await()?.channelIds.orEmpty().toSet()
                 val notifRes = notifDef.await()
                 val notifMap = notifRes?.channels.orEmpty().associate { it.channelId to it.level }
@@ -217,10 +270,12 @@ class AwenViewModel(app: Application) : AndroidViewModel(app) {
                         customEmoji = customEmoji,
                         threads = threads,
                         activityItems = activity,
+                        agentState = AgentStateReducer.applyPresence(it.agentState, pausedIds, agentClients),
                         error = null,
                     )
                 }
 
+                prefetchAgentProfiles(actors, wsId)
                 val first = channels.firstOrNull { it.name == "general" } ?: channels.firstOrNull()
                 if (first != null) selectChannel(first.id)
                 connectSocket(wsId, channels.map { it.id })
@@ -245,10 +300,22 @@ class AwenViewModel(app: Application) : AndroidViewModel(app) {
         }
         viewModelScope.launch {
             runCatching {
-                val msgRes = client.listMessages(channelId)
+                val msgDef = async { client.listMessages(channelId) }
+                val jamDef = async { runCatching { client.getActiveJam(channelId) }.getOrNull() }
+                val pinsDef = async { runCatching { client.listChannelPins(channelId) }.getOrDefault(emptyList()) }
+                val draftsDef = async { runCatching { client.listChannelDrafts(channelId) }.getOrDefault(emptyList()) }
+                val suggestionsDef = async { runCatching { client.listChannelSuggestions(channelId) }.getOrDefault(emptyList()) }
+                val statusesDef = async { runCatching { client.listChannelAgentStatuses(channelId) }.getOrDefault(emptyList()) }
+
+                val msgRes = msgDef.await()
                 val msgs = msgRes.messages
-                val jamRes = runCatching { client.getActiveJam(channelId) }.getOrNull()
-                val pins = runCatching { client.listChannelPins(channelId) }.getOrDefault(emptyList())
+                val jamRes = jamDef.await()
+                val pins = pinsDef.await()
+                val drafts = draftsDef.await()
+                val suggestions = suggestionsDef.await()
+                val statuses = statusesDef.await()
+                val nowUnix = System.currentTimeMillis() / 1000L
+
                 _state.update { st ->
                     if (st.activeChannelId != channelId) return@update st
                     val nextRx = st.reactionsByMessage.toMutableMap()
@@ -256,14 +323,19 @@ class AwenViewModel(app: Application) : AndroidViewModel(app) {
                     val nextJams = st.activeJamByChannel.toMutableMap()
                     if (jamRes?.active == true && jamRes.jam != null) nextJams[channelId] = jamRes.jam
                     else nextJams.remove(channelId)
+                    var nextAgents = AgentStateReducer.replaceChannelDrafts(st.agentState, channelId, drafts)
+                    nextAgents = AgentStateReducer.replaceChannelSuggestions(nextAgents, channelId, suggestions)
+                    nextAgents = AgentStateReducer.replaceChannelStatuses(nextAgents, channelId, statuses, nowUnix)
                     st.copy(
                         messagesByChannel = st.messagesByChannel + (channelId to msgs),
                         reactionsByMessage = nextRx,
                         activeJamByChannel = nextJams,
                         channelPins = pins,
                         hasMoreMessages = msgRes.hasMore,
+                        agentState = nextAgents,
                     )
                 }
+                scheduleStatusTimersForChannel(channelId, statuses)
                 msgs.lastOrNull()?.seq?.takeIf { it > 0 }?.let { seq ->
                     runCatching { client.markRead(channelId, seq) }
                 }
@@ -321,12 +393,19 @@ class AwenViewModel(app: Application) : AndroidViewModel(app) {
                 val msgs = msgRes.messages
                 val pins = runCatching { client.listChannelPins(channelId) }.getOrDefault(emptyList())
                 val jamRes = runCatching { client.getActiveJam(channelId) }.getOrNull()
+                val drafts = runCatching { client.listChannelDrafts(channelId) }.getOrDefault(emptyList())
+                val suggestions = runCatching { client.listChannelSuggestions(channelId) }.getOrDefault(emptyList())
+                val statuses = runCatching { client.listChannelAgentStatuses(channelId) }.getOrDefault(emptyList())
+                val nowUnix = System.currentTimeMillis() / 1000L
                 _state.update { st ->
                     val nextRx = st.reactionsByMessage.toMutableMap()
                     msgs.forEach { m -> if (m.reactions.isNotEmpty()) nextRx[m.id] = m.reactions }
                     val nextJams = st.activeJamByChannel.toMutableMap()
                     if (jamRes?.active == true && jamRes.jam != null) nextJams[channelId] = jamRes.jam
                     else nextJams.remove(channelId)
+                    var nextAgents = AgentStateReducer.replaceChannelDrafts(st.agentState, channelId, drafts)
+                    nextAgents = AgentStateReducer.replaceChannelSuggestions(nextAgents, channelId, suggestions)
+                    nextAgents = AgentStateReducer.replaceChannelStatuses(nextAgents, channelId, statuses, nowUnix)
                     st.copy(
                         messagesByChannel = st.messagesByChannel + (channelId to msgs),
                         reactionsByMessage = nextRx,
@@ -334,8 +413,10 @@ class AwenViewModel(app: Application) : AndroidViewModel(app) {
                         channelPins = pins,
                         hasMoreMessages = msgRes.hasMore,
                         highlightedMessageId = messageId,
+                        agentState = nextAgents,
                     )
                 }
+                scheduleStatusTimersForChannel(channelId, statuses)
                 delay(4_000L)
                 _state.update { st ->
                     if (st.highlightedMessageId == messageId) st.copy(highlightedMessageId = null) else st
@@ -973,7 +1054,198 @@ class AwenViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { runCatching { client.registerPushDevice(fcmToken, blindWake = true) } }
     }
 
+    // Agents: Profiles, Create, Pause, Revoke, Drafts, Suggestions, Per-Channel Autonomy, Automations
+    suspend fun loadAgentProfile(actorId: String): Result<AgentProfile> {
+        val client = api ?: return Result.failure(IllegalStateException("Not signed in"))
+        val wsId = _state.value.activeWorkspace?.id
+        return runCatching { client.getAgentProfile(actorId, wsId) }.onSuccess { profile ->
+            _state.update { st -> st.copy(agentState = AgentStateReducer.applyProfile(st.agentState, profile)) }
+        }
+    }
+
+    suspend fun updateAgentProfile(actorId: String, patch: AgentProfilePatch): Result<AgentProfile> {
+        val client = api ?: return Result.failure(IllegalStateException("Not signed in"))
+        val wsId = _state.value.activeWorkspace?.id
+        return runCatching { client.updateAgentProfile(actorId, patch, wsId) }.onSuccess { profile ->
+            if (!profile.enabled) cancelStatusTimersForActor(actorId)
+            _state.update { st ->
+                st.copy(
+                    agentState = AgentStateReducer.applyProfile(st.agentState, profile),
+                    statusMessage = "Agent settings saved",
+                )
+            }
+        }
+    }
+
+    suspend fun setAgentPaused(actorId: String, paused: Boolean): Result<AgentProfile> {
+        val client = api ?: return Result.failure(IllegalStateException("Not signed in"))
+        val wsId = _state.value.activeWorkspace?.id
+        return runCatching {
+            client.updateAgentProfile(actorId, AgentProfilePatch(enabled = !paused), wsId)
+        }.onSuccess { profile ->
+            if (!profile.enabled) cancelStatusTimersForActor(actorId)
+            _state.update { st ->
+                st.copy(
+                    agentState = AgentStateReducer.applyProfile(st.agentState, profile),
+                    statusMessage = if (paused) "Agent paused" else "Agent resumed",
+                )
+            }
+        }
+    }
+
+    suspend fun createAgent(
+        request: AgentCreateRequest,
+        channelIds: List<String>,
+    ): Result<AgentCreationOutcome> {
+        val client = api ?: return Result.failure(IllegalStateException("Not signed in"))
+        val wsId = _state.value.activeWorkspace?.id ?: return Result.failure(IllegalStateException("No active workspace"))
+        return runCatching {
+            val res = client.createAgent(wsId, request)
+            val addedNames = mutableListOf<String>()
+            val warnings = mutableListOf<String>()
+            val channelsById = _state.value.channels.associateBy { it.id }
+            channelIds.distinct().forEach { cid ->
+                val ch = channelsById[cid]
+                runCatching { client.addChannelMember(cid, res.actor.id, "member") }
+                    .onSuccess { if (ch != null) addedNames.add("#${ch.name}") }
+                    .onFailure { err ->
+                        warnings.add("#${ch?.name ?: cid}: ${err.message ?: "failed to add"}")
+                    }
+            }
+            _state.update { st ->
+                val nextActors = if (st.actors.any { it.id == res.actor.id }) st.actors else st.actors + res.actor
+                val nextAgents = res.profile?.let { AgentStateReducer.applyProfile(st.agentState, it) } ?: st.agentState
+                st.copy(
+                    actors = nextActors,
+                    agentState = nextAgents,
+                    statusMessage = "Created @${res.actor.handle}",
+                )
+            }
+            AgentCreationOutcome(res, addedNames, warnings)
+        }
+    }
+
+    suspend fun revokeAgent(actorId: String): Result<Unit> {
+        val client = api ?: return Result.failure(IllegalStateException("Not signed in"))
+        val wsId = _state.value.activeWorkspace?.id ?: return Result.failure(IllegalStateException("No active workspace"))
+        return runCatching {
+            val res = client.revokeActor(wsId, actorId)
+            val revokedSet = (res.revokedActorIds + actorId).toSet()
+            revokedSet.forEach { cancelStatusTimersForActor(it) }
+            _state.update { st ->
+                var nextAgents = st.agentState
+                revokedSet.forEach { id -> nextAgents = AgentStateReducer.clearStatusesForActor(nextAgents, id) }
+                st.copy(
+                    actors = st.actors.map { a -> if (a.id in revokedSet) a.copy(status = "revoked") else a },
+                    agentState = nextAgents,
+                    inspectedAgent = if (st.inspectedAgent?.id in revokedSet) null else st.inspectedAgent,
+                    statusMessage = "Agent revoked",
+                )
+            }
+        }
+    }
+
+    suspend fun sendDraft(draftId: String, channelId: String, editedBody: String? = null): Result<DraftSendResponse> {
+        val client = api ?: return Result.failure(IllegalStateException("Not signed in"))
+        return runCatching { client.sendDraft(draftId, editedBody) }.onSuccess { res ->
+            appendMessage(res.message)
+            _state.update { st ->
+                st.copy(agentState = AgentStateReducer.removeDraft(st.agentState, channelId, draftId))
+            }
+        }
+    }
+
+    suspend fun discardDraft(draftId: String, channelId: String): Result<Unit> {
+        val client = api ?: return Result.failure(IllegalStateException("Not signed in"))
+        return runCatching {
+            client.discardDraft(draftId)
+            _state.update { st ->
+                st.copy(agentState = AgentStateReducer.removeDraft(st.agentState, channelId, draftId))
+            }
+        }
+    }
+
+    fun removeStaleDraft(channelId: String, draftId: String) {
+        _state.update { st -> st.copy(agentState = AgentStateReducer.removeDraft(st.agentState, channelId, draftId)) }
+    }
+
+    suspend fun acceptSuggestion(suggestion: AgentSuggestion): Result<SuggestionAcceptResponse> {
+        val client = api ?: return Result.failure(IllegalStateException("Not signed in"))
+        return runCatching { client.acceptSuggestion(suggestion.id) }.onSuccess { res ->
+            val nowUnix = System.currentTimeMillis() / 1000L
+            _state.update { st ->
+                st.copy(agentState = AgentStateReducer.resolveSuggestion(st.agentState, res.suggestion, nowUnix))
+            }
+        }
+    }
+
+    suspend fun dismissSuggestion(suggestion: AgentSuggestion): Result<Unit> {
+        val client = api ?: return Result.failure(IllegalStateException("Not signed in"))
+        return runCatching {
+            val resolved = client.dismissSuggestion(suggestion.id)
+            _state.update { st ->
+                st.copy(agentState = AgentStateReducer.resolveSuggestion(st.agentState, resolved))
+            }
+        }
+    }
+
+    fun removeStaleSuggestion(channelId: String, suggestionId: String) {
+        _state.update { st ->
+            st.copy(agentState = AgentStateReducer.removeSuggestion(st.agentState, channelId, suggestionId))
+        }
+    }
+
+    suspend fun listAgentAutonomy(actorId: String): Result<AgentAutonomyListResponse> {
+        val client = api ?: return Result.failure(IllegalStateException("Not signed in"))
+        val wsId = _state.value.activeWorkspace?.id
+        return runCatching { client.listAgentAutonomy(actorId, wsId) }
+    }
+
+    suspend fun setAgentChannelAutonomy(
+        actorId: String,
+        channelId: String,
+        autonomy: String?,
+    ): Result<ChannelAutonomyResponse> {
+        val client = api ?: return Result.failure(IllegalStateException("Not signed in"))
+        val wsId = _state.value.activeWorkspace?.id
+        return runCatching {
+            if (autonomy == null) {
+                client.clearAgentChannelAutonomy(actorId, channelId, wsId)
+            } else {
+                client.setAgentChannelAutonomy(actorId, channelId, autonomy, wsId)
+            }
+        }
+    }
+
+    suspend fun listAutomations(agentActorId: String): Result<List<AgentAutomation>> {
+        val client = api ?: return Result.failure(IllegalStateException("Not signed in"))
+        val wsId = _state.value.activeWorkspace?.id ?: return Result.failure(IllegalStateException("No active workspace"))
+        return runCatching { client.listAutomations(wsId, agentActorId) }
+    }
+
+    suspend fun createAutomation(payload: AgentAutomationCreate): Result<AgentAutomation> {
+        val client = api ?: return Result.failure(IllegalStateException("Not signed in"))
+        val wsId = _state.value.activeWorkspace?.id ?: return Result.failure(IllegalStateException("No active workspace"))
+        return runCatching { client.createAutomation(wsId, payload) }
+    }
+
+    suspend fun updateAutomation(automationId: String, patch: AgentAutomationPatch): Result<AgentAutomation> {
+        val client = api ?: return Result.failure(IllegalStateException("Not signed in"))
+        return runCatching { client.updateAutomation(automationId, patch) }
+    }
+
+    suspend fun deleteAutomation(automationId: String): Result<Unit> {
+        val client = api ?: return Result.failure(IllegalStateException("Not signed in"))
+        return runCatching { client.deleteAutomation(automationId) }
+    }
+
+    suspend fun runAutomationNow(automationId: String): Result<AutomationRunResponse> {
+        val client = api ?: return Result.failure(IllegalStateException("Not signed in"))
+        return runCatching { client.runAutomationNow(automationId) }
+    }
+
     fun signOut() {
+        cancelAgentBackgroundJobs()
         socket?.close()
         socket = null
         store.clear()
@@ -1018,7 +1290,14 @@ class AwenViewModel(app: Application) : AndroidViewModel(app) {
                             _state.update { st ->
                                 val next = res.onlineActorIds.toMutableSet()
                                 if (!aid.isNullOrBlank()) next.add(aid)
-                                st.copy(onlineActorIds = next)
+                                st.copy(
+                                    onlineActorIds = next,
+                                    agentState = AgentStateReducer.applyPresence(
+                                        st.agentState,
+                                        res.pausedAgentIds,
+                                        res.agentClients,
+                                    ),
+                                )
                             }
                         }
                     }
@@ -1026,13 +1305,72 @@ class AwenViewModel(app: Application) : AndroidViewModel(app) {
                 return
             }
             "ephemeral" -> {
-                if (frame.type == "presence.updated") {
-                    val aid = frame.resolvedPresenceActorId
-                    val isOnline = frame.resolvedPresenceOnline
-                    if (!aid.isNullOrBlank() && isOnline != null) {
-                        _state.update { st ->
-                            val next = if (isOnline) st.onlineActorIds + aid else st.onlineActorIds - aid
-                            st.copy(onlineActorIds = next)
+                when (frame.type) {
+                    "presence.updated" -> {
+                        val aid = frame.resolvedPresenceActorId
+                        val isOnline = frame.resolvedPresenceOnline
+                        if (!aid.isNullOrBlank() && isOnline != null) {
+                            _state.update { st ->
+                                val next = if (isOnline) st.onlineActorIds + aid else st.onlineActorIds - aid
+                                st.copy(onlineActorIds = next)
+                            }
+                        }
+                    }
+                    "agent.status" -> {
+                        frame.resolvedAgentStatus?.let { applyAgentStatusWithTimer(it) }
+                    }
+                    "agent.client_updated" -> {
+                        val aid = frame.resolvedAgentClientActorId
+                        val clientName = frame.resolvedAgentClientName
+                        if (!aid.isNullOrBlank() && clientName != null) {
+                            _state.update { st ->
+                                st.copy(
+                                    agentState = AgentStateReducer.applyClientUpdated(st.agentState, aid, clientName),
+                                )
+                            }
+                        }
+                    }
+                    "typing" -> {
+                        val cid = frame.channelId
+                        val aid = frame.actorId
+                        if (!cid.isNullOrBlank() && !aid.isNullOrBlank() && aid != _state.value.me?.id) {
+                            recordTyping(cid, aid)
+                        }
+                    }
+                    "jam.transcribing" -> {
+                        frame.resolvedJamTranscribing?.let { upd ->
+                            _state.update { st ->
+                                val existing = st.activeJamByChannel[upd.channelId]
+                                val updatedJam = when {
+                                    upd.jam != null -> upd.jam.copy(
+                                        transcribing = upd.transcribing,
+                                        listeningAgentIds = upd.listeningAgentIds,
+                                    )
+                                    existing != null && existing.id == upd.jamId -> existing.copy(
+                                        transcribing = upd.transcribing,
+                                        listeningAgentIds = upd.listeningAgentIds,
+                                    )
+                                    else -> null
+                                }
+                                val nextActive = if (updatedJam != null) {
+                                    st.activeJamByChannel + (upd.channelId to updatedJam)
+                                } else {
+                                    st.activeJamByChannel
+                                }
+                                val nextJoined = st.joinedJam?.let { joined ->
+                                    if (joined.jam.id == upd.jamId) {
+                                        joined.copy(
+                                            jam = joined.jam.copy(
+                                                transcribing = upd.transcribing,
+                                                listeningAgentIds = upd.listeningAgentIds,
+                                            ),
+                                        )
+                                    } else {
+                                        joined
+                                    }
+                                }
+                                st.copy(activeJamByChannel = nextActive, joinedJam = nextJoined)
+                            }
                         }
                     }
                 }
@@ -1064,6 +1402,16 @@ class AwenViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
             "message.created" -> runCatching { json.decodeFromString<Message>(evt.payloadJson) }.onSuccess { msg ->
+                _state.update { st ->
+                    st.copy(
+                        agentState = AgentStateReducer.clearAcceptedSuggestionsForMessage(
+                            st.agentState,
+                            channelId = msg.channelId,
+                            authorId = msg.authorId,
+                            threadRootId = msg.threadRootId,
+                        ),
+                    )
+                }
                 val isReply = !msg.threadRootId.isNullOrEmpty()
                 if (isReply) {
                     _state.update { st ->
@@ -1298,8 +1646,30 @@ class AwenViewModel(app: Application) : AndroidViewModel(app) {
                     st.copy(reactionsByMessage = st.reactionsByMessage + (rx.messageId to cur))
                 }
             }
+            "agent.draft" -> runCatching { json.decodeFromString<AgentDraft>(evt.payloadJson) }.onSuccess { draft ->
+                _state.update { st -> st.copy(agentState = AgentStateReducer.upsertDraft(st.agentState, draft)) }
+            }
+            "agent.draft_resolved" -> runCatching { json.decodeFromString<AgentDraft>(evt.payloadJson) }.onSuccess { draft ->
+                _state.update { st -> st.copy(agentState = AgentStateReducer.removeDraft(st.agentState, draft.channelId, draft.id)) }
+            }
+            "agent.suggestion" -> runCatching { json.decodeFromString<AgentSuggestion>(evt.payloadJson) }.onSuccess { sug ->
+                _state.update { st -> st.copy(agentState = AgentStateReducer.upsertSuggestion(st.agentState, sug)) }
+            }
+            "agent.suggestion_resolved" -> runCatching { json.decodeFromString<AgentSuggestion>(evt.payloadJson) }.onSuccess { sug ->
+                _state.update { st -> st.copy(agentState = AgentStateReducer.resolveSuggestion(st.agentState, sug)) }
+            }
+            "agent.profile_updated" -> runCatching { json.decodeFromString<AgentProfile>(evt.payloadJson) }.onSuccess { profile ->
+                if (!profile.enabled) cancelStatusTimersForActor(profile.actorId)
+                _state.update { st -> st.copy(agentState = AgentStateReducer.applyProfile(st.agentState, profile)) }
+            }
             "jam.started" -> runCatching { json.decodeFromString<Jam>(evt.payloadJson) }.onSuccess { jam ->
-                _state.update { st -> st.copy(activeJamByChannel = st.activeJamByChannel + (jam.channelId to jam)) }
+                _state.update { st ->
+                    val nextJoined = st.joinedJam?.let { j -> if (j.jam.id == jam.id) j.copy(jam = jam) else j }
+                    st.copy(
+                        activeJamByChannel = st.activeJamByChannel + (jam.channelId to jam),
+                        joinedJam = nextJoined,
+                    )
+                }
             }
             "jam.ended" -> runCatching { json.decodeFromString<Jam>(evt.payloadJson) }.onSuccess { jam ->
                 _state.update { st ->
@@ -1338,7 +1708,114 @@ class AwenViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private fun prefetchAgentProfiles(actors: List<Actor>, wsId: String) {
+        val client = api ?: return
+        agentProfilePrefetchJob?.cancel()
+        val agents = actors.filter { it.isAgent && !it.isRevoked }
+        if (agents.isEmpty()) return
+        agentProfilePrefetchJob = viewModelScope.launch {
+            agents.forEach { ag ->
+                val profile = runCatching { client.getAgentProfile(ag.id, wsId) }.getOrNull() ?: return@forEach
+                _state.update { st ->
+                    if (st.activeWorkspace?.id != wsId) st
+                    else st.copy(agentState = AgentStateReducer.applyProfile(st.agentState, profile))
+                }
+            }
+        }
+    }
+
+    private fun applyAgentStatusWithTimer(status: AgentStatus) {
+        val key = status.statusKey
+        agentStatusExpiryJobs.remove(key)?.cancel()
+        val nowUnix = System.currentTimeMillis() / 1000L
+        _state.update { st ->
+            st.copy(agentState = AgentStateReducer.applyAgentStatus(st.agentState, status, nowUnix))
+        }
+        if (status.isIdle || status.isExpired(nowUnix)) return
+        val delayMs = computeStatusExpiryDelayMs(status, nowUnix)
+        val updatedAt = status.updatedAt
+        agentStatusExpiryJobs[key] = viewModelScope.launch {
+            delay(delayMs)
+            _state.update { st ->
+                val current = st.agentState.statusesByKey[key]
+                if (current != null && current.updatedAt == updatedAt) {
+                    st.copy(agentState = st.agentState.copy(statusesByKey = st.agentState.statusesByKey - key))
+                } else {
+                    st
+                }
+            }
+            agentStatusExpiryJobs.remove(key)
+        }
+    }
+
+    private fun scheduleStatusTimersForChannel(channelId: String, statuses: List<AgentStatus>) {
+        val prefixKeys = agentStatusExpiryJobs.keys.filter { it.contains(":$channelId:") }
+        prefixKeys.forEach { k -> agentStatusExpiryJobs.remove(k)?.cancel() }
+        val nowUnix = System.currentTimeMillis() / 1000L
+        statuses.forEach { status ->
+            if (!status.isIdle && !status.isExpired(nowUnix)) {
+                val key = status.statusKey
+                val delayMs = computeStatusExpiryDelayMs(status, nowUnix)
+                val updatedAt = status.updatedAt
+                agentStatusExpiryJobs[key] = viewModelScope.launch {
+                    delay(delayMs)
+                    _state.update { st ->
+                        val current = st.agentState.statusesByKey[key]
+                        if (current != null && current.updatedAt == updatedAt) {
+                            st.copy(agentState = st.agentState.copy(statusesByKey = st.agentState.statusesByKey - key))
+                        } else {
+                            st
+                        }
+                    }
+                    agentStatusExpiryJobs.remove(key)
+                }
+            }
+        }
+    }
+
+    private fun computeStatusExpiryDelayMs(status: AgentStatus, nowUnix: Long): Long {
+        val exp = status.expiresAt
+        val secs = if (exp != null && exp > nowUnix) (exp - nowUnix).coerceAtMost(90L) else 60L
+        return (secs * 1_000L).coerceAtLeast(1_000L)
+    }
+
+    private fun cancelStatusTimersForActor(actorId: String) {
+        val keys = agentStatusExpiryJobs.keys.filter { it.startsWith("$actorId:") }
+        keys.forEach { k -> agentStatusExpiryJobs.remove(k)?.cancel() }
+    }
+
+    private fun recordTyping(channelId: String, actorId: String) {
+        val key = "$channelId:$actorId"
+        typingExpiryJobs.remove(key)?.cancel()
+        _state.update { st ->
+            val nextSet = st.typingByChannel[channelId].orEmpty() + actorId
+            st.copy(typingByChannel = st.typingByChannel + (channelId to nextSet))
+        }
+        typingExpiryJobs[key] = viewModelScope.launch {
+            delay(3_500L)
+            _state.update { st ->
+                val cur = st.typingByChannel[channelId] ?: return@update st
+                val next = cur - actorId
+                st.copy(
+                    typingByChannel = if (next.isEmpty()) st.typingByChannel - channelId
+                    else st.typingByChannel + (channelId to next),
+                )
+            }
+            typingExpiryJobs.remove(key)
+        }
+    }
+
+    private fun cancelAgentBackgroundJobs() {
+        agentProfilePrefetchJob?.cancel()
+        agentProfilePrefetchJob = null
+        agentStatusExpiryJobs.values.forEach { it.cancel() }
+        agentStatusExpiryJobs.clear()
+        typingExpiryJobs.values.forEach { it.cancel() }
+        typingExpiryJobs.clear()
+    }
+
     override fun onCleared() {
+        cancelAgentBackgroundJobs()
         socket?.close()
         super.onCleared()
     }

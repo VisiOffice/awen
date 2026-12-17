@@ -2,6 +2,14 @@ package app.visioffice.awen.data
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 
 @Serializable
 data class Workspace(
@@ -118,6 +126,8 @@ data class Message(
     val attachments: List<Attachment> = emptyList(),
     val reactions: List<Reaction> = emptyList(),
     val unfurls: List<LinkUnfurl> = emptyList(),
+    val approval: MessageApproval? = null,
+    val proactive: Boolean = false,
     @SerialName("created_at") val createdAt: Long = 0,
 )
 
@@ -224,6 +234,8 @@ data class CustomEmoji(
 @Serializable
 data class PresenceResponse(
     @SerialName("online_actor_ids") val onlineActorIds: List<String> = emptyList(),
+    @SerialName("paused_agent_ids") val pausedAgentIds: List<String> = emptyList(),
+    @SerialName("agent_clients") val agentClients: Map<String, String> = emptyMap(),
 )
 
 @Serializable
@@ -292,6 +304,8 @@ data class Jam(
     @SerialName("started_by") val startedBy: String,
     @SerialName("started_at") val startedAt: Long = 0,
     @SerialName("ended_at") val endedAt: Long? = null,
+    val transcribing: Boolean = false,
+    @SerialName("listening_agent_ids") val listeningAgentIds: List<String> = emptyList(),
 )
 
 @Serializable
@@ -373,6 +387,19 @@ data class PresencePayload(
     val online: Boolean? = null,
 )
 
+data class JamTranscribingUpdate(
+    val jamId: String,
+    val channelId: String,
+    val transcribing: Boolean,
+    val listeningAgentIds: List<String>,
+    val jam: Jam? = null,
+)
+
+private val framePayloadJson = Json {
+    ignoreUnknownKeys = true
+    coerceInputValues = true
+}
+
 @Serializable
 data class WsServerFrame(
     val op: String,
@@ -381,13 +408,78 @@ data class WsServerFrame(
     val type: String? = null,
     @SerialName("workspace_id") val workspaceId: String? = null,
     @SerialName("channel_id") val channelId: String? = null,
+    @SerialName("thread_root_id") val threadRootId: String? = null,
     @SerialName("actor_id") val actorId: String? = null,
     @SerialName("latest_seq") val latestSeq: Long? = null,
     val online: Boolean? = null,
-    val payload: PresencePayload? = null,
+    val state: String? = null,
+    val detail: String? = null,
+    @SerialName("client_name") val clientName: String? = null,
+    @SerialName("jam_id") val jamId: String? = null,
+    val transcribing: Boolean? = null,
+    @SerialName("listening_agent_ids") val listeningAgentIds: List<String>? = null,
+    val payload: JsonObject? = null,
     val ts: Long? = null,
     val error: String? = null,
 ) {
-    val resolvedPresenceActorId: String? get() = payload?.actorId ?: actorId
-    val resolvedPresenceOnline: Boolean? get() = payload?.online ?: online
+    val resolvedPresenceActorId: String?
+        get() = payload?.get("actor_id")?.jsonPrimitive?.contentOrNull ?: actorId
+
+    val resolvedPresenceOnline: Boolean?
+        get() = payload?.get("online")?.jsonPrimitive?.booleanOrNull ?: online
+
+    val resolvedAgentStatus: AgentStatus?
+        get() {
+            if (type != "agent.status") return null
+            payload?.let { p ->
+                runCatching { framePayloadJson.decodeFromJsonElement<AgentStatus>(p) }
+                    .getOrNull()
+                    ?.let { return it }
+            }
+            val aid = actorId?.takeIf { it.isNotBlank() } ?: return null
+            val cid = channelId?.takeIf { it.isNotBlank() } ?: return null
+            val st = state?.takeIf { it.isNotBlank() } ?: return null
+            return AgentStatus(
+                actorId = aid,
+                channelId = cid,
+                threadRootId = threadRootId?.takeIf { it.isNotBlank() },
+                state = st,
+                detail = detail?.takeIf { it.isNotBlank() },
+                updatedAt = ts ?: 0L,
+                expiresAt = payload?.get("expires_at")?.jsonPrimitive?.longOrNull,
+            )
+        }
+
+    val resolvedAgentClientActorId: String?
+        get() = payload?.get("actor_id")?.jsonPrimitive?.contentOrNull ?: actorId
+
+    val resolvedAgentClientName: String?
+        get() = payload?.get("client_name")?.jsonPrimitive?.contentOrNull ?: clientName
+
+    val resolvedJamTranscribing: JamTranscribingUpdate?
+        get() {
+            if (type != "jam.transcribing") return null
+            val parsedJam = payload?.let {
+                runCatching { framePayloadJson.decodeFromJsonElement<Jam>(it) }.getOrNull()
+            }
+            val jid = jamId?.takeIf { it.isNotBlank() } ?: parsedJam?.id ?: return null
+            val cid = channelId?.takeIf { it.isNotBlank() } ?: parsedJam?.channelId ?: return null
+            val isTranscribing = transcribing
+                ?: payload?.get("transcribing")?.jsonPrimitive?.booleanOrNull
+                ?: parsedJam?.transcribing
+                ?: false
+            val listeners = listeningAgentIds
+                ?: runCatching {
+                    payload?.get("listening_agent_ids")?.jsonArray?.mapNotNull { it.jsonPrimitive.contentOrNull }
+                }.getOrNull()
+                ?: parsedJam?.listeningAgentIds
+                ?: emptyList()
+            return JamTranscribingUpdate(
+                jamId = jid,
+                channelId = cid,
+                transcribing = isTranscribing,
+                listeningAgentIds = listeners,
+                jam = parsedJam,
+            )
+        }
 }
