@@ -18,12 +18,23 @@ struct ChannelDetailsSheetView: View {
     @State private var selectedTab: Tab = .pins
     @State private var showAddMember = false
     @State private var inspectedAgent: Actor?
-    @State private var savingAutonomyAgentId: String?
+    @State private var savingAutonomyAgentIds: Set<String> = []
     @State private var autonomyError: String?
 
     private var nonMemberActors: [Actor] {
         let memberIds = Set(store.channelMembers.map { $0.actor.id })
         return store.actors.filter { !$0.isRevoked && !memberIds.contains($0.id) }
+    }
+
+    private var activeAgentIds: [String] {
+        store.channelMembers
+            .filter { $0.actor.isAgent && !$0.actor.isRevoked }
+            .map { $0.actor.id }
+            .sorted()
+    }
+
+    private var activeAgentIdsKey: String {
+        "\(channel.id):\(activeAgentIds.joined(separator: ","))"
     }
 
     var body: some View {
@@ -64,12 +75,11 @@ struct ChannelDetailsSheetView: View {
                     Button("Done") { dismiss() }
                 }
             }
-            .task {
+            .task(id: channel.id) {
                 await store.loadChannelDetails(channelId: channel.id)
-                await loadChannelAgentAutonomy()
             }
-            .onChange(of: store.channelMembers.count) { _, _ in
-                Task { await loadChannelAgentAutonomy() }
+            .task(id: activeAgentIdsKey) {
+                await store.loadChannelAgentAutonomy(channelId: channel.id, agentActorIds: activeAgentIds)
             }
             .sheet(item: $inspectedAgent) { agent in
                 AgentProfileSheetView(agent: agent)
@@ -184,19 +194,19 @@ struct ChannelDetailsSheetView: View {
 
             if !agentMembers.isEmpty {
                 Section("AI Agents (\(agentMembers.count))") {
-                    if let autonomyError {
-                        Label(autonomyError, systemImage: "exclamationmark.triangle.fill")
+                    if let err = autonomyError {
+                        Label(err, systemImage: "exclamationmark.triangle.fill")
                             .font(.caption)
                             .foregroundStyle(.red)
                     }
                     ForEach(agentMembers) { member in
                         let profile = store.agentProfilesById[member.actor.id]
                         let autonomyInfo = store.cachedChannelAutonomy(agentActorId: member.actor.id, channelId: channel.id)
-                        let profileAutonomy = autonomyInfo?.profileAutonomy ?? profile?.autonomy ?? AgentAutonomy.onRequest.rawValue
-                        let effectiveAutonomy = autonomyInfo?.effectiveAutonomy ?? profileAutonomy
+                        let profileAutonomy = profile?.autonomy ?? autonomyInfo?.profileAutonomy ?? AgentAutonomy.onRequest.rawValue
                         let currentOverride = autonomyInfo?.override ?? ""
+                        let effectiveAutonomy = currentOverride.isEmpty ? profileAutonomy : currentOverride
                         let canManage = store.canManageAgent(member.actor) && !member.actor.isRevoked
-                        let isSavingAutonomy = savingAutonomyAgentId == member.actor.id
+                        let isSavingAutonomy = savingAutonomyAgentIds.contains(member.actor.id)
 
                         VStack(alignment: .leading, spacing: 6) {
                             HStack(spacing: 10) {
@@ -270,6 +280,7 @@ struct ChannelDetailsSheetView: View {
                                         selection: Binding(
                                             get: { currentOverride },
                                             set: { newValue in
+                                                guard newValue != currentOverride else { return }
                                                 Task {
                                                     await updateAgentChannelAutonomy(
                                                         agentActorId: member.actor.id,
@@ -396,24 +407,11 @@ struct ChannelDetailsSheetView: View {
         }
     }
 
-    private func loadChannelAgentAutonomy() async {
-        let activeAgents = store.channelMembers.filter { $0.actor.isAgent && !$0.actor.isRevoked }
-        guard !activeAgents.isEmpty else { return }
-        await withTaskGroup(of: Void.self) { group in
-            for member in activeAgents {
-                let agentId = member.actor.id
-                let cid = channel.id
-                group.addTask {
-                    _ = try? await store.loadAgentChannelAutonomy(actorId: agentId, channelId: cid)
-                }
-            }
-        }
-    }
-
     private func updateAgentChannelAutonomy(agentActorId: String, nextValue: String) async {
-        savingAutonomyAgentId = agentActorId
+        guard !savingAutonomyAgentIds.contains(agentActorId) else { return }
+        savingAutonomyAgentIds.insert(agentActorId)
         autonomyError = nil
-        defer { savingAutonomyAgentId = nil }
+        defer { savingAutonomyAgentIds.remove(agentActorId) }
         do {
             _ = try await store.setAgentChannelAutonomy(
                 actorId: agentActorId,

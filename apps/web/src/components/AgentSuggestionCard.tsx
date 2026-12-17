@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Bot, Check, MessageSquare, Sparkles, X } from "lucide-react";
 import { AwenApiError } from "../lib/api";
 import type { Actor, AgentSuggestion, CustomEmoji } from "../lib/types";
@@ -88,8 +88,11 @@ export function AgentSuggestionCard({
 }: AgentSuggestionCardProps) {
   const [busy, setBusy] = useState<"accept" | "dismiss" | null>(null);
   const [error, setError] = useState("");
+  const busyRef = useRef(false);
 
   async function handleAccept() {
+    if (busy !== null || busyRef.current) return;
+    busyRef.current = true;
     setError("");
     setBusy("accept");
     try {
@@ -102,11 +105,14 @@ export function AgentSuggestionCard({
         setError(formatted.message);
       }
     } finally {
+      busyRef.current = false;
       setBusy(null);
     }
   }
 
   async function handleDismiss() {
+    if (busy !== null || busyRef.current) return;
+    busyRef.current = true;
     setError("");
     setBusy("dismiss");
     try {
@@ -119,6 +125,7 @@ export function AgentSuggestionCard({
         setError(formatted.message);
       }
     } finally {
+      busyRef.current = false;
       setBusy(null);
     }
   }

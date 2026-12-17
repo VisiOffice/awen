@@ -368,7 +368,8 @@ export function ThreadPanel({
         msg.created_at - prevMsg.created_at <= 300 &&
         !msg.also_send_to_channel &&
         !msg.approval &&
-        !msg.proactive,
+        !msg.proactive &&
+        !prevMsg.proactive,
     );
 
     return (

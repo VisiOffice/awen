@@ -54,6 +54,7 @@ interface AgentSettingsModalProps {
   channels: Channel[];
   actorsById: Record<string, Actor>;
   onProfileUpdated: (profile: AgentProfile) => void;
+  onChannelAutonomyChanged?: () => void;
   onAgentRevoked: (revokedActorIds: string[]) => void;
   onClose: () => void;
 }
@@ -88,6 +89,7 @@ export function AgentSettingsModal({
   channels,
   actorsById,
   onProfileUpdated,
+  onChannelAutonomyChanged,
   onAgentRevoked,
   onClose,
 }: AgentSettingsModalProps) {
@@ -128,8 +130,10 @@ export function AgentSettingsModal({
   const [privateMemberChannelIds, setPrivateMemberChannelIds] = useState<Set<string>>(() => new Set());
   const [loadingChannels, setLoadingChannels] = useState(false);
   const [channelsError, setChannelsError] = useState("");
-  const [savingChannelId, setSavingChannelId] = useState<string | null>(null);
+  const [savingChannelIds, setSavingChannelIds] = useState<Set<string>>(() => new Set());
   const [savedChannelId, setSavedChannelId] = useState<string | null>(null);
+  const channelAutonomyReqIdRef = useRef(0);
+  const savedChannelTimerRef = useRef<number | null>(null);
 
   // Automations state
   const [automations, setAutomations] = useState<AgentAutomation[]>([]);
@@ -204,7 +208,18 @@ export function AgentSettingsModal({
     };
   }, [api, agent.id]);
 
+  useEffect(() => {
+    return () => {
+      channelAutonomyReqIdRef.current += 1;
+      if (savedChannelTimerRef.current !== null) {
+        window.clearTimeout(savedChannelTimerRef.current);
+        savedChannelTimerRef.current = null;
+      }
+    };
+  }, []);
+
   const loadChannelAutonomy = useCallback(async () => {
+    const reqId = ++channelAutonomyReqIdRef.current;
     setLoadingChannels(true);
     setChannelsError("");
     try {
@@ -221,6 +236,7 @@ export function AgentSettingsModal({
             .catch(() => ({ channelId: ch.id, isMember: false })),
         ),
       ]);
+      if (channelAutonomyReqIdRef.current !== reqId) return;
       const nextOverrides: Record<string, AgentAutonomy> = {};
       for (const ov of autonomyRes.overrides ?? []) {
         if (ov.channel_id && ov.autonomy) {
@@ -234,15 +250,21 @@ export function AgentSettingsModal({
       }
       setPrivateMemberChannelIds(nextPrivateMembers);
     } catch (err) {
+      if (channelAutonomyReqIdRef.current !== reqId) return;
       setChannelsError(err instanceof Error ? err.message : "Failed to load channel autonomy settings");
     } finally {
-      setLoadingChannels(false);
+      if (channelAutonomyReqIdRef.current === reqId) {
+        setLoadingChannels(false);
+      }
     }
   }, [api, agent.id, channels]);
 
   useEffect(() => {
     if (tab === "channels") {
       void loadChannelAutonomy();
+      return () => {
+        channelAutonomyReqIdRef.current += 1;
+      };
     }
   }, [tab, loadChannelAutonomy]);
 
@@ -264,8 +286,14 @@ export function AgentSettingsModal({
   }, [channels, privateMemberChannelIds, channelOverrides]);
 
   async function handleChannelAutonomyChange(channelId: string, nextValue: string) {
+    channelAutonomyReqIdRef.current += 1;
+    setLoadingChannels(false);
     setChannelsError("");
-    setSavingChannelId(channelId);
+    setSavingChannelIds((prev) => {
+      const next = new Set(prev);
+      next.add(channelId);
+      return next;
+    });
     try {
       if (nextValue === "") {
         await api.clearAgentChannelAutonomy(agent.id, channelId);
@@ -282,14 +310,24 @@ export function AgentSettingsModal({
           [channelId]: resp.override ?? autonomyVal,
         }));
       }
+      onChannelAutonomyChanged?.();
+      if (savedChannelTimerRef.current !== null) {
+        window.clearTimeout(savedChannelTimerRef.current);
+      }
       setSavedChannelId(channelId);
-      window.setTimeout(() => {
+      savedChannelTimerRef.current = window.setTimeout(() => {
+        savedChannelTimerRef.current = null;
         setSavedChannelId((cur) => (cur === channelId ? null : cur));
       }, 1600);
     } catch (err) {
       setChannelsError(err instanceof Error ? err.message : "Failed to update channel autonomy");
     } finally {
-      setSavingChannelId(null);
+      setSavingChannelIds((prev) => {
+        if (!prev.has(channelId)) return prev;
+        const next = new Set(prev);
+        next.delete(channelId);
+        return next;
+      });
     }
   }
 
@@ -1022,7 +1060,7 @@ export function AgentSettingsModal({
                 agentAutonomyChannels.map((ch) => {
                   const override = channelOverrides[ch.id] ?? "";
                   const effective = override || profile?.autonomy || autonomy;
-                  const isSaving = savingChannelId === ch.id;
+                  const isSaving = savingChannelIds.has(ch.id);
                   const isSaved = savedChannelId === ch.id;
                   return (
                     <div key={ch.id} className="autonomy-channel-row">

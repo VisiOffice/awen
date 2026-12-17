@@ -78,6 +78,7 @@ final class AppStore {
     @ObservationIgnored private var agentStatusExpiryTasks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var agentProfilePrefetchTask: Task<Void, Never>?
     @ObservationIgnored private var seenThreadReplyIds: Set<String> = []
+    @ObservationIgnored private var seenAcceptedSuggestionIds: Set<String> = []
     var starredChannelIDs: Set<String> = []
     var notifPrefsByChannel: [String: ChannelNotifLevel] = [:]
     var dndUntil: Int64 = 0
@@ -559,6 +560,7 @@ final class AppStore {
         draftsByChannel = [:]
         suggestionsByChannel = [:]
         acceptedSuggestionsByChannel = [:]
+        seenAcceptedSuggestionIds = []
         channelAutonomyByKey = [:]
         clearAllAgentStatuses()
         threadRepliesByRoot = [:]
@@ -1495,6 +1497,23 @@ final class AppStore {
     func listAgentAutonomy(actorId: String) async throws -> AgentAutonomyListResponse {
         guard let client else { throw AwenAPIError.invalidURL }
         let resp = try await client.listAgentAutonomy(actorId: actorId)
+        let activeOverrideChannelIds = Set(resp.overrides.map(\.channelId))
+        let prefix = "\(actorId):"
+        let existingKeys = channelAutonomyByKey.keys.filter { $0.hasPrefix(prefix) }
+        for key in existingKeys {
+            guard let existing = channelAutonomyByKey[key] else { continue }
+            if !activeOverrideChannelIds.contains(existing.channelId) {
+                channelAutonomyByKey[key] = ChannelAutonomyResponse(
+                    agentActorId: actorId,
+                    channelId: existing.channelId,
+                    override: nil,
+                    profileAutonomy: resp.profileAutonomy,
+                    effectiveAutonomy: resp.profileAutonomy,
+                    updatedBy: nil,
+                    updatedAt: nil
+                )
+            }
+        }
         for ov in resp.overrides {
             let key = channelAutonomyKey(agentActorId: actorId, channelId: ov.channelId)
             channelAutonomyByKey[key] = ChannelAutonomyResponse(
@@ -1518,6 +1537,35 @@ final class AppStore {
         return resp
     }
 
+    func loadChannelAgentAutonomy(channelId: String, agentActorIds: [String]) async {
+        guard let client, !agentActorIds.isEmpty else { return }
+        let maxConcurrent = 4
+        await withTaskGroup(of: (String, ChannelAutonomyResponse?).self) { group in
+            var iterator = agentActorIds.makeIterator()
+            for _ in 0 ..< maxConcurrent {
+                guard let agentId = iterator.next() else { break }
+                group.addTask {
+                    guard !Task.isCancelled else { return (agentId, nil) }
+                    let resp = try? await client.getAgentChannelAutonomy(actorId: agentId, channelId: channelId)
+                    return (agentId, resp)
+                }
+            }
+            for await (agentId, resp) in group {
+                if let resp {
+                    channelAutonomyByKey[channelAutonomyKey(agentActorId: agentId, channelId: channelId)] = resp
+                }
+                guard !Task.isCancelled else { continue }
+                if let nextAgentId = iterator.next() {
+                    group.addTask {
+                        guard !Task.isCancelled else { return (nextAgentId, nil) }
+                        let nextResp = try? await client.getAgentChannelAutonomy(actorId: nextAgentId, channelId: channelId)
+                        return (nextAgentId, nextResp)
+                    }
+                }
+            }
+        }
+    }
+
     @discardableResult
     func setAgentChannelAutonomy(actorId: String, channelId: String, autonomy: String?) async throws -> ChannelAutonomyResponse {
         guard let client else { throw AwenAPIError.invalidURL }
@@ -1531,9 +1579,35 @@ final class AppStore {
         return resp
     }
 
-    func listChannelMembersDirect(channelId: String) async throws -> [ChannelMemberInfo] {
-        guard let client else { throw AwenAPIError.invalidURL }
-        return try await client.listChannelMembers(channelId: channelId)
+    func privateChannelMembershipIds(forAgentActorId agentActorId: String, channelIds: [String]) async -> Set<String> {
+        guard let client, !channelIds.isEmpty else { return [] }
+        let maxConcurrent = 4
+        var memberChannelIds: Set<String> = []
+        await withTaskGroup(of: (String, Bool).self) { group in
+            var iterator = channelIds.makeIterator()
+            for _ in 0 ..< maxConcurrent {
+                guard let cid = iterator.next() else { break }
+                group.addTask {
+                    guard !Task.isCancelled else { return (cid, false) }
+                    let members = (try? await client.listChannelMembers(channelId: cid)) ?? []
+                    return (cid, members.contains(where: { $0.actor.id == agentActorId }))
+                }
+            }
+            for await (cid, isMember) in group {
+                if isMember {
+                    memberChannelIds.insert(cid)
+                }
+                guard !Task.isCancelled else { continue }
+                if let nextCid = iterator.next() {
+                    group.addTask {
+                        guard !Task.isCancelled else { return (nextCid, false) }
+                        let members = (try? await client.listChannelMembers(channelId: nextCid)) ?? []
+                        return (nextCid, members.contains(where: { $0.actor.id == agentActorId }))
+                    }
+                }
+            }
+        }
+        return memberChannelIds
     }
 
     func listAutomations(agentActorId: String) async throws -> [AgentAutomation] {
@@ -1605,6 +1679,21 @@ final class AppStore {
             pausedAgentIDs.insert(profile.actorId)
             clearAgentStatuses(forActorId: profile.actorId)
         }
+        let prefix = "\(profile.actorId):"
+        let existingKeys = channelAutonomyByKey.keys.filter { $0.hasPrefix(prefix) }
+        for key in existingKeys {
+            guard let existing = channelAutonomyByKey[key] else { continue }
+            let activeOverride = (existing.override?.isEmpty == false) ? existing.override : nil
+            channelAutonomyByKey[key] = ChannelAutonomyResponse(
+                agentActorId: existing.agentActorId,
+                channelId: existing.channelId,
+                override: activeOverride,
+                profileAutonomy: profile.autonomy,
+                effectiveAutonomy: activeOverride ?? profile.autonomy,
+                updatedBy: existing.updatedBy,
+                updatedAt: existing.updatedAt
+            )
+        }
     }
 
     private func upsertPendingDraft(_ draft: AgentDraft) {
@@ -1650,6 +1739,10 @@ final class AppStore {
     private func recordAcceptedSuggestion(_ suggestion: AgentSuggestion, fallbackSummary: String? = nil) {
         let summary = suggestion.summary.isEmpty ? (fallbackSummary ?? "") : suggestion.summary
         guard !summary.isEmpty else { return }
+        guard seenAcceptedSuggestionIds.insert(suggestion.id).inserted else { return }
+        if seenAcceptedSuggestionIds.count > 500 {
+            seenAcceptedSuggestionIds = [suggestion.id]
+        }
         var list = acceptedSuggestionsByChannel[suggestion.channelId] ?? []
         guard !list.contains(where: { $0.id == suggestion.id }) else { return }
         list.append(
@@ -1667,13 +1760,10 @@ final class AppStore {
 
     private func clearAcceptedSuggestionsMatching(channelId: String, agentActorId: String, threadRootId: String?) {
         guard var list = acceptedSuggestionsByChannel[channelId], !list.isEmpty else { return }
-        let normalizedRoot = (threadRootId?.isEmpty == false) ? threadRootId : nil
+        let msgRoot = (threadRootId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         list.removeAll { notice in
-            guard notice.agentActorId == agentActorId else { return false }
-            if let noticeRoot = notice.threadRootId, let msgRoot = normalizedRoot {
-                return noticeRoot == msgRoot
-            }
-            return true
+            let noticeRoot = (notice.threadRootId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            return notice.agentActorId == agentActorId && noticeRoot == msgRoot
         }
         acceptedSuggestionsByChannel[channelId] = list
     }
@@ -1821,6 +1911,7 @@ final class AppStore {
         draftsByChannel = [:]
         suggestionsByChannel = [:]
         acceptedSuggestionsByChannel = [:]
+        seenAcceptedSuggestionIds = []
         channelAutonomyByKey = [:]
         clearAllAgentStatuses()
         threadRepliesByRoot = [:]

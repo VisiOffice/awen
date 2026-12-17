@@ -281,8 +281,8 @@ struct AgentProfileSheetView: View {
                             HStack {
                                 Label("Channel Autonomy", systemImage: "number.circle")
                                 Spacer()
-                                if let channelOverrideCount, channelOverrideCount > 0 {
-                                    Text("\(channelOverrideCount) override\(channelOverrideCount == 1 ? "" : "s")")
+                                if let count = channelOverrideCount, count > 0 {
+                                    Text("\(count) override\(count == 1 ? "" : "s")")
                                         .font(.subheadline)
                                         .foregroundStyle(.secondary)
                                 }
@@ -726,9 +726,9 @@ struct AgentAutomationsView: View {
                         }
                     }
 
-                    if let errorText {
+                    if let err = errorText {
                         Section {
-                            Label(errorText, systemImage: "exclamationmark.triangle.fill")
+                            Label(err, systemImage: "exclamationmark.triangle.fill")
                                 .font(.footnote)
                                 .foregroundStyle(.red)
                         }
@@ -1200,7 +1200,7 @@ struct AgentChannelAutonomyView: View {
     @State private var privateMemberChannelIds: Set<String> = []
     @State private var profileAutonomy: String = AgentAutonomy.onRequest.rawValue
     @State private var isLoading = false
-    @State private var savingChannelId: String?
+    @State private var savingChannelIds: Set<String> = []
     @State private var errorText: String?
 
     private var candidateChannels: [Channel] {
@@ -1234,9 +1234,9 @@ struct AgentChannelAutonomyView: View {
                 )
             } else {
                 List {
-                    if let errorText {
+                    if let err = errorText {
                         Section {
-                            Label(errorText, systemImage: "exclamationmark.triangle.fill")
+                            Label(err, systemImage: "exclamationmark.triangle.fill")
                                 .font(.footnote)
                                 .foregroundStyle(.red)
                         }
@@ -1271,7 +1271,7 @@ struct AgentChannelAutonomyView: View {
     private func channelRow(_ ch: Channel) -> some View {
         let currentOverride = overridesByChannelId[ch.id] ?? ""
         let effective = currentOverride.isEmpty ? profileAutonomy : currentOverride
-        let isSaving = savingChannelId == ch.id
+        let isSaving = savingChannelIds.contains(ch.id)
 
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
@@ -1305,6 +1305,8 @@ struct AgentChannelAutonomyView: View {
                     selection: Binding(
                         get: { overridesByChannelId[ch.id] ?? "" },
                         set: { newValue in
+                            let current = overridesByChannelId[ch.id] ?? ""
+                            guard newValue != current else { return }
                             Task { await updateAutonomy(channelId: ch.id, nextValue: newValue) }
                         }
                     )
@@ -1342,26 +1344,20 @@ struct AgentChannelAutonomyView: View {
             errorText = error.localizedDescription
         }
 
-        let privateChannels = store.channels.filter { ($0.archivedAt ?? 0) == 0 && $0.kind == "private" }
-        var memberIds: Set<String> = []
-        await withTaskGroup(of: (String, Bool).self) { group in
-            for ch in privateChannels {
-                group.addTask {
-                    let members = (try? await store.listChannelMembersDirect(channelId: ch.id)) ?? []
-                    return (ch.id, members.contains(where: { $0.actor.id == agent.id }))
-                }
-            }
-            for await (cid, isMember) in group {
-                if isMember { memberIds.insert(cid) }
-            }
-        }
-        privateMemberChannelIds = memberIds
+        let privateChannelIds = store.channels
+            .filter { ($0.archivedAt ?? 0) == 0 && $0.kind == "private" }
+            .map(\.id)
+        privateMemberChannelIds = await store.privateChannelMembershipIds(
+            forAgentActorId: agent.id,
+            channelIds: privateChannelIds
+        )
     }
 
     private func updateAutonomy(channelId: String, nextValue: String) async {
-        savingChannelId = channelId
+        guard !savingChannelIds.contains(channelId) else { return }
+        savingChannelIds.insert(channelId)
         errorText = nil
-        defer { savingChannelId = nil }
+        defer { savingChannelIds.remove(channelId) }
         do {
             let resp = try await store.setAgentChannelAutonomy(
                 actorId: agent.id,

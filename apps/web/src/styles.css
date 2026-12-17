@@ -6445,6 +6445,21 @@ button {
   font-size: 13px;
   font-weight: 600;
   color: var(--text-primary);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.autonomy-channel-name > svg {
+  flex-shrink: 0;
+}
+
+.autonomy-channel-name > span:first-of-type {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .autonomy-channel-meta {
@@ -6456,6 +6471,7 @@ button {
 .autonomy-override-pill {
   display: inline-flex;
   align-items: center;
+  flex-shrink: 0;
   padding: 1px 6px;
   border-radius: 99px;
   font-size: 10px;

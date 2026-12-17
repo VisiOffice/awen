@@ -293,6 +293,7 @@ export function App() {
   const [acceptedSuggestionsByChannel, setAcceptedSuggestionsByChannel] = useState<
     Record<string, AcceptedSuggestionNotice[]>
   >({});
+  const seenAcceptedSuggestionIdsRef = useRef<Set<string>>(new Set());
   const [agentStatusesByChannel, setAgentStatusesByChannel] = useState<
     Record<string, Record<string, AgentStatus>>
   >({});
@@ -313,6 +314,7 @@ export function App() {
   const [detailsTab, setDetailsTab] = useState<ChannelDetailsTab | null>(null);
   const [pinsByChannel, setPinsByChannel] = useState<Record<string, ChannelPin[]>>({});
   const [membersRefreshTick, setMembersRefreshTick] = useState(0);
+  const [autonomyVersion, setAutonomyVersion] = useState(0);
   const [filesRefreshTick, setFilesRefreshTick] = useState(0);
   const [mainView, setMainView] = useState<"channel" | "threads" | "activity" | "later">("channel");
   const [threadsList, setThreadsList] = useState<ThreadSummary[]>([]);
@@ -841,6 +843,11 @@ export function App() {
     setForwardingMessage(null);
     setCopyToast(null);
     setReactionsByMsg({});
+    setDraftsByChannel({});
+    setSuggestionsByChannel({});
+    setAcceptedSuggestionsByChannel({});
+    seenAcceptedSuggestionIdsRef.current.clear();
+    setAgentStatusesByChannel({});
     setPinsByChannel({});
     setPendingAttachmentsByChannel({});
     setPendingAttachmentsByThread({});
@@ -975,6 +982,7 @@ export function App() {
         setDraftsByChannel({});
         setSuggestionsByChannel({});
         setAcceptedSuggestionsByChannel({});
+        seenAcceptedSuggestionIdsRef.current.clear();
         setAgentStatusesByChannel({});
 
         // Hydrate agent profiles in background for role lines, autonomy pills, and settings
@@ -1333,6 +1341,49 @@ export function App() {
   const meRef = useRef(me);
   meRef.current = me;
 
+  const recordAcceptedSuggestion = useCallback(
+    (sug: AgentSuggestion, fallbackSummary?: string) => {
+      const summary = sug.summary || fallbackSummary || "";
+      if (!sug.id || !sug.channel_id || !summary) return;
+      if (seenAcceptedSuggestionIdsRef.current.has(sug.id)) return;
+      if (seenAcceptedSuggestionIdsRef.current.size > 500) {
+        seenAcceptedSuggestionIdsRef.current.clear();
+      }
+      seenAcceptedSuggestionIdsRef.current.add(sug.id);
+      const notice: AcceptedSuggestionNotice = {
+        id: sug.id,
+        channel_id: sug.channel_id,
+        thread_root_id: sug.thread_root_id || undefined,
+        agent_actor_id: sug.agent_actor_id,
+        summary,
+        accepted_at: sug.resolved_at || Math.floor(Date.now() / 1000),
+      };
+      setAcceptedSuggestionsByChannel((prev) => {
+        const list = prev[sug.channel_id] ?? [];
+        if (list.some((n) => n.id === sug.id)) return prev;
+        return { ...prev, [sug.channel_id]: [...list, notice] };
+      });
+    },
+    [],
+  );
+
+  const clearAcceptedSuggestionsMatching = useCallback(
+    (channelId: string, agentActorId: string, threadRootId?: string) => {
+      if (!channelId || !agentActorId) return;
+      const targetRoot = threadRootId ?? "";
+      setAcceptedSuggestionsByChannel((prev) => {
+        const list = prev[channelId];
+        if (!list || list.length === 0) return prev;
+        const filtered = list.filter(
+          (n) => !(n.agent_actor_id === agentActorId && (n.thread_root_id ?? "") === targetRoot),
+        );
+        if (filtered.length === list.length) return prev;
+        return { ...prev, [channelId]: filtered };
+      });
+    },
+    [],
+  );
+
   const handleEvent = useCallback(
     (evt: AwenEvent) => {
       let payload: unknown = null;
@@ -1386,17 +1437,7 @@ export function App() {
         case "message.created": {
           const msg = payload as Message;
           if (msg.channel_id && msg.author_id) {
-            setAcceptedSuggestionsByChannel((prev) => {
-              const list = prev[msg.channel_id];
-              if (!list || list.length === 0) return prev;
-              const filtered = list.filter(
-                (n) =>
-                  n.agent_actor_id !== msg.author_id ||
-                  (n.thread_root_id && msg.thread_root_id && n.thread_root_id !== msg.thread_root_id),
-              );
-              if (filtered.length === list.length) return prev;
-              return { ...prev, [msg.channel_id]: filtered };
-            });
+            clearAcceptedSuggestionsMatching(msg.channel_id, msg.author_id, msg.thread_root_id);
           }
           if (msg.client_nonce && msg.client_nonce.startsWith("sched:")) {
             const schedId = msg.client_nonce.slice("sched:".length);
@@ -1743,17 +1784,7 @@ export function App() {
             );
             return { ...prev, [d.channel_id]: next };
           });
-          setAcceptedSuggestionsByChannel((prev) => {
-            const list = prev[d.channel_id];
-            if (!list || list.length === 0) return prev;
-            const filtered = list.filter(
-              (n) =>
-                n.agent_actor_id !== d.agent_actor_id ||
-                (n.thread_root_id && d.thread_root_id && n.thread_root_id !== d.thread_root_id),
-            );
-            if (filtered.length === list.length) return prev;
-            return { ...prev, [d.channel_id]: filtered };
-          });
+          clearAcceptedSuggestionsMatching(d.channel_id, d.agent_actor_id, d.thread_root_id);
           break;
         }
 
@@ -1790,19 +1821,7 @@ export function App() {
             return { ...prev, [sug.channel_id]: list.filter((x) => x.id !== sug.id) };
           });
           if (sug.state === "accepted" && sug.summary) {
-            setAcceptedSuggestionsByChannel((prev) => {
-              const list = prev[sug.channel_id] ?? [];
-              if (list.some((n) => n.id === sug.id)) return prev;
-              const notice: AcceptedSuggestionNotice = {
-                id: sug.id,
-                channel_id: sug.channel_id,
-                thread_root_id: sug.thread_root_id || undefined,
-                agent_actor_id: sug.agent_actor_id,
-                summary: sug.summary,
-                accepted_at: sug.resolved_at || Math.floor(Date.now() / 1000),
-              };
-              return { ...prev, [sug.channel_id]: [...list, notice] };
-            });
+            recordAcceptedSuggestion(sug);
           }
           break;
         }
@@ -1838,7 +1857,7 @@ export function App() {
         }
       }
     },
-    [api],
+    [api, clearAcceptedSuggestionsMatching, recordAcceptedSuggestion],
   );
 
   // A cookie session can end under us: sign-out in another app (Accounts sends
@@ -3606,19 +3625,7 @@ export function App() {
       ...prev,
       [resolved.channel_id]: (prev[resolved.channel_id] ?? []).filter((s) => s.id !== resolved.id),
     }));
-    setAcceptedSuggestionsByChannel((prev) => {
-      const list = prev[resolved.channel_id] ?? [];
-      if (list.some((n) => n.id === resolved.id)) return prev;
-      const notice: AcceptedSuggestionNotice = {
-        id: resolved.id,
-        channel_id: resolved.channel_id,
-        thread_root_id: resolved.thread_root_id || undefined,
-        agent_actor_id: resolved.agent_actor_id,
-        summary: resolved.summary || suggestion.summary,
-        accepted_at: resolved.resolved_at || Math.floor(Date.now() / 1000),
-      };
-      return { ...prev, [resolved.channel_id]: [...list, notice] };
-    });
+    recordAcceptedSuggestion(resolved, suggestion.summary);
   }
 
   async function handleDismissSuggestion(suggestion: AgentSuggestion) {
@@ -4625,7 +4632,8 @@ export function App() {
                   !isPinned &&
                   !isBroadcast &&
                   !msg.approval &&
-                  !msg.proactive,
+                  !msg.proactive &&
+                  !prevMsg.proactive,
               );
 
               return (
@@ -5573,6 +5581,7 @@ export function App() {
           isWorkspaceAdmin={isWorkspaceAdmin}
           membersRefreshTick={membersRefreshTick}
           filesRefreshTick={filesRefreshTick}
+          autonomyVersion={autonomyVersion}
           onUnpin={async (msgId) => {
             await api.unpinMessage(activeChannel.id, msgId);
             setPinsByChannel((prev) => ({
@@ -5714,6 +5723,7 @@ export function App() {
           channels={channels}
           actorsById={actorsById}
           onProfileUpdated={handleAgentProfileUpdated}
+          onChannelAutonomyChanged={() => setAutonomyVersion((v) => v + 1)}
           onAgentRevoked={handleActorsRevoked}
           onClose={() => setSettingsAgentId(null)}
         />

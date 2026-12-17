@@ -184,8 +184,8 @@ struct AgentDraftCardView: View {
                 }
             }
 
-            if let actionError {
-                Text(actionError)
+            if let err = actionError {
+                Text(err)
                     .font(.caption)
                     .foregroundStyle(.red)
             }
@@ -443,8 +443,8 @@ struct AgentSuggestionCardView: View {
                 }
             }
 
-            if let actionError {
-                Text(actionError)
+            if let err = actionError {
+                Text(err)
                     .font(.caption)
                     .foregroundStyle(.red)
             }
@@ -573,6 +573,7 @@ struct AgentSuggestionCardView: View {
     }
 
     private func performAccept() async {
+        guard busyAction == nil else { return }
         actionError = nil
         busyAction = .accept
         defer { busyAction = nil }
@@ -584,6 +585,7 @@ struct AgentSuggestionCardView: View {
     }
 
     private func performDismiss() async {
+        guard busyAction == nil else { return }
         actionError = nil
         busyAction = .dismiss
         defer { busyAction = nil }

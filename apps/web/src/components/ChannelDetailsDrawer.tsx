@@ -56,6 +56,7 @@ interface ChannelDetailsDrawerProps {
   isWorkspaceAdmin?: boolean;
   membersRefreshTick: number;
   filesRefreshTick: number;
+  autonomyVersion?: number;
   onUnpin: (messageId: string) => Promise<void>;
   onOpenAddMember: () => void;
   onOpenDirectMessage: (actor: Actor) => void;
@@ -95,6 +96,7 @@ export function ChannelDetailsDrawer({
   isWorkspaceAdmin = false,
   membersRefreshTick,
   filesRefreshTick,
+  autonomyVersion = 0,
   onUnpin,
   onOpenAddMember,
   onOpenDirectMessage,
@@ -117,7 +119,7 @@ export function ChannelDetailsDrawer({
   const [unpinningId, setUnpinningId] = useState<string | null>(null);
 
   const [autonomyByAgentId, setAutonomyByAgentId] = useState<Record<string, ChannelAutonomyResponse>>({});
-  const [savingAutonomyAgentId, setSavingAutonomyAgentId] = useState<string | null>(null);
+  const [savingAutonomyAgentIds, setSavingAutonomyAgentIds] = useState<Set<string>>(() => new Set());
 
   useEffect(() => {
     let cancelled = false;
@@ -165,6 +167,7 @@ export function ChannelDetailsDrawer({
     setMemberFilter("");
     setMemberError("");
     setAutonomyByAgentId({});
+    setSavingAutonomyAgentIds(new Set());
   }, [channel.id]);
 
   const activeAgentIdsKey = useMemo(
@@ -199,10 +202,14 @@ export function ChannelDetailsDrawer({
     return () => {
       cancelled = true;
     };
-  }, [api, channel.id, activeTab, activeAgentIdsKey, agentProfilesById]);
+  }, [api, channel.id, activeTab, activeAgentIdsKey, autonomyVersion]);
 
   async function handleAgentChannelAutonomyChange(agentId: string, nextValue: string) {
-    setSavingAutonomyAgentId(agentId);
+    setSavingAutonomyAgentIds((prev) => {
+      const next = new Set(prev);
+      next.add(agentId);
+      return next;
+    });
     setMemberError("");
     try {
       const resp =
@@ -213,7 +220,12 @@ export function ChannelDetailsDrawer({
     } catch (err) {
       setMemberError(err instanceof Error ? err.message : "Failed to update channel autonomy");
     } finally {
-      setSavingAutonomyAgentId(null);
+      setSavingAutonomyAgentIds((prev) => {
+        if (!prev.has(agentId)) return prev;
+        const next = new Set(prev);
+        next.delete(agentId);
+        return next;
+      });
     }
   }
 
@@ -512,9 +524,9 @@ export function ChannelDetailsDrawer({
                     {agentMembers.map((m) => {
                       const profile = agentProfilesById[m.actor.id];
                       const autonomyInfo = autonomyByAgentId[m.actor.id];
-                      const profileAutonomy = autonomyInfo?.profile_autonomy ?? profile?.autonomy ?? "on_request";
-                      const effectiveAutonomy = autonomyInfo?.effective_autonomy ?? profileAutonomy;
+                      const profileAutonomy = profile?.autonomy ?? autonomyInfo?.profile_autonomy ?? "on_request";
                       const overrideValue = autonomyInfo?.override ?? "";
+                      const effectiveAutonomy = overrideValue || profileAutonomy;
                       const isPaused =
                         m.actor.status === "active" &&
                         (profile ? !profile.enabled : Boolean(pausedAgentIds?.has(m.actor.id)));
@@ -599,7 +611,7 @@ export function ChannelDetailsDrawer({
                                 className="select details-autonomy-select"
                                 aria-label={`Channel autonomy for ${m.actor.display_name}`}
                                 value={overrideValue}
-                                disabled={savingAutonomyAgentId === m.actor.id}
+                                disabled={savingAutonomyAgentIds.has(m.actor.id)}
                                 onChange={(e) =>
                                   void handleAgentChannelAutonomyChange(m.actor.id, e.target.value)
                                 }
