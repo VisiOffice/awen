@@ -216,6 +216,28 @@ test_preferences_12h_24h_time_formatting :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(s24), 5)
 	testing.expect_value(t, s24[2], u8(':'))
 	testing.expect_value(t, format_unix_local_time(buf[:], 0, .Hour_12), "")
+
+	// Detailed timestamp tooltip formatting (Today, Yesterday, same year, prior year)
+	testing.expect_value(t, format_clock_hms(buf[:], 14, 54, 31, .Hour_12), "2:54:31 PM")
+	testing.expect_value(t, format_clock_hms(buf[:], 14, 54, 31, .Hour_24), "14:54:31")
+	testing.expect_value(t, format_clock_hms(buf[:], 0, 5, 9, .Hour_12), "12:05:09 AM")
+
+	det_buf: [96]u8
+	today_tip := format_unix_local_detailed_time(det_buf[:], ts, ts + 30, .Hour_12)
+	testing.expect(t, strings.has_prefix(today_tip, "Today at "), "same-day tooltip should start with 'Today at '")
+	testing.expect(t, strings.has_suffix(today_tip, " AM") || strings.has_suffix(today_tip, " PM"), "12h detailed tooltip should end with AM/PM")
+
+	yest_tip := format_unix_local_detailed_time(det_buf[:], ts - 86400, ts, .Hour_24)
+	testing.expect(t, strings.has_prefix(yest_tip, "Yesterday at "), "prior-day tooltip should start with 'Yesterday at '")
+	testing.expect(t, !strings.has_suffix(yest_tip, " AM") && !strings.has_suffix(yest_tip, " PM"), "24h detailed tooltip should omit AM/PM")
+
+	same_yr_tip := format_unix_local_detailed_time(det_buf[:], ts - 3 * 86400, ts, .Hour_12)
+	testing.expect(t, strings.contains(same_yr_tip, " at "), "same-year tooltip should contain ' at '")
+	testing.expect(t, !strings.contains(same_yr_tip, ", "), "same-year tooltip should omit year")
+
+	prior_yr_tip := format_unix_local_detailed_time(det_buf[:], ts - 400 * 86400, ts, .Hour_12)
+	testing.expect(t, strings.contains(prior_yr_tip, ", ") && strings.contains(prior_yr_tip, " at "), "prior-year tooltip should include year and time")
+	testing.expect_value(t, format_unix_local_detailed_time(det_buf[:], 0, ts, .Hour_12), "")
 }
 
 @(test)

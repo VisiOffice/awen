@@ -21,6 +21,7 @@ import type {
   Actor,
   AgentDraft,
   AgentStatus,
+  AgentSuggestion,
   Attachment,
   Channel,
   CustomEmoji,
@@ -28,6 +29,11 @@ import type {
   Reaction,
 } from "../lib/types";
 import { AgentDraftCard } from "./AgentDraftCard";
+import {
+  AcceptedSuggestionBanner,
+  AgentSuggestionCard,
+  type AcceptedSuggestionNotice,
+} from "./AgentSuggestionCard";
 import { EmojiPicker } from "./EmojiPicker";
 import {
   FormattingToolbar,
@@ -37,6 +43,7 @@ import {
 } from "./FormattingToolbar";
 import { MarkdownBody, renderEmojiGlyph } from "./MarkdownBody";
 import { MessageActionPill } from "./MessageActionPill";
+import { MessageTimestamp, isSameLocalDay } from "./MessageTimestamp";
 import { UnfurlCards } from "./UnfurlCards";
 
 interface ThreadPanelProps {
@@ -47,6 +54,8 @@ interface ThreadPanelProps {
   actorsById: Record<string, Actor>;
   reactionsByMsg: Record<string, Reaction[]>;
   pendingDrafts?: AgentDraft[];
+  pendingSuggestions?: AgentSuggestion[];
+  acceptedSuggestions?: AcceptedSuggestionNotice[];
   agentStatuses?: AgentStatus[];
   meId?: string;
   meKind?: Actor["kind"];
@@ -56,6 +65,10 @@ interface ThreadPanelProps {
   canModerate?: boolean;
   onSendDraft?: (draftId: string, editedBody?: string) => Promise<void>;
   onDiscardDraft?: (draftId: string) => Promise<void>;
+  onAcceptSuggestion?: (suggestion: AgentSuggestion) => Promise<void>;
+  onDismissSuggestion?: (suggestion: AgentSuggestion) => Promise<void>;
+  onStaleSuggestion?: (suggestionId: string, channelId: string) => void;
+  onDismissAcceptedSuggestion?: (suggestionId: string, channelId: string) => void;
   onInspectAgent?: (actorId: string) => void;
   draft: string;
   onDraftChange: (rootId: string, text: string) => void;
@@ -84,26 +97,6 @@ interface ThreadPanelProps {
   onClose: () => void;
 }
 
-function formatTime(unixSec: number): string {
-  if (!unixSec) return "";
-  return new Date(unixSec * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-}
-
-function formatGutterTime(unixSec: number): string {
-  if (!unixSec) return "";
-  const d = new Date(unixSec * 1000);
-  const h = d.getHours() % 12 || 12;
-  const m = String(d.getMinutes()).padStart(2, "0");
-  return `${h}:${m}`;
-}
-
-function isSameLocalDay(aSec: number, bSec: number): boolean {
-  if (!aSec || !bSec) return false;
-  const a = new Date(aSec * 1000);
-  const b = new Date(bSec * 1000);
-  return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
-}
-
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
@@ -118,6 +111,8 @@ export function ThreadPanel({
   actorsById,
   reactionsByMsg,
   pendingDrafts = [],
+  pendingSuggestions = [],
+  acceptedSuggestions = [],
   agentStatuses = [],
   meId,
   meKind,
@@ -127,6 +122,10 @@ export function ThreadPanel({
   canModerate = false,
   onSendDraft,
   onDiscardDraft,
+  onAcceptSuggestion,
+  onDismissSuggestion,
+  onStaleSuggestion,
+  onDismissAcceptedSuggestion,
   onInspectAgent,
   draft,
   onDraftChange,
@@ -368,7 +367,9 @@ export function ThreadPanel({
         msg.created_at - prevMsg.created_at >= 0 &&
         msg.created_at - prevMsg.created_at <= 300 &&
         !msg.also_send_to_channel &&
-        !msg.approval,
+        !msg.approval &&
+        !msg.proactive &&
+        !prevMsg.proactive,
     );
 
     return (
@@ -378,10 +379,12 @@ export function ThreadPanel({
         className={`message-card ${isGrouped ? "is-grouped" : ""} ${isAgent ? "from-agent" : ""} ${isRoot ? "thread-root-card" : ""} ${highlightedMsgId === msg.id ? "msg-highlight" : ""}`}
       >
         {isGrouped ? (
-          <div className="msg-gutter msg-gutter-sm" aria-hidden="true">
-            <span className="msg-gutter-time" title={formatTime(msg.created_at)}>
-              {formatGutterTime(msg.created_at)}
-            </span>
+          <div className="msg-gutter msg-gutter-sm">
+            <MessageTimestamp
+              unixSec={msg.created_at}
+              variant="gutter"
+              onClick={onCopyLink ? () => onCopyLink(msg, isRoot ? undefined : root.id) : undefined}
+            />
           </div>
         ) : (
           <div
@@ -416,10 +419,17 @@ export function ThreadPanel({
                   <Bot size={10} /> AI
                 </button>
               )}
-              <span className="message-time">
-                {formatTime(msg.created_at)}
-                {msg.edited_at ? " (edited)" : ""}
-              </span>
+              <MessageTimestamp
+                unixSec={msg.created_at}
+                variant="meta"
+                edited={Boolean(msg.edited_at)}
+                onClick={onCopyLink ? () => onCopyLink(msg, isRoot ? undefined : root.id) : undefined}
+              />
+              {msg.proactive && (
+                <span className="proactive-pill" title="Posted proactively by this agent without being mentioned">
+                  unprompted
+                </span>
+              )}
               {msg.approval && (
                 <span className="approval-pill" title="Approved from an agent draft">
                   <CheckCircle2 size={10} />
@@ -623,6 +633,40 @@ export function ThreadPanel({
             ))}
           </div>
         )}
+
+        {(pendingSuggestions.length > 0 || acceptedSuggestions.length > 0) &&
+          onAcceptSuggestion &&
+          onDismissSuggestion && (
+            <div className="drafts-stack" style={{ marginTop: 8 }}>
+              {pendingSuggestions.map((s) => (
+                <AgentSuggestionCard
+                  key={s.id}
+                  suggestion={s}
+                  agent={actorsById[s.agent_actor_id]}
+                  canResolve={meKind !== "agent"}
+                  currentHandle={currentHandle}
+                  knownHandles={knownHandles}
+                  knownChannels={knownChannels}
+                  customEmojiMap={customEmojiMap}
+                  onAccept={onAcceptSuggestion}
+                  onDismiss={onDismissSuggestion}
+                  onStale={onStaleSuggestion}
+                  onInspectAgent={onInspectAgent}
+                  onMentionClick={onMentionClick}
+                  onChannelClick={onChannelClick}
+                />
+              ))}
+              {acceptedSuggestions.map((n) => (
+                <AcceptedSuggestionBanner
+                  key={n.id}
+                  notice={n}
+                  agent={actorsById[n.agent_actor_id]}
+                  onDismissNotice={(id, chId) => onDismissAcceptedSuggestion?.(id, chId)}
+                  onInspectAgent={onInspectAgent}
+                />
+              ))}
+            </div>
+          )}
         <div ref={endRef} />
       </div>
 

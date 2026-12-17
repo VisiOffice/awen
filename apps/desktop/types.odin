@@ -36,7 +36,7 @@ TRAY_ICON_SZ  :: 24
 MAX_RAIL_WORKSPACES         :: 9
 // Hover Pill (+3) + Preferences (+1) + #40 Composer (+3) + #41/#42 Header (+4) + #43/#44 Sidebar (+3)
 NUM_UI_ICONS                :: 23
-MAX_TOOLTIPS                :: 36
+MAX_TOOLTIPS                :: 96
 MAX_ADMIN_AGENTS            :: 16
 MAX_DM_PICKER_ROWS          :: 32
 MAX_NEW_DM_SELECT           :: 16
@@ -379,6 +379,10 @@ Right_Panel_Mode :: enum {
 	// #34 Search, Schedule, Forward & Drafts
 	Scheduled,
 	Forward,
+	// #59 Agents
+	Spawn_Agent,
+	Agent_Profile,
+	Agent_Settings,
 }
 
 // #34 Search, Schedule, Forward & Drafts
@@ -469,6 +473,19 @@ Net_Job_Kind :: enum {
 	Cancel_Scheduled_Message,
 	Forward_Message,
 	Hydrate_Workspace_Extras,
+	// #59 Agents
+	Create_Agent_Full,
+	Load_Agent_Profile,
+	Update_Agent_Profile,
+	Send_Agent_Draft,
+	Discard_Agent_Draft,
+	Accept_Agent_Suggestion,
+	Dismiss_Agent_Suggestion,
+	Load_Agent_Automations,
+	Create_Agent_Automation,
+	Update_Agent_Automation,
+	Delete_Agent_Automation,
+	Run_Agent_Automation,
 }
 
 Net_Job :: struct {
@@ -515,7 +532,7 @@ Msg_Row_Buf :: struct {
 	initials_buf:   [4]u8,
 	author_buf:     [96]u8,
 	author_span:    [1]dagda.Text_Style_Span,
-	meta_buf:       [96]u8,
+	meta_buf:       [160]u8,
 	body_buf:       [MAX_MSG_BODY_BUF]u8,
 	unfurl_site:    [64]u8,
 	unfurl_title:   [140]u8,
@@ -542,6 +559,8 @@ Timeline_Item :: struct {
 	row_id:              dagda.Object_Id,
 	msg:                 protocol.Message,
 	author:              string,
+	is_agent:            bool,
+	approval_label:      string,
 	online:              bool,
 	is_pinned:           bool,
 	is_saved:            bool,
@@ -803,6 +822,8 @@ Desktop_App :: struct {
 	hdr:                       Header_Responsive_State,
 	// Final P2 UI Polish
 	polish:                    Polish_P2_State,
+	// #59 Agents
+	agents:                    Agents_UI_State,
 	// #34 Search, Schedule, Forward & Drafts
 	search_chip_in_buf:        [48]u8,
 	scheduled_messages:        [dynamic]protocol.Scheduled_Message,
@@ -933,16 +954,16 @@ Desktop_App :: struct {
 	graphics:          [MAX_GRAPHICS]sdlhost.Graphic,
 	label_styles:      [MAX_LABEL_STYLES]dagda.Label_Style_Entry,
 	button_styles:     [MAX_BUTTON_STYLES]dagda.Button_Style_Entry,
-	// #36 (+1) + #32 (+2) + #33 (+3) + #34 (+3) + #45 (+1) editable fields
-	editable_targets:  [21]dagda.Object_Id,
-	multiline_targets: [2]dagda.Object_Id,
+	// #36 (+1) + #32 (+2) + #33 (+3) + #34 (+3) + #45 (+1) + #59 (+8) editable fields
+	editable_targets:  [29]dagda.Object_Id,
+	multiline_targets: [6]dagda.Object_Id,
 	wrap_targets:      [MAX_WRAP]dagda.Object_Id,
 	selectable_targets:[MAX_SELECTABLE]dagda.Object_Id,
-	field_styles:      [21]dagda.Field_Style,
+	field_styles:      [29]dagda.Field_Style,
 	// #40 Unified Composer + P2 Thread Composer: per-field seamless transparent styling
 	composer_field_colors: [2]sdlhost.Field_Editing_Colors,
 	masked_fields:     [1]dagda.Masked_Field,
-	placeholders:      [21]sdlhost.Text_Placeholder,
+	placeholders:      [29]sdlhost.Text_Placeholder,
 	text_links:        [MAX_TEXT_LINKS]dagda.Text_Link,
 	styled_texts:      [MAX_STYLED_TEXTS]dagda.Styled_Text_Entry,
 	// Hover Pill + #41/#42 Header & Responsive (popovers[5] = narrow header overflow menu)

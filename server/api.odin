@@ -1039,6 +1039,7 @@ handle_channels_route :: proc(srv: ^Server, req: Http_Request, actor: protocol.A
 				return json_error(400, serr)
 			}
 			hub_broadcast_event(&srv.hub, evt)
+			server_broadcast_channel_sync_listening_update(srv, ch_id, b.actor_id)
 			return json_response(200, evt)
 		}
 		if req.method == "DELETE" && len(segs) == 5 {
@@ -1053,6 +1054,7 @@ handle_channels_route :: proc(srv: ^Server, req: Http_Request, actor: protocol.A
 				return json_error(status, serr)
 			}
 			hub_broadcast_event(&srv.hub, evt)
+			server_broadcast_channel_sync_listening_update(srv, ch_id, segs[4])
 			return json_response(200, evt)
 		}
 
@@ -1321,7 +1323,7 @@ handle_channels_route :: proc(srv: ^Server, req: Http_Request, actor: protocol.A
 		if req.method == "GET" {
 			jam, found, serr := store_get_active_jam(&srv.store, actor, ch_id)
 			if serr != "" {
-				return json_error(404, serr)
+				return json_error(403 if strings.has_prefix(serr, "forbidden") else 404, serr)
 			}
 			Active_Jam_Resp :: struct {
 				active: bool         `json:"active"`,
@@ -1482,13 +1484,14 @@ handle_jams_route :: proc(srv: ^Server, req: Http_Request, actor: protocol.Actor
 				return json_error(404, serr)
 			}
 			hub_broadcast_event_to_channel_members(srv, evt)
+			server_notify_triggers_for_seq(srv, evt.seq)
 			return json_response(200, jam)
 		}
 	case "transcripts":
 		if req.method == "GET" {
 			items, serr := store_list_jam_transcripts(&srv.store, actor, jam_id)
 			if serr != "" {
-				return json_error(404, serr)
+				return json_error(403 if strings.has_prefix(serr, "forbidden") else 404, serr)
 			}
 			Resp :: struct {
 				transcripts: []protocol.Jam_Transcript `json:"transcripts"`,
@@ -1528,6 +1531,7 @@ handle_jams_route :: proc(srv: ^Server, req: Http_Request, actor: protocol.Actor
 				return json_response(200, tr)
 			}
 			hub_broadcast_event_to_channel_members(srv, evt)
+			server_notify_triggers_for_seq(srv, evt.seq)
 			return json_response(201, tr)
 		}
 	}
@@ -1574,6 +1578,7 @@ handle_livekit_webhook :: proc(srv: ^Server, req: Http_Request) -> Http_Response
 	case "room_finished":
 		if _, evt, found := store_end_jam_by_room(&srv.store, wh.room.name); found {
 			hub_broadcast_event_to_channel_members(srv, evt)
+			server_notify_triggers_for_seq(srv, evt.seq)
 		}
 	case "participant_joined", "participant_left":
 		if jam, found := store_find_active_jam_by_room(&srv.store, wh.room.name); found {

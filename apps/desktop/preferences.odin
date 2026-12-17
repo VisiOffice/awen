@@ -510,28 +510,66 @@ format_clock_hm :: proc(buf: []u8, hour, minute: int, time_fmt: Prefs_Time_Forma
 	return fmt.bprintf(buf, "%d:%02d %s", h12, m, ampm)
 }
 
-// Converts Unix seconds to local (wday, hour, minute) using POSIX localtime_r on Unix/macOS.
-// wday follows POSIX tm_wday: 0=Sun, 1=Mon, ..., 5=Fri, 6=Sat.
-local_wday_hm_from_unix :: proc(ts: i64) -> (wday, hour, minute: int, ok: bool) {
+// Pure formatter for (hour, minute, second) into 12-hour ("2:54:31 PM") or 24-hour ("14:54:31").
+format_clock_hms :: proc(buf: []u8, hour, minute, second: int, time_fmt: Prefs_Time_Format) -> string {
+	h := ((hour % 24) + 24) % 24
+	m := clamp(minute, 0, 59)
+	s := clamp(second, 0, 59)
+	if time_fmt == .Hour_24 {
+		return fmt.bprintf(buf, "%02d:%02d:%02d", h, m, s)
+	}
+	ampm := "PM" if h >= 12 else "AM"
+	h12 := h % 12
+	if h12 == 0 {
+		h12 = 12
+	}
+	return fmt.bprintf(buf, "%d:%02d:%02d %s", h12, m, s, ampm)
+}
+
+// Converts Unix seconds to local calendar components using POSIX localtime_r on Unix/macOS.
+// month is 1..12, day is 1..31, wday is 0=Sun..6=Sat.
+local_calendar_from_unix :: proc(ts: i64) -> (year, month, day, wday, hour, minute, second: int, ok: bool) {
 	if ts <= 0 {
-		return 0, 0, 0, false
+		return 0, 0, 0, 0, 0, 0, 0, false
 	}
 	when ODIN_OS != .Windows {
 		tt := libc.time_t(ts)
 		tm_out: libc.tm
 		if localtime_r(&tt, &tm_out) != nil {
-			return int(tm_out.tm_wday), int(tm_out.tm_hour), int(tm_out.tm_min), true
+			return int(tm_out.tm_year) + 1900,
+				int(tm_out.tm_mon) + 1,
+				int(tm_out.tm_mday),
+				int(tm_out.tm_wday),
+				int(tm_out.tm_hour),
+				int(tm_out.tm_min),
+				int(tm_out.tm_sec),
+				true
 		}
 	} else {
 		tt := libc.time_t(ts)
 		if tm_ptr := libc.localtime(&tt); tm_ptr != nil {
-			return int(tm_ptr.tm_wday), int(tm_ptr.tm_hour), int(tm_ptr.tm_min), true
+			return int(tm_ptr.tm_year) + 1900,
+				int(tm_ptr.tm_mon) + 1,
+				int(tm_ptr.tm_mday),
+				int(tm_ptr.tm_wday),
+				int(tm_ptr.tm_hour),
+				int(tm_ptr.tm_min),
+				int(tm_ptr.tm_sec),
+				true
 		}
 	}
 	t_utc := time.unix(ts, 0)
-	h, m, _ := time.clock_from_time(t_utc)
+	y, mon, d := time.date(t_utc)
+	h, m, s := time.clock_from_time(t_utc)
 	wd := int(time.weekday(t_utc))
-	return wd, h, m, true
+	return y, int(mon), d, wd, h, m, s, true
+}
+
+// Converts Unix seconds to local (wday, hour, minute) using POSIX localtime_r on Unix/macOS.
+// wday follows POSIX tm_wday: 0=Sun, 1=Mon, ..., 5=Fri, 6=Sat.
+local_wday_hm_from_unix :: proc(ts: i64) -> (wday, hour, minute: int, ok: bool) {
+	_, _, _, wd, h, m, _, valid := local_calendar_from_unix(ts)
+	return wd, h, m, valid
 }
 
 current_local_clock :: proc(ts: i64 = 0) -> Local_Clock {
@@ -916,6 +954,32 @@ format_unix_local_time :: proc(buf: []u8, ts: i64, time_fmt: Prefs_Time_Format) 
 		return ""
 	}
 	return format_clock_hm(buf, h, m, time_fmt)
+}
+
+// Formats a Slack-style detailed timestamp tooltip in local timezone with seconds:
+// "Today at 2:54:31 PM", "Yesterday at 2:54:31 PM", "Dec 14 at 2:54:31 PM", or "Dec 14, 2025 at 2:54:31 PM".
+format_unix_local_detailed_time :: proc(buf: []u8, ts, now_ts: i64, time_fmt: Prefs_Time_Format) -> string {
+	y, mon, d, _, h, m, s, ok := local_calendar_from_unix(ts)
+	if !ok {
+		return ""
+	}
+	ny, nmon, nd, _, _, _, _, now_ok := local_calendar_from_unix(now_ts if now_ts > 0 else protocol.now_unix())
+	yy, ymon, yd, _, _, _, _, yest_ok := local_calendar_from_unix((now_ts if now_ts > 0 else protocol.now_unix()) - 86400)
+
+	hms_buf: [16]u8
+	hms := format_clock_hms(hms_buf[:], h, m, s, time_fmt)
+	if now_ok && y == ny && mon == nmon && d == nd {
+		return fmt.bprintf(buf, "Today at %s", hms)
+	}
+	if yest_ok && y == yy && mon == ymon && d == yd {
+		return fmt.bprintf(buf, "Yesterday at %s", hms)
+	}
+	MONTHS := [12]string{"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"}
+	m_str := MONTHS[mon - 1] if (mon >= 1 && mon <= 12) else ""
+	if now_ok && y == ny {
+		return fmt.bprintf(buf, "%s %d at %s", m_str, d, hms)
+	}
+	return fmt.bprintf(buf, "%s %d, %d at %s", m_str, d, y, hms)
 }
 
 // ============================================================================

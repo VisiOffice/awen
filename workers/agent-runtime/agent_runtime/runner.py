@@ -28,6 +28,17 @@ from .write_tools import build_trigger_sources
 
 logger = logging.getLogger("awen.agent_runtime.runner")
 
+# Appended to the byte-stable (cached) system prompt section per #60.
+SYNC_GUIDANCE_PROMPT = (
+    "## Live Syncs\n"
+    "- When triggered by `sync_mention` (or a typed `@mention` during an active Sync), you are "
+    "listening to a live Sync call. Answer concisely in text in the channel (or Sync thread if "
+    "one exists), grounded in what was spoken and any tool lookups you perform.\n"
+    "- When triggered by `sync_ended`, write a concise summary of the Sync covering key points, "
+    "Decisions, and Action Items (with owners where clear). Call `read_sync_transcript` if you "
+    "need earlier transcript segments beyond the excerpt provided."
+)
+
 # Appended to the byte-stable (cached) system prompt section per #78.
 EDITORIAL_RULES_PROMPT = (
     "## Editorial Rules (VisiWrite Pages)\n"
@@ -145,6 +156,7 @@ def build_system_prompt(
         )
     if instructions:
         parts.append(f"## Role & Instructions\n{instructions}")
+    parts.append(SYNC_GUIDANCE_PROMPT)
     if write_enabled:
         parts.append(EDITORIAL_RULES_PROMPT)
     return "\n\n".join(parts)
@@ -168,6 +180,46 @@ def _format_message_line(msg: dict[str, Any], actors_by_id: dict[str, dict[str, 
     mid = msg.get("id", "")
     body = str(msg.get("body") or "").strip()
     return f"[{mid}] {author_label}: {body}"
+
+
+def _format_transcript_line(seg: dict[str, Any]) -> str:
+    speaker = str(seg.get("speaker_label") or seg.get("speaker_actor_id") or "Speaker").strip()
+    text = str(seg.get("text") or "").strip()
+    start_ms = seg.get("start_ms")
+    if isinstance(start_ms, (int, float)) and start_ms > 0:
+        total_secs = int(start_ms // 1000)
+        mins, secs = divmod(total_secs, 60)
+        return f"[{mins:02d}:{secs:02d}] {speaker}: {text}"
+    return f"{speaker}: {text}"
+
+
+MAX_TRIGGER_TEXT_CHARS = 4000
+
+
+def _truncate_text(text: str, max_chars: int = MAX_TRIGGER_TEXT_CHARS) -> str:
+    if max_chars <= 0:
+        return ""
+    if len(text) <= max_chars:
+        return text
+    if max_chars <= 3:
+        return text[:max_chars]
+    return text[: max_chars - 3] + "..."
+
+
+def _extract_sync_followups(prompt_text: str) -> list[str]:
+    """Extract folded follow-up lines (preserving any multiline continuations) from `prompt_text`."""
+    if not prompt_text:
+        return []
+    marker = "Follow-up from "
+    lines = prompt_text.splitlines()
+    start_idx: int | None = None
+    for idx, line in enumerate(lines):
+        if line.startswith(marker):
+            start_idx = idx
+            break
+    if start_idx is None:
+        return []
+    return [line for line in lines[start_idx:] if line.strip()]
 
 
 def _truncate_lines_tail(lines: list[str], max_chars: int) -> list[str]:
@@ -209,9 +261,18 @@ def build_trigger_user_message(
     thread_root_id = str(ctx.get("thread_root_id") or trigger.get("thread_root_id") or "")
     trig_msg = ctx.get("message") if isinstance(ctx.get("message"), dict) else None
     trig_author = ctx.get("author") if isinstance(ctx.get("author"), dict) else None
-    prompt_text = str(ctx.get("prompt") or trigger.get("prompt") or "").strip()
+    raw_prompt_text = str(ctx.get("prompt") or trigger.get("prompt") or "").strip()
+    prompt_text = _truncate_text(raw_prompt_text, MAX_TRIGGER_TEXT_CHARS)
     activity_msgs = ctx.get("messages") if isinstance(ctx.get("messages"), list) else []
     effective_autonomy = str(ctx.get("effective_autonomy") or "").strip()
+    jam_id = str(ctx.get("jam_id") or trigger.get("jam_id") or "").strip()
+    jam_obj = ctx.get("jam") if isinstance(ctx.get("jam"), dict) else None
+    transcript_seg = (
+        ctx.get("transcript_segment") if isinstance(ctx.get("transcript_segment"), dict) else None
+    )
+    recent_transcripts = [
+        s for s in (ctx.get("recent_transcripts") or []) if isinstance(s, dict)
+    ]
 
     header_lines = [
         f"Trigger kind: {kind}",
@@ -221,7 +282,15 @@ def build_trigger_user_message(
         header_lines.append(f"Channel topic: {channel_topic}")
     if thread_root_id:
         header_lines.append(f"Thread root ID: {thread_root_id}")
-    if kind == "channel_activity" and effective_autonomy:
+    if jam_id:
+        jam_title = str((jam_obj or {}).get("title") or "").strip()
+        jam_status = str((jam_obj or {}).get("status") or "").strip()
+        if jam_title:
+            status_suffix = f", status={jam_status}" if jam_status else ""
+            header_lines.append(f'Sync: "{jam_title}" (jam_id={jam_id}{status_suffix})')
+        else:
+            header_lines.append(f"Sync ID: {jam_id}")
+    if kind in ("channel_activity", "sync_ended") and effective_autonomy:
         header_lines.append(f"Effective channel autonomy: {effective_autonomy}")
 
     trigger_section_lines: list[str] = []
@@ -233,6 +302,33 @@ def build_trigger_user_message(
                     trigger_section_lines.append(_format_message_line(m, actors_by_id))
         elif trig_msg:
             trigger_section_lines.append(_format_message_line(trig_msg, actors_by_id))
+    elif kind == "sync_mention":
+        trigger_section_lines.append("## Spoken Request Addressing You")
+        if transcript_seg:
+            speaker_label = str(
+                transcript_seg.get("speaker_label")
+                or _format_actor_label(str(transcript_seg.get("speaker_actor_id") or ""), actors_by_id)
+            )[:120]
+            trigger_section_lines.append(
+                f"From: {speaker_label} (segment_id={transcript_seg.get('id', '')})"
+            )
+            followup_lines = _extract_sync_followups(raw_prompt_text)
+            seg_budget = MAX_TRIGGER_TEXT_CHARS // 2 if followup_lines else MAX_TRIGGER_TEXT_CHARS
+            seg_text = _truncate_text(str(transcript_seg.get("text") or "").strip(), seg_budget)
+            trigger_section_lines.append(seg_text)
+            if followup_lines:
+                followup_budget = max(0, MAX_TRIGGER_TEXT_CHARS - len(seg_text))
+                followup_block = _truncate_text("\n".join(followup_lines), followup_budget)
+                if followup_block:
+                    trigger_section_lines.append(followup_block)
+        elif prompt_text:
+            trigger_section_lines.append(prompt_text)
+    elif kind == "sync_ended":
+        trigger_section_lines.append("## Sync Ended Summary Request")
+        trigger_section_lines.append(
+            prompt_text
+            or f"Sync (jam_id={jam_id}) has ended. Summarize key points, decisions, and action items."
+        )
     elif kind == "suggestion_accepted":
         trigger_section_lines.append("## Accepted Suggestion Task")
         trigger_section_lines.append(prompt_text or "(execute the accepted suggestion)")
@@ -260,6 +356,20 @@ def build_trigger_user_message(
             "You are watching this channel in 'act' mode. Reply concisely if you can genuinely help "
             "(your reply will follow your send_mode), or call tools if you need more context."
         )
+    elif kind == "sync_mention":
+        anchor_desc = "this Sync thread" if thread_root_id else "the channel"
+        footer = (
+            f"You are listening to a live Sync and a teammate addressed you aloud. "
+            f"Answer concisely in text (it will be posted in {anchor_desc} according to your send_mode), "
+            "or call tools first if you need to look something up."
+        )
+    elif kind == "sync_ended":
+        anchor_desc = "this Sync thread" if thread_root_id else "the channel"
+        footer = (
+            f"The Sync has ended. Write a concise summary for {anchor_desc} covering key points, "
+            "Decisions, and Action Items (call `read_sync_transcript` if you need earlier transcript "
+            "segments beyond what is shown above)."
+        )
     elif kind == "suggestion_accepted":
         footer = (
             "A human teammate accepted your suggestion above. Carry out the proposed action now and "
@@ -273,7 +383,23 @@ def build_trigger_user_message(
 
     fixed_blocks = ["\n".join(header_lines), "\n".join(trigger_section_lines), footer]
     fixed_len = sum(len(b) for b in fixed_blocks) + 128
-    history_budget = max(500, max_context_chars - fixed_len)
+    context_budget = max(500, max_context_chars - fixed_len)
+
+    transcript_lines = [_format_transcript_line(seg) for seg in recent_transcripts]
+    transcript_section_title = (
+        "## Sync Transcript" if kind == "sync_ended" else "## Live Sync Transcript (Recent)"
+    )
+
+    if transcript_lines:
+        if kind in ("sync_mention", "sync_ended"):
+            transcript_budget = int(context_budget * 0.75)
+            history_budget = max(200, context_budget - transcript_budget)
+        else:
+            transcript_budget = int(context_budget * 0.45)
+            history_budget = max(200, context_budget - transcript_budget)
+    else:
+        transcript_budget = 0
+        history_budget = context_budget
 
     # Deduplicate and combine thread history (preferred) or recent channel history.
     trig_msg_id = str(trig_msg.get("id") or "") if trig_msg else ""
@@ -309,6 +435,9 @@ def build_trigger_user_message(
     bounded_history = _truncate_lines_tail(history_lines, history_budget)
     if bounded_history:
         sections.append(section_title + "\n" + "\n".join(bounded_history))
+    bounded_transcripts = _truncate_lines_tail(transcript_lines, transcript_budget)
+    if bounded_transcripts:
+        sections.append(transcript_section_title + "\n" + "\n".join(bounded_transcripts))
     if trigger_section_lines:
         sections.append("\n".join(trigger_section_lines))
     sections.append(footer)
@@ -506,7 +635,11 @@ async def handle_trigger(
 
     trigger_kind = str(trigger.get("kind") or "mention")
     is_proactive_trigger = trigger_kind == "channel_activity"
+    is_sync_ended = trigger_kind == "sync_ended"
+    counts_toward_noise_budget = is_proactive_trigger or is_sync_ended
+    effective_send_mode = send_mode
     proactive_mode = ""
+    sync_ended_suggest = False
     set_thinking_status = False
     owns_write_client = False
     if write_client is None and config.write_url:
@@ -521,7 +654,7 @@ async def handle_trigger(
         thread_messages: list[dict[str, Any]] = []
         actors_by_id: dict[str, dict[str, Any]] = {}
 
-        if is_proactive_trigger:
+        if is_proactive_trigger or is_sync_ended:
             eff_autonomy = str(ctx.get("effective_autonomy") or "").strip()
             if not eff_autonomy and channel_id:
                 try:
@@ -543,18 +676,30 @@ async def handle_trigger(
                 result.ack_result = "done"
                 await _safe_ack(client, agent_id, trigger_id, "done")
                 return result
-            proactive_mode = eff_autonomy
+            if is_proactive_trigger:
+                proactive_mode = eff_autonomy
+            elif is_sync_ended and eff_autonomy == "suggest":
+                # In 'suggest' autonomy, Sync summaries are always submitted as drafts for human approval,
+                # and mutating VisiWrite tools plus start_jam are withheld.
+                effective_send_mode = "draft"
+                result.send_mode = effective_send_mode
+                sync_ended_suggest = True
             if isinstance(ctx, dict) and not ctx.get("effective_autonomy"):
                 ctx = {**ctx, "effective_autonomy": eff_autonomy}
                 delivery = {**delivery, "context": ctx}
 
         if not is_proactive_trigger:
+            thinking_detail = (
+                "Listening in Sync..."
+                if trigger_kind == "sync_mention"
+                else ("Summarizing Sync..." if is_sync_ended else "Thinking...")
+            )
             await _best_effort_status(
                 client,
                 agent_id,
                 channel_id,
                 "thinking",
-                detail="Thinking...",
+                detail=thinking_detail,
                 thread_root_id=thread_root_id,
             )
             set_thinking_status = True
@@ -640,8 +785,17 @@ async def handle_trigger(
         # Byte-stable system prompt & deterministic filtered tool list per agent.
         write_enabled = write_client is not None
         system_prompt = build_system_prompt(actor, profile, write_enabled=write_enabled)
-        allowed = effective_allowed_tools(profile, proactive_mode=proactive_mode)
-        exposed_tools = build_exposed_tools(profile, proactive_mode=proactive_mode, write_enabled=write_enabled)
+        allowed = effective_allowed_tools(
+            profile,
+            proactive_mode=proactive_mode,
+            sync_ended_suggest=sync_ended_suggest,
+        )
+        exposed_tools = build_exposed_tools(
+            profile,
+            proactive_mode=proactive_mode,
+            sync_ended_suggest=sync_ended_suggest,
+            write_enabled=write_enabled,
+        )
         trigger_sources = (
             build_trigger_sources(
                 delivery,
@@ -720,10 +874,10 @@ async def handle_trigger(
                         trigger_id=trigger_id,
                         trigger_channel_id=channel_id,
                         trigger_thread_root_id=thread_root_id,
-                        send_mode=send_mode,
+                        send_mode=effective_send_mode,
                         allowed_tools=allowed,
                         tool_use=tu,
-                        proactive=is_proactive_trigger,
+                        proactive=counts_toward_noise_budget,
                         write_client=write_client,
                         write_token_provider=write_token_provider,
                         trigger_sources=trigger_sources,
@@ -793,14 +947,14 @@ async def handle_trigger(
                 thread_root_id=thread_root_id,
             )
             try:
-                if send_mode == "direct":
+                if effective_send_mode == "direct":
                     posted = await client.post_message(
                         agent_id,
                         channel_id,
                         final_text,
                         thread_root_id=thread_root_id,
                         client_nonce=f"trg:{trigger_id}",
-                        proactive=is_proactive_trigger,
+                        proactive=counts_toward_noise_budget,
                     )
                     result.posted_message_id = str(posted.get("id") or "")
                 else:
@@ -809,17 +963,17 @@ async def handle_trigger(
                         channel_id,
                         final_text,
                         thread_root_id=thread_root_id,
-                        proactive=is_proactive_trigger,
+                        proactive=counts_toward_noise_budget,
                     )
                     result.created_draft_id = str(draft.get("id") or "")
             except AwenAPIError as exc:
-                if is_proactive_trigger and exc.status_code == 429:
+                if counts_toward_noise_budget and exc.status_code == 429:
                     result.outcome = "budget_exceeded"
                     result.ack_result = "done"
                     result.error = exc.message
                     await _safe_ack(client, agent_id, trigger_id, "done")
                     return result
-                if is_proactive_trigger and exc.status_code in (403, 409):
+                if counts_toward_noise_budget and exc.status_code in (403, 409):
                     result.outcome = "suppressed"
                     result.ack_result = "done"
                     result.error = exc.message

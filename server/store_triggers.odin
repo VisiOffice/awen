@@ -70,7 +70,7 @@ trigger_utc_day_start :: proc(ts: i64) -> i64 {
 
 is_valid_trigger_kind :: proc(kind: string) -> bool {
 	switch kind {
-	case "mention", "dm", "thread_reply", "suggestion_accepted", "automation_run", "channel_activity":
+	case "mention", "dm", "thread_reply", "suggestion_accepted", "automation_run", "channel_activity", "sync_mention", "sync_ended":
 		return true
 	}
 	return false
@@ -103,6 +103,8 @@ trigger_clone :: proc(tr: protocol.Agent_Trigger, allocator := context.temp_allo
 		created_at     = tr.created_at,
 		suggestion_id  = strings.clone(tr.suggestion_id, allocator),
 		message_ids    = cloned_ids,
+		jam_id         = strings.clone(tr.jam_id, allocator),
+		transcript_id  = strings.clone(tr.transcript_id, allocator),
 	}
 }
 
@@ -122,8 +124,9 @@ pg_insert_agent_trigger_locked :: proc(s: ^Store, tr: protocol.Agent_Trigger) {
 		`INSERT INTO agent_triggers (
 			id, workspace_id, agent_actor_id, kind, channel_id, thread_root_id,
 			message_id, automation_id, prompt, source_seq, hop_count,
-			state, claimed_at, completed_at, created_at, suggestion_id, message_ids
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17::jsonb)
+			state, claimed_at, completed_at, created_at, suggestion_id, message_ids,
+			jam_id, transcript_id
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17::jsonb, $18, $19)
 		ON CONFLICT DO NOTHING`,
 		{
 			tr.id,
@@ -143,6 +146,8 @@ pg_insert_agent_trigger_locked :: proc(s: ^Store, tr: protocol.Agent_Trigger) {
 			fmt.tprintf("%d", tr.created_at),
 			pq.opt_str(tr.suggestion_id),
 			mids_param,
+			pq.opt_str(tr.jam_id),
+			pq.opt_str(tr.transcript_id),
 		},
 	)
 }
@@ -156,7 +161,8 @@ hydrate_agent_triggers_from_pg :: proc(s: ^Store) -> string {
 		`SELECT id, workspace_id, agent_actor_id, kind, channel_id, thread_root_id,
 		        COALESCE(message_id, ''), COALESCE(automation_id, ''), prompt,
 		        source_seq, hop_count, state, claimed_at, completed_at, created_at,
-		        COALESCE(suggestion_id, ''), COALESCE(message_ids::text, '')
+		        COALESCE(suggestion_id, ''), COALESCE(message_ids::text, ''),
+		        COALESCE(jam_id, ''), COALESCE(transcript_id, '')
 		 FROM agent_triggers
 		 ORDER BY created_at ASC, source_seq ASC, id ASC`,
 		nil,
@@ -185,6 +191,8 @@ hydrate_agent_triggers_from_pg :: proc(s: ^Store) -> string {
 			completed_at   = pq.cell_i64(res, i, 13),
 			created_at     = pq.cell_i64(res, i, 14),
 			suggestion_id  = pq.cell_string(res, i, 15),
+			jam_id         = pq.cell_string(res, i, 17),
+			transcript_id  = pq.cell_string(res, i, 18),
 		}
 		raw_mids := pq.cell_string(res, i, 16, context.temp_allocator)
 		if raw_mids != "" {
@@ -227,6 +235,8 @@ enqueue_agent_trigger_locked :: proc(
 	now_override: i64 = 0,
 	suggestion_id := "",
 	message_ids: []string = nil,
+	jam_id := "",
+	transcript_id := "",
 ) -> (
 	tr: protocol.Agent_Trigger,
 	created: bool,
@@ -322,6 +332,8 @@ enqueue_agent_trigger_locked :: proc(
 		created_at     = now,
 		suggestion_id  = strings.clone(suggestion_id),
 		message_ids    = owned_mids,
+		jam_id         = strings.clone(jam_id),
+		transcript_id  = strings.clone(transcript_id),
 	}
 	s.agent_triggers[tr.id] = tr
 	append(&s.agent_trigger_order, tr.id)
@@ -485,6 +497,7 @@ evaluate_message_triggers_locked :: proc(s: ^Store, msg: protocol.Message, sourc
 
 	lower_body := strings.to_lower(msg.body, context.temp_allocator)
 	is_dm := ch.kind == "dm" || ch.kind == "group_dm"
+	active_jam, has_active_jam := find_active_jam_in_channel_locked(s, ch.id)
 
 	for ag_id in candidate_ids {
 		ag := s.actors[ag_id]
@@ -503,6 +516,7 @@ evaluate_message_triggers_locked :: proc(s: ^Store, msg: protocol.Message, sourc
 			continue
 		}
 
+		mention_jam_id := active_jam.id if (kind == "mention" && has_active_jam) else ""
 		_, _ = enqueue_agent_trigger_locked(
 			s,
 			ag.id,
@@ -514,6 +528,7 @@ evaluate_message_triggers_locked :: proc(s: ^Store, msg: protocol.Message, sourc
 			hop_count,
 			author_id    = msg.author_id,
 			now_override = msg.created_at,
+			jam_id       = mention_jam_id,
 		)
 	}
 }
@@ -674,6 +689,17 @@ store_claim_next_trigger :: proc(
 			}
 		}
 
+		if tr.kind == "sync_ended" {
+			if ch.archived_at != 0 || eff_autonomy == "on_request" {
+				tr.state = strings.clone("dropped")
+				s.agent_triggers[tid] = tr
+				if s.pg != nil {
+					_ = pg_exec_checked(s.pg, "UPDATE agent_triggers SET state = 'dropped' WHERE id = $1", {tr.id})
+				}
+				continue
+			}
+		}
+
 		// Do not deliver or hydrate triggers referencing missing or soft-deleted messages.
 		trigger_msg: protocol.Message
 		has_trigger_msg := false
@@ -718,6 +744,42 @@ store_claim_next_trigger :: proc(
 			ctx.message = hydrate_message_locked(s, trigger_msg, s3_cfg, allocator)
 			if auth, auth_ok := s.actors[trigger_msg.author_id]; auth_ok {
 				ctx.author = auth
+			}
+		}
+		if tr.jam_id != "" {
+			ctx.jam_id = strings.clone(tr.jam_id, allocator)
+			if j, jok := s.jams[tr.jam_id]; jok {
+				ctx.jam = hydrate_jam_locked(s, j, allocator)
+				if tr.kind == "sync_ended" {
+					ctx.recent_transcripts = collect_recent_sync_transcripts_locked(
+						s,
+						j.id,
+						0,
+						SYNC_CONTEXT_MAX_SEGMENTS,
+						0,
+						allocator,
+					)
+				} else {
+					ref_ts := tr.created_at if tr.created_at > 0 else now
+					ctx.recent_transcripts = collect_recent_sync_transcripts_locked(
+						s,
+						j.id,
+						ref_ts,
+						SYNC_CONTEXT_MAX_SEGMENTS,
+						SYNC_CONTEXT_WINDOW_SECS,
+						allocator,
+					)
+				}
+			}
+		}
+		if tr.transcript_id != "" {
+			if seg, seg_ok := find_sync_transcript_by_id_locked(s, tr.transcript_id); seg_ok {
+				ctx.transcript_segment = seg
+				if _, has_auth := ctx.author.?; !has_auth && seg.speaker_actor_id != "" {
+					if sp, spok := s.actors[seg.speaker_actor_id]; spok {
+						ctx.author = sp
+					}
+				}
 			}
 		}
 		delivered_tr := trigger_clone(tr, allocator)

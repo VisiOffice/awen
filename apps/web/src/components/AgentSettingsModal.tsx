@@ -13,6 +13,7 @@ import {
   RefreshCw,
   RotateCcw,
   Settings,
+  SlidersHorizontal,
   Trash2,
   UserPlus,
   UserX,
@@ -29,6 +30,7 @@ import {
   RUNTIME_OPTIONS,
   SEND_MODE_OPTIONS,
   effectiveAllowedTools,
+  formatAutonomy,
   isUsingDefaultAllowedTools,
 } from "../lib/agents";
 import type {
@@ -42,7 +44,7 @@ import type {
   Channel,
 } from "../lib/types";
 
-type SettingsTab = "profile" | "automations";
+type SettingsTab = "profile" | "channels" | "automations";
 
 interface AgentSettingsModalProps {
   api: AwenApi;
@@ -52,6 +54,7 @@ interface AgentSettingsModalProps {
   channels: Channel[];
   actorsById: Record<string, Actor>;
   onProfileUpdated: (profile: AgentProfile) => void;
+  onChannelAutonomyChanged?: () => void;
   onAgentRevoked: (revokedActorIds: string[]) => void;
   onClose: () => void;
 }
@@ -86,6 +89,7 @@ export function AgentSettingsModal({
   channels,
   actorsById,
   onProfileUpdated,
+  onChannelAutonomyChanged,
   onAgentRevoked,
   onClose,
 }: AgentSettingsModalProps) {
@@ -120,6 +124,16 @@ export function AgentSettingsModal({
   const [togglingPause, setTogglingPause] = useState(false);
   const [confirmRevoke, setConfirmRevoke] = useState(false);
   const [revoking, setRevoking] = useState(false);
+
+  // Per-channel autonomy state
+  const [channelOverrides, setChannelOverrides] = useState<Record<string, AgentAutonomy>>({});
+  const [privateMemberChannelIds, setPrivateMemberChannelIds] = useState<Set<string>>(() => new Set());
+  const [loadingChannels, setLoadingChannels] = useState(false);
+  const [channelsError, setChannelsError] = useState("");
+  const [savingChannelIds, setSavingChannelIds] = useState<Set<string>>(() => new Set());
+  const [savedChannelId, setSavedChannelId] = useState<string | null>(null);
+  const channelAutonomyReqIdRef = useRef(0);
+  const savedChannelTimerRef = useRef<number | null>(null);
 
   // Automations state
   const [automations, setAutomations] = useState<AgentAutomation[]>([]);
@@ -193,6 +207,129 @@ export function AgentSettingsModal({
       cancelled = true;
     };
   }, [api, agent.id]);
+
+  useEffect(() => {
+    return () => {
+      channelAutonomyReqIdRef.current += 1;
+      if (savedChannelTimerRef.current !== null) {
+        window.clearTimeout(savedChannelTimerRef.current);
+        savedChannelTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const loadChannelAutonomy = useCallback(async () => {
+    const reqId = ++channelAutonomyReqIdRef.current;
+    setLoadingChannels(true);
+    setChannelsError("");
+    try {
+      const privateChannels = channels.filter((c) => !c.archived_at && c.kind === "private");
+      const [autonomyRes, ...memberResults] = await Promise.all([
+        api.listAgentAutonomy(agent.id),
+        ...privateChannels.map((ch) =>
+          api
+            .listChannelMembers(ch.id)
+            .then((res) => ({
+              channelId: ch.id,
+              isMember: (res.members ?? []).some((m) => m.actor.id === agent.id),
+            }))
+            .catch(() => ({ channelId: ch.id, isMember: false })),
+        ),
+      ]);
+      if (channelAutonomyReqIdRef.current !== reqId) return;
+      const nextOverrides: Record<string, AgentAutonomy> = {};
+      for (const ov of autonomyRes.overrides ?? []) {
+        if (ov.channel_id && ov.autonomy) {
+          nextOverrides[ov.channel_id] = ov.autonomy;
+        }
+      }
+      setChannelOverrides(nextOverrides);
+      const nextPrivateMembers = new Set<string>();
+      for (const r of memberResults) {
+        if (r.isMember) nextPrivateMembers.add(r.channelId);
+      }
+      setPrivateMemberChannelIds(nextPrivateMembers);
+    } catch (err) {
+      if (channelAutonomyReqIdRef.current !== reqId) return;
+      setChannelsError(err instanceof Error ? err.message : "Failed to load channel autonomy settings");
+    } finally {
+      if (channelAutonomyReqIdRef.current === reqId) {
+        setLoadingChannels(false);
+      }
+    }
+  }, [api, agent.id, channels]);
+
+  useEffect(() => {
+    if (tab === "channels") {
+      void loadChannelAutonomy();
+      return () => {
+        channelAutonomyReqIdRef.current += 1;
+      };
+    }
+  }, [tab, loadChannelAutonomy]);
+
+  const agentAutonomyChannels = useMemo(() => {
+    const visible = channels.filter((c) => {
+      if (c.archived_at) return false;
+      if (c.kind === "public") return true;
+      if (c.kind === "private") {
+        return privateMemberChannelIds.has(c.id) || Boolean(channelOverrides[c.id]);
+      }
+      return Boolean(channelOverrides[c.id]);
+    });
+    return visible.sort((a, b) => {
+      const aOv = channelOverrides[a.id] ? 0 : 1;
+      const bOv = channelOverrides[b.id] ? 0 : 1;
+      if (aOv !== bOv) return aOv - bOv;
+      return a.name.localeCompare(b.name);
+    });
+  }, [channels, privateMemberChannelIds, channelOverrides]);
+
+  async function handleChannelAutonomyChange(channelId: string, nextValue: string) {
+    channelAutonomyReqIdRef.current += 1;
+    setLoadingChannels(false);
+    setChannelsError("");
+    setSavingChannelIds((prev) => {
+      const next = new Set(prev);
+      next.add(channelId);
+      return next;
+    });
+    try {
+      if (nextValue === "") {
+        await api.clearAgentChannelAutonomy(agent.id, channelId);
+        setChannelOverrides((prev) => {
+          const copy = { ...prev };
+          delete copy[channelId];
+          return copy;
+        });
+      } else {
+        const autonomyVal = nextValue as AgentAutonomy;
+        const resp = await api.setAgentChannelAutonomy(agent.id, channelId, autonomyVal);
+        setChannelOverrides((prev) => ({
+          ...prev,
+          [channelId]: resp.override ?? autonomyVal,
+        }));
+      }
+      onChannelAutonomyChanged?.();
+      if (savedChannelTimerRef.current !== null) {
+        window.clearTimeout(savedChannelTimerRef.current);
+      }
+      setSavedChannelId(channelId);
+      savedChannelTimerRef.current = window.setTimeout(() => {
+        savedChannelTimerRef.current = null;
+        setSavedChannelId((cur) => (cur === channelId ? null : cur));
+      }, 1600);
+    } catch (err) {
+      setChannelsError(err instanceof Error ? err.message : "Failed to update channel autonomy");
+    } finally {
+      setSavingChannelIds((prev) => {
+        if (!prev.has(channelId)) return prev;
+        const next = new Set(prev);
+        next.delete(channelId);
+        return next;
+      });
+    }
+  }
 
   const loadAutomations = useCallback(async () => {
     setLoadingAutomations(true);
@@ -552,6 +689,19 @@ export function AgentSettingsModal({
           <button
             type="button"
             role="tab"
+            aria-selected={tab === "channels"}
+            className={`admin-tab ${tab === "channels" ? "active" : ""}`}
+            onClick={() => setTab("channels")}
+          >
+            <SlidersHorizontal size={14} />
+            <span>Channels</span>
+            {Object.keys(channelOverrides).length > 0 && (
+              <span className="admin-tab-count">{Object.keys(channelOverrides).length}</span>
+            )}
+          </button>
+          <button
+            type="button"
+            role="tab"
             aria-selected={tab === "automations"}
             className={`admin-tab ${tab === "automations" ? "active" : ""}`}
             onClick={() => setTab("automations")}
@@ -874,6 +1024,81 @@ export function AgentSettingsModal({
               </>
             )}
           </form>
+        )}
+
+        {tab === "channels" && (
+          <div className="agent-settings-body">
+            <div className="admin-pane-header" style={{ marginBottom: 10 }}>
+              <div>
+                <div className="admin-pane-title">Per-Channel Autonomy</div>
+                <div className="admin-pane-sub">
+                  Override how proactive @{agent.handle} is in specific channels. Profile default:{" "}
+                  <strong>{formatAutonomy(profile?.autonomy ?? autonomy)}</strong>.
+                </div>
+              </div>
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={loadingChannels}
+                onClick={() => void loadChannelAutonomy()}
+                title="Refresh channel autonomy overrides"
+              >
+                <RefreshCw size={12} />
+              </button>
+            </div>
+
+            {channelsError && <div className="error-banner">{channelsError}</div>}
+
+            <div className="admin-list">
+              {loadingChannels && agentAutonomyChannels.length === 0 ? (
+                <div className="admin-empty">Loading channel autonomy settings...</div>
+              ) : agentAutonomyChannels.length === 0 ? (
+                <div className="admin-empty">
+                  No accessible channels found for @{agent.handle}. Add this agent to a channel to configure its autonomy.
+                </div>
+              ) : (
+                agentAutonomyChannels.map((ch) => {
+                  const override = channelOverrides[ch.id] ?? "";
+                  const effective = override || profile?.autonomy || autonomy;
+                  const isSaving = savingChannelIds.has(ch.id);
+                  const isSaved = savedChannelId === ch.id;
+                  return (
+                    <div key={ch.id} className="autonomy-channel-row">
+                      <div className="autonomy-channel-info">
+                        <div className="autonomy-channel-name">
+                          {ch.kind === "private" ? <Lock size={12} /> : <Hash size={12} />}
+                          <span>{ch.name}</span>
+                          {override ? (
+                            <span className="autonomy-override-pill">Override</span>
+                          ) : null}
+                        </div>
+                        <div className="autonomy-channel-meta">
+                          Effective: {formatAutonomy(effective)}
+                          {isSaved ? " · Saved" : ""}
+                        </div>
+                      </div>
+                      <select
+                        className="select autonomy-select"
+                        aria-label={`Autonomy override for ${ch.name}`}
+                        value={override}
+                        disabled={isRevoked || isSaving}
+                        onChange={(e) => void handleChannelAutonomyChange(ch.id, e.target.value)}
+                      >
+                        <option value="">
+                          Default ({formatAutonomy(profile?.autonomy ?? autonomy)})
+                        </option>
+                        {AUTONOMY_OPTIONS.map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </div>
         )}
 
         {tab === "automations" && (

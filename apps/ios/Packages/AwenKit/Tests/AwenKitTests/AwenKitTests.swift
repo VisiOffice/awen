@@ -715,4 +715,106 @@ final class AwenKitTests: XCTestCase {
         XCTAssertEqual(res.automation.lastResult, "dispatched")
         XCTAssertEqual(res.event.type, AwenEventType.agentAutomationDue)
     }
+
+    func testDecodeAgentSuggestionsPerChannelAutonomyProactiveMessageAndRoleField() throws {
+        let acceptJson = """
+        {
+          "suggestion": {
+            "id": "sug_1",
+            "workspace_id": "ws_1",
+            "channel_id": "ch_1",
+            "thread_root_id": "msg_10",
+            "agent_actor_id": "agt_1",
+            "summary": "Check the staging logs for 502 spikes",
+            "proposed_action": "Query recent error logs and summarize root cause in this thread.",
+            "state": "accepted",
+            "resolved_by": "act_human",
+            "resolved_at": 1700000500,
+            "created_at": 1700000100,
+            "expires_at": 1700086500
+          }
+        }
+        """.data(using: .utf8)!
+        let acceptResp = try JSONDecoder().decode(SuggestionAcceptResponse.self, from: acceptJson)
+        XCTAssertEqual(acceptResp.suggestion.id, "sug_1")
+        XCTAssertEqual(acceptResp.suggestion.normalizedThreadRootId, "msg_10")
+        XCTAssertEqual(acceptResp.suggestion.state, "accepted")
+        XCTAssertFalse(acceptResp.suggestion.isPending)
+        XCTAssertEqual(acceptResp.suggestion.resolvedBy, "act_human")
+        XCTAssertEqual(acceptResp.suggestion.expiresAt, 1700086500)
+        XCTAssertEqual(AwenEventType.agentSuggestion, "agent.suggestion")
+        XCTAssertEqual(AwenEventType.agentSuggestionResolved, "agent.suggestion_resolved")
+
+        let autonomyListJson = """
+        {
+          "agent_actor_id": "agt_1",
+          "profile_autonomy": "on_request",
+          "overrides": [
+            {
+              "workspace_id": "ws_1",
+              "agent_actor_id": "agt_1",
+              "channel_id": "ch_support",
+              "autonomy": "suggest",
+              "updated_by": "act_owner",
+              "updated_at": 1700000200
+            }
+          ]
+        }
+        """.data(using: .utf8)!
+        let listResp = try JSONDecoder().decode(AgentAutonomyListResponse.self, from: autonomyListJson)
+        XCTAssertEqual(listResp.agentActorId, "agt_1")
+        XCTAssertEqual(listResp.profileAutonomy, "on_request")
+        XCTAssertEqual(listResp.overrides.count, 1)
+        XCTAssertEqual(listResp.overrides.first?.channelId, "ch_support")
+        XCTAssertEqual(listResp.overrides.first?.autonomy, "suggest")
+
+        let channelAutonomyJson = """
+        {
+          "agent_actor_id": "agt_1",
+          "channel_id": "ch_general",
+          "profile_autonomy": "suggest",
+          "effective_autonomy": "suggest"
+        }
+        """.data(using: .utf8)!
+        let chAutonomy = try JSONDecoder().decode(ChannelAutonomyResponse.self, from: channelAutonomyJson)
+        XCTAssertNil(chAutonomy.override)
+        XCTAssertEqual(chAutonomy.profileAutonomy, "suggest")
+        XCTAssertEqual(chAutonomy.effectiveAutonomy, "suggest")
+
+        let proactiveMsgJson = """
+        {
+          "id": "msg_pro_1",
+          "seq": 101,
+          "workspace_id": "ws_1",
+          "channel_id": "ch_1",
+          "author_id": "agt_1",
+          "body": "Heads up: deploy latency jumped 3x.",
+          "reply_count": 0,
+          "proactive": true,
+          "created_at": 1700000900
+        }
+        """.data(using: .utf8)!
+        let proactiveMsg = try JSONDecoder().decode(Message.self, from: proactiveMsgJson)
+        XCTAssertEqual(proactiveMsg.proactive, true)
+        XCTAssertEqual(proactiveMsg.updatingUnfurls([]).proactive, true)
+        XCTAssertEqual(proactiveMsg.updatingThreadMeta(replyCount: 1, lastReplyAt: 1700000950, threadParticipantIds: nil).proactive, true)
+
+        let profileWithRoleJson = """
+        {
+          "actor_id": "agt_role",
+          "workspace_id": "ws_1",
+          "role": "Release manager & QA watcher",
+          "instructions": "Longer instructions line here",
+          "autonomy": "act",
+          "send_mode": "direct",
+          "runtime": "hosted",
+          "enabled": true,
+          "created_at": 1700000000,
+          "updated_at": 1700000100
+        }
+        """.data(using: .utf8)!
+        let roleProfile = try JSONDecoder().decode(AgentProfile.self, from: profileWithRoleJson)
+        XCTAssertEqual(roleProfile.role, "Release manager & QA watcher")
+        XCTAssertEqual(roleProfile.roleSummary, "Release manager & QA watcher")
+    }
 }

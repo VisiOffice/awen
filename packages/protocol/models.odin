@@ -158,6 +158,8 @@ Message :: struct {
 	deleted_at:             i64           `json:"deleted_at,omitempty"`,
 	created_at:             i64           `json:"created_at"`,
 	approval:               Maybe(Message_Approval) `json:"approval,omitempty"`,
+	// True when an agent posted this without being asked (proactive post or approved proactive draft).
+	proactive:              bool          `json:"proactive,omitempty"`,
 }
 
 Agent_Draft :: struct {
@@ -277,16 +279,17 @@ Read_Cursor :: struct {
 }
 
 Jam :: struct {
-	id:           string `json:"id"`,
-	workspace_id: string `json:"workspace_id"`,
-	channel_id:   string `json:"channel_id"`,
-	livekit_room: string `json:"livekit_room"`,
-	title:        string `json:"title"`,
-	status:       string `json:"status"`, // "active" | "ended"
-	started_by:   string `json:"started_by"`,
-	started_at:   i64    `json:"started_at"`,
-	ended_at:     i64    `json:"ended_at,omitempty"`,
-	transcribing: bool   `json:"transcribing"`,
+	id:                  string   `json:"id"`,
+	workspace_id:        string   `json:"workspace_id"`,
+	channel_id:          string   `json:"channel_id"`,
+	livekit_room:        string   `json:"livekit_room"`,
+	title:               string   `json:"title"`,
+	status:              string   `json:"status"`, // "active" | "ended"
+	started_by:          string   `json:"started_by"`,
+	started_at:          i64      `json:"started_at"`,
+	ended_at:            i64      `json:"ended_at,omitempty"`,
+	transcribing:        bool     `json:"transcribing"`,
+	listening_agent_ids: []string `json:"listening_agent_ids,omitempty"`,
 }
 
 Jam_Transcript :: struct {
@@ -425,7 +428,7 @@ Agent_Trigger :: struct {
 	id:             string   `json:"id"`,
 	workspace_id:   string   `json:"workspace_id"`,
 	agent_actor_id: string   `json:"agent_actor_id"`,
-	kind:           string   `json:"kind"`, // "mention" | "dm" | "thread_reply" | "suggestion_accepted" | "automation_run" | "channel_activity"
+	kind:           string   `json:"kind"`, // "mention" | "dm" | "thread_reply" | "suggestion_accepted" | "automation_run" | "channel_activity" | "sync_mention" | "sync_ended"
 	channel_id:     string   `json:"channel_id"`,
 	thread_root_id: string   `json:"thread_root_id,omitempty"`,
 	message_id:     string   `json:"message_id,omitempty"`,
@@ -439,22 +442,28 @@ Agent_Trigger :: struct {
 	created_at:     i64      `json:"created_at"`,
 	suggestion_id:  string   `json:"suggestion_id,omitempty"`,
 	message_ids:    []string `json:"message_ids,omitempty"`,
+	jam_id:         string   `json:"jam_id,omitempty"`,
+	transcript_id:  string   `json:"transcript_id,omitempty"`,
 }
 
 Agent_Trigger_Context :: struct {
-	channel_id:         string         `json:"channel_id"`,
-	channel_name:       string         `json:"channel_name"`,
-	channel_kind:       string         `json:"channel_kind"`,
-	channel_topic:      string         `json:"channel_topic,omitempty"`,
-	thread_root_id:     string         `json:"thread_root_id,omitempty"`,
-	message:            Maybe(Message) `json:"message,omitempty"`,
-	author:             Maybe(Actor)   `json:"author,omitempty"`,
-	prompt:             string         `json:"prompt,omitempty"`,
-	automation_id:      string         `json:"automation_id,omitempty"`,
-	suggestion_id:      string         `json:"suggestion_id,omitempty"`,
-	message_ids:        []string       `json:"message_ids,omitempty"`,
-	messages:           []Message      `json:"messages,omitempty"`,
-	effective_autonomy: string         `json:"effective_autonomy,omitempty"`,
+	channel_id:         string                `json:"channel_id"`,
+	channel_name:       string                `json:"channel_name"`,
+	channel_kind:       string                `json:"channel_kind"`,
+	channel_topic:      string                `json:"channel_topic,omitempty"`,
+	thread_root_id:     string                `json:"thread_root_id,omitempty"`,
+	message:            Maybe(Message)        `json:"message,omitempty"`,
+	author:             Maybe(Actor)          `json:"author,omitempty"`,
+	prompt:             string                `json:"prompt,omitempty"`,
+	automation_id:      string                `json:"automation_id,omitempty"`,
+	suggestion_id:      string                `json:"suggestion_id,omitempty"`,
+	message_ids:        []string              `json:"message_ids,omitempty"`,
+	messages:           []Message             `json:"messages,omitempty"`,
+	effective_autonomy: string                `json:"effective_autonomy,omitempty"`,
+	jam_id:             string                `json:"jam_id,omitempty"`,
+	jam:                Maybe(Jam)            `json:"jam,omitempty"`,
+	transcript_segment: Maybe(Jam_Transcript) `json:"transcript_segment,omitempty"`,
+	recent_transcripts: []Jam_Transcript      `json:"recent_transcripts,omitempty"`,
 }
 
 Agent_Trigger_Delivery :: struct {

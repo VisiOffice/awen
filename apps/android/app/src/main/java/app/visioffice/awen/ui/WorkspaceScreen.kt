@@ -23,6 +23,9 @@ import androidx.compose.ui.unit.sp
 import app.visioffice.awen.data.Actor
 import app.visioffice.awen.data.Channel
 import app.visioffice.awen.data.Message
+import app.visioffice.awen.data.applyMentionCompletion
+import app.visioffice.awen.data.extractTrailingMentionQuery
+import app.visioffice.awen.data.filterMentionCandidates
 import app.visioffice.awen.ui.theme.AwenAccent
 import app.visioffice.awen.ui.theme.AwenBgSurface
 import app.visioffice.awen.ui.theme.AwenGreen
@@ -71,6 +74,8 @@ fun WorkspaceScreen(vm: AwenViewModel, state: AwenUiState) {
     var showLaterSheet by remember { mutableStateOf(false) }
     var showRemindersSheet by remember { mutableStateOf(false) }
     var showJamSheet by remember { mutableStateOf(false) }
+    var showCreateAgent by remember { mutableStateOf(false) }
+    var settingsTargetAgent by remember { mutableStateOf<Actor?>(null) }
 
     var threadRoot by remember { mutableStateOf<Message?>(null) }
     var threadChannelName by remember { mutableStateOf("") }
@@ -337,21 +342,66 @@ fun WorkspaceScreen(vm: AwenViewModel, state: AwenUiState) {
                     }
 
                     val agents = state.actors.filter { it.isAgent && !it.isRevoked }
-                    if (agents.isNotEmpty()) {
-                        item { Text("AI AGENTS", style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(8.dp)) }
-                        items(agents, key = { it.id }) { ag ->
-                            NavigationDrawerItem(
-                                label = { Text("${ag.displayName} (@${ag.handle})", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                                selected = false,
-                                icon = {
-                                    PresenceAvatar(ag, ag.displayName, ag.id in state.onlineActorIds, size = 24.dp)
-                                },
+                    item {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("AI AGENTS", style = MaterialTheme.typography.labelSmall, modifier = Modifier.weight(1f))
+                            IconButton(
                                 onClick = {
-                                    vm.openDm(ag)
+                                    showCreateAgent = true
                                     scope.launch { drawerState.close() }
                                 },
-                            )
+                                modifier = Modifier.size(28.dp),
+                            ) {
+                                Icon(Icons.Default.Add, contentDescription = "Create Agent", modifier = Modifier.size(18.dp))
+                            }
                         }
+                    }
+                    items(agents, key = { it.id }) { ag ->
+                        val isPaused = state.agentState.isAgentPaused(ag.id)
+                        val isWorking = state.agentState.isAgentWorking(ag.id)
+                        NavigationDrawerItem(
+                            label = {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    Text(
+                                        ag.displayName,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false),
+                                    )
+                                    if (isPaused) AgentPausedBadge()
+                                    else if (isWorking) AgentWorkingBadge()
+                                }
+                            },
+                            selected = false,
+                            icon = {
+                                PresenceAvatar(ag, ag.displayName, isOnline = isWorking, size = 24.dp, showPresenceDot = false)
+                            },
+                            badge = {
+                                IconButton(
+                                    onClick = {
+                                        vm.inspectAgent(ag)
+                                        scope.launch { drawerState.close() }
+                                    },
+                                    modifier = Modifier.size(26.dp),
+                                ) {
+                                    Icon(
+                                        Icons.Default.Tune,
+                                        contentDescription = "Inspect ${ag.displayName}",
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                            },
+                            onClick = {
+                                vm.openDm(ag)
+                                scope.launch { drawerState.close() }
+                            },
+                        )
                     }
 
                     val humans = state.actors.filter { !it.isAgent && !it.isRevoked }
@@ -594,8 +644,97 @@ fun WorkspaceScreen(vm: AwenViewModel, state: AwenUiState) {
                             onToggleReaction = { emoji -> vm.toggleReaction(msg.id, emoji) },
                             onImageClick = { att -> vm.openLightbox(att) },
                             onDismissUnfurls = { vm.dismissUnfurls(msg.id) },
+                            onInspectAgent = { ag -> vm.inspectAgent(ag) },
                         )
                     }
+
+                    // Pending agent drafts
+                    items(state.activeChannelDrafts, key = { "draft_${it.id}" }) { draft ->
+                        AgentDraftCard(
+                            draft = draft,
+                            agent = state.actorsById[draft.agentActorId],
+                            canResolve = state.canResolveDrafts,
+                            showThreadLink = true,
+                            onInspectAgent = { ag -> vm.inspectAgent(ag) },
+                            onOpenThread = { rootId ->
+                                state.activeMessages.firstOrNull { it.id == rootId }?.let { root ->
+                                    threadRoot = root
+                                    threadChannelId = root.channelId
+                                    threadChannelName = state.activeChannel?.name ?: "channel"
+                                }
+                            },
+                            onSendDraft = { editedBody -> vm.sendDraft(draft.id, draft.channelId, editedBody) },
+                            onDiscardDraft = { vm.discardDraft(draft.id, draft.channelId) },
+                            onStaleDraft = { notice ->
+                                vm.removeStaleDraft(draft.channelId, draft.id)
+                                vm.showStatusNotice(notice)
+                            },
+                        )
+                    }
+
+                    // Pending proactive suggestions
+                    items(state.activeChannelSuggestions, key = { "sug_${it.id}" }) { sug ->
+                        AgentSuggestionCard(
+                            suggestion = sug,
+                            agent = state.actorsById[sug.agentActorId],
+                            canResolve = state.canResolveDrafts,
+                            showThreadLink = true,
+                            onInspectAgent = { ag -> vm.inspectAgent(ag) },
+                            onOpenThread = { rootId ->
+                                state.activeMessages.firstOrNull { it.id == rootId }?.let { root ->
+                                    threadRoot = root
+                                    threadChannelId = root.channelId
+                                    threadChannelName = state.activeChannel?.name ?: "channel"
+                                }
+                            },
+                            onAcceptSuggestion = { vm.acceptSuggestion(sug) },
+                            onDismissSuggestion = { vm.dismissSuggestion(sug) },
+                            onStaleSuggestion = { notice ->
+                                vm.removeStaleSuggestion(sug.channelId, sug.id)
+                                vm.showStatusNotice(notice)
+                            },
+                        )
+                    }
+
+                    // Recently accepted suggestion progress notices
+                    items(state.activeChannelAcceptedSuggestions, key = { "acc_${it.suggestionId}" }) { notice ->
+                        AcceptedSuggestionNoticeRow(
+                            notice = notice,
+                            agent = state.actorsById[notice.agentActorId],
+                        )
+                    }
+                }
+
+                // Live Agent Status & Typing Indicator
+                ChannelActivityStatusBar(
+                    typingActorIds = state.activeChannelTypingActorIds,
+                    agentStatuses = state.activeChannelAgentStatuses,
+                    actorsById = state.actorsById,
+                )
+
+                // @Mention Autocomplete Bar (shows agents with their role summary)
+                val mentionMatch = remember(state.composerDraft) {
+                    extractTrailingMentionQuery(state.composerDraft)
+                }
+                val mentionCandidates = remember(mentionMatch, state.actors, state.agentState.profilesById, state.me?.id) {
+                    if (mentionMatch == null) emptyList()
+                    else filterMentionCandidates(
+                        actors = state.actors,
+                        query = mentionMatch.query,
+                        profilesById = state.agentState.profilesById,
+                        excludeActorId = state.me?.id,
+                    )
+                }
+                if (mentionMatch != null && mentionCandidates.isNotEmpty()) {
+                    MentionAutocompleteBar(
+                        candidates = mentionCandidates,
+                        profilesById = state.agentState.profilesById,
+                        onlineActorIds = state.onlineActorIds,
+                        pausedAgentIds = state.agentState.pausedAgentIds,
+                        onSelect = { actor ->
+                            vm.setComposerDraft(applyMentionCompletion(state.composerDraft, mentionMatch, actor.handle))
+                        },
+                    )
                 }
 
                 // Composer with Schedule Send + Slash Commands
@@ -734,6 +873,7 @@ fun WorkspaceScreen(vm: AwenViewModel, state: AwenUiState) {
             onAddMember = { actorId -> vm.addChannelMember(ch.id, actorId) },
             onRemoveMember = { actorId -> vm.removeChannelMember(ch.id, actorId) },
             onImageClick = { att -> vm.openLightbox(att) },
+            onInspectAgent = { ag -> vm.inspectAgent(ag) },
         )
     }
 
@@ -859,11 +999,71 @@ fun WorkspaceScreen(vm: AwenViewModel, state: AwenUiState) {
         ThreadSheet(
             root = root,
             channelName = threadChannelName.ifBlank { state.activeChannel?.name ?: "channel" },
+            actors = state.actors,
             actorsById = state.actorsById,
             onlineActorIds = state.onlineActorIds,
+            agentState = state.agentState,
+            myActorId = state.me?.id,
+            canResolveDrafts = state.canResolveDrafts,
             onLoadReplies = { vm.listReplies(root.id, channelId = cid) },
             onSendReply = { body, broadcast -> vm.sendReply(root.id, body, alsoSendToChannel = broadcast, channelId = cid) },
+            onSendDraft = { draftId, chId, editedBody -> vm.sendDraft(draftId, chId, editedBody) },
+            onDiscardDraft = { draftId, chId -> vm.discardDraft(draftId, chId) },
+            onStaleDraft = { chId, draftId, notice ->
+                vm.removeStaleDraft(chId, draftId)
+                vm.showStatusNotice(notice)
+            },
+            onAcceptSuggestion = { sug -> vm.acceptSuggestion(sug) },
+            onDismissSuggestion = { sug -> vm.dismissSuggestion(sug) },
+            onStaleSuggestion = { chId, sugId, notice ->
+                vm.removeStaleSuggestion(chId, sugId)
+                vm.showStatusNotice(notice)
+            },
+            onInspectAgent = { ag -> vm.inspectAgent(ag) },
             onDismiss = { threadRoot = null },
+        )
+    }
+
+    // Agent Profile Sheet
+    state.inspectedAgent?.let { ag ->
+        AgentProfileSheet(
+            agent = ag,
+            state = state,
+            onDismiss = { vm.inspectAgent(null) },
+            onMessageAgent = { target -> vm.openDm(target) },
+            onLoadProfile = { id -> vm.loadAgentProfile(id) },
+            onTogglePause = { id, paused -> vm.setAgentPaused(id, paused) },
+            onOpenSettings = { target -> settingsTargetAgent = target },
+            onRevoke = { id -> vm.revokeAgent(id) },
+        )
+    }
+
+    // Agent Settings Sheet (Owner / Admin)
+    settingsTargetAgent?.let { ag ->
+        AgentSettingsSheet(
+            agent = ag,
+            state = state,
+            onDismiss = { settingsTargetAgent = null },
+            onLoadProfile = { id -> vm.loadAgentProfile(id) },
+            onSaveProfile = { id, patch -> vm.updateAgentProfile(id, patch) },
+            onTogglePause = { id, paused -> vm.setAgentPaused(id, paused) },
+            onRevoke = { id -> vm.revokeAgent(id) },
+            onLoadAutonomy = { id -> vm.listAgentAutonomy(id) },
+            onSetChannelAutonomy = { id, cid, level -> vm.setAgentChannelAutonomy(id, cid, level) },
+            onLoadAutomations = { id -> vm.listAutomations(id) },
+            onCreateAutomation = { req -> vm.createAutomation(req) },
+            onUpdateAutomation = { id, patch -> vm.updateAutomation(id, patch) },
+            onDeleteAutomation = { id -> vm.deleteAutomation(id) },
+            onRunAutomationNow = { id -> vm.runAutomationNow(id) },
+        )
+    }
+
+    // Create Agent Dialog
+    if (showCreateAgent) {
+        CreateAgentDialog(
+            channels = state.channels,
+            onDismiss = { showCreateAgent = false },
+            onCreateAgent = { req, channelIds -> vm.createAgent(req, channelIds) },
         )
     }
 
@@ -872,6 +1072,7 @@ fun WorkspaceScreen(vm: AwenViewModel, state: AwenUiState) {
         JamDialog(
             jam = state.joinedJam!!,
             transcripts = state.jamTranscripts,
+            actorsById = state.actorsById,
             onLeave = {
                 vm.leaveJam()
                 showJamSheet = false

@@ -18,10 +18,23 @@ struct ChannelDetailsSheetView: View {
     @State private var selectedTab: Tab = .pins
     @State private var showAddMember = false
     @State private var inspectedAgent: Actor?
+    @State private var savingAutonomyAgentIds: Set<String> = []
+    @State private var autonomyError: String?
 
     private var nonMemberActors: [Actor] {
         let memberIds = Set(store.channelMembers.map { $0.actor.id })
         return store.actors.filter { !$0.isRevoked && !memberIds.contains($0.id) }
+    }
+
+    private var activeAgentIds: [String] {
+        store.channelMembers
+            .filter { $0.actor.isAgent && !$0.actor.isRevoked }
+            .map { $0.actor.id }
+            .sorted()
+    }
+
+    private var activeAgentIdsKey: String {
+        "\(channel.id):\(activeAgentIds.joined(separator: ","))"
     }
 
     var body: some View {
@@ -62,8 +75,11 @@ struct ChannelDetailsSheetView: View {
                     Button("Done") { dismiss() }
                 }
             }
-            .task {
+            .task(id: channel.id) {
                 await store.loadChannelDetails(channelId: channel.id)
+            }
+            .task(id: activeAgentIdsKey) {
+                await store.loadChannelAgentAutonomy(channelId: channel.id, agentActorIds: activeAgentIds)
             }
             .sheet(item: $inspectedAgent) { agent in
                 AgentProfileSheetView(agent: agent)
@@ -178,58 +194,112 @@ struct ChannelDetailsSheetView: View {
 
             if !agentMembers.isEmpty {
                 Section("AI Agents (\(agentMembers.count))") {
+                    if let err = autonomyError {
+                        Label(err, systemImage: "exclamationmark.triangle.fill")
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                    }
                     ForEach(agentMembers) { member in
-                        HStack(spacing: 10) {
-                            Button {
-                                inspectedAgent = member.actor
-                            } label: {
-                                HStack(spacing: 10) {
-                                    Image(systemName: "cpu")
-                                        .font(.body)
-                                        .foregroundStyle(.cyan)
-                                        .frame(width: 18)
+                        let profile = store.agentProfilesById[member.actor.id]
+                        let autonomyInfo = store.cachedChannelAutonomy(agentActorId: member.actor.id, channelId: channel.id)
+                        let profileAutonomy = profile?.autonomy ?? autonomyInfo?.profileAutonomy ?? AgentAutonomy.onRequest.rawValue
+                        let currentOverride = autonomyInfo?.override ?? ""
+                        let effectiveAutonomy = currentOverride.isEmpty ? profileAutonomy : currentOverride
+                        let canManage = store.canManageAgent(member.actor) && !member.actor.isRevoked
+                        let isSavingAutonomy = savingAutonomyAgentIds.contains(member.actor.id)
 
-                                    VStack(alignment: .leading, spacing: 3) {
-                                        HStack(spacing: 6) {
-                                            Text(member.actor.displayName)
-                                                .font(.subheadline.bold())
-                                                .foregroundStyle(.primary)
-                                            AgentAIBadge()
-                                            if store.isAgentPaused(member.actor.id) {
-                                                AgentPausedBadge()
-                                            } else if store.isAgentWorking(member.actor.id) {
-                                                Text("Working")
-                                                    .font(.caption2.weight(.semibold))
-                                                    .foregroundStyle(.green)
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(spacing: 10) {
+                                Button {
+                                    inspectedAgent = member.actor
+                                } label: {
+                                    HStack(spacing: 10) {
+                                        Image(systemName: "cpu")
+                                            .font(.body)
+                                            .foregroundStyle(.cyan)
+                                            .frame(width: 18)
+
+                                        VStack(alignment: .leading, spacing: 3) {
+                                            HStack(spacing: 6) {
+                                                Text(member.actor.displayName)
+                                                    .font(.subheadline.bold())
+                                                    .foregroundStyle(.primary)
+                                                AgentAIBadge()
+                                                if store.isAgentPaused(member.actor.id) {
+                                                    AgentPausedBadge()
+                                                } else if store.isAgentWorking(member.actor.id) {
+                                                    Text("Working")
+                                                        .font(.caption2.weight(.semibold))
+                                                        .foregroundStyle(.green)
+                                                }
                                             }
-                                        }
-                                        if let summary = store.agentProfilesById[member.actor.id]?.roleSummary, !summary.isEmpty {
-                                            Text(summary)
+                                            Text(
+                                                "@\(member.actor.handle) · \(AgentAutonomy.displayName(for: effectiveAutonomy))\(currentOverride.isEmpty ? "" : " (override)")"
+                                            )
                                                 .font(.caption)
                                                 .foregroundStyle(.secondary)
                                                 .lineLimit(1)
-                                        } else {
-                                            Text("@\(member.actor.handle)")
-                                                .font(.caption)
-                                                .foregroundStyle(.secondary)
+                                            if let summary = profile?.roleSummary, !summary.isEmpty {
+                                                Text(summary)
+                                                    .font(.caption2)
+                                                    .foregroundStyle(.secondary)
+                                                    .lineLimit(1)
+                                            }
                                         }
+                                        Spacer()
+                                        Image(systemName: "chevron.right")
+                                            .font(.caption2.weight(.semibold))
+                                            .foregroundStyle(.tertiary)
                                     }
-                                    Spacer()
-                                    Image(systemName: "chevron.right")
-                                        .font(.caption2.weight(.semibold))
-                                        .foregroundStyle(.tertiary)
-                                }
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-
-                            if !channel.isDM && member.actor.id != store.me?.id {
-                                Button(role: .destructive) {
-                                    Task { await store.removeChannelMember(channelId: channel.id, actorId: member.actor.id) }
-                                } label: {
-                                    Image(systemName: "person.badge.minus")
+                                    .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
+
+                                if !channel.isDM && member.actor.id != store.me?.id {
+                                    Button(role: .destructive) {
+                                        Task { await store.removeChannelMember(channelId: channel.id, actorId: member.actor.id) }
+                                    } label: {
+                                        Image(systemName: "person.badge.minus")
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+
+                            if canManage {
+                                HStack(spacing: 8) {
+                                    Text("Channel autonomy")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                    Spacer()
+                                    if isSavingAutonomy {
+                                        ProgressView()
+                                            .controlSize(.small)
+                                    }
+                                    Picker(
+                                        "Channel autonomy",
+                                        selection: Binding(
+                                            get: { currentOverride },
+                                            set: { newValue in
+                                                guard newValue != currentOverride else { return }
+                                                Task {
+                                                    await updateAgentChannelAutonomy(
+                                                        agentActorId: member.actor.id,
+                                                        nextValue: newValue
+                                                    )
+                                                }
+                                            }
+                                        )
+                                    ) {
+                                        Text("Default (\(AgentAutonomy.displayName(for: profileAutonomy)))").tag("")
+                                        ForEach(AgentAutonomy.allCases) { opt in
+                                            Text(opt.displayName).tag(opt.rawValue)
+                                        }
+                                    }
+                                    .pickerStyle(.menu)
+                                    .labelsHidden()
+                                    .disabled(isSavingAutonomy)
+                                }
+                                .padding(.leading, 28)
                             }
                         }
                         .padding(.vertical, 2)
@@ -334,6 +404,22 @@ struct ChannelDetailsSheetView: View {
                 }
                 .buttonStyle(.plain)
             }
+        }
+    }
+
+    private func updateAgentChannelAutonomy(agentActorId: String, nextValue: String) async {
+        guard !savingAutonomyAgentIds.contains(agentActorId) else { return }
+        savingAutonomyAgentIds.insert(agentActorId)
+        autonomyError = nil
+        defer { savingAutonomyAgentIds.remove(agentActorId) }
+        do {
+            _ = try await store.setAgentChannelAutonomy(
+                actorId: agentActorId,
+                channelId: channel.id,
+                autonomy: nextValue.isEmpty ? nil : nextValue
+            )
+        } catch {
+            autonomyError = error.localizedDescription
         }
     }
 }

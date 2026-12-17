@@ -17,6 +17,7 @@ export interface AgentToolOption {
 
 export const DEFAULT_AGENT_ALLOWED_TOOLS: readonly string[] = [
   "read_messages",
+  "read_sync_transcript",
   "search",
   "reply_in_thread",
   "react",
@@ -32,6 +33,12 @@ export const AGENT_TOOL_OPTIONS: readonly AgentToolOption[] = [
     id: "read_messages",
     label: "Read messages",
     description: "Read channel history and threads where the agent is a member",
+    defaultSafe: true,
+  },
+  {
+    id: "read_sync_transcript",
+    label: "Read Sync transcripts",
+    description: "Read spoken transcripts from Syncs in channels where the agent is a member",
     defaultSafe: true,
   },
   {
@@ -239,14 +246,17 @@ export function formatRuntime(runtime?: AgentRuntime | string): string {
 }
 
 export function getAgentRoleSummary(profile?: AgentProfile | null, maxLen = 72): string {
-  if (!profile?.instructions) return "";
-  const firstLine = profile.instructions
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .find((line) => line.length > 0);
-  if (!firstLine) return "";
-  if (firstLine.length <= maxLen) return firstLine;
-  return `${firstLine.slice(0, maxLen - 1).trimEnd()}…`;
+  const role = profile?.role?.trim();
+  const source =
+    role ||
+    profile?.instructions
+      ?.split(/\r?\n/)
+      .map((line) => line.trim())
+      .find((line) => line.length > 0) ||
+    "";
+  if (!source) return "";
+  if (source.length <= maxLen) return source;
+  return `${source.slice(0, maxLen - 1).trimEnd()}…`;
 }
 
 export function effectiveAllowedTools(profile?: AgentProfile | null): string[] {

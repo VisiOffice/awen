@@ -228,6 +228,8 @@ sign_out_locally :: proc(app: ^Desktop_App, notice: bool) {
 	admin_ext_reset_for_workspace(app)
 	// #32 Channel Details
 	ch_det_clear_state(app)
+	// #59 Agents
+	request_agents_ui_reset_for_workspace(app)
 	stop_ws_if_running(app)
 	_ = sdlhost.credential_delete(CRED_SERVICE, CRED_ACCOUNT)
 	client.api_client_destroy(&app.api)
@@ -266,7 +268,10 @@ worker_main :: proc(data: rawptr) {
 			_ = sync.cond_wait_with_timeout(&app.job_cond, &app.job_mu, 1 * time.Second)
 			if !app.stop_worker && len(app.jobs) == 0 && app.signed_in {
 				sync.mutex_unlock(&app.job_mu)
-				if client.state_prune_expired_typers(&app.client_state, protocol.now_unix()) {
+				now_u := protocol.now_unix()
+				typers_pruned := client.state_prune_expired_typers(&app.client_state, now_u)
+				agents_pruned := client.state_prune_expired_agent_statuses(&app.client_state, now_u)
+				if typers_pruned || agents_pruned {
 					_ = sdlhost.request_rebuild(app.rebuild_handle)
 				}
 				check_session_still_valid(app)
@@ -384,6 +389,8 @@ process_net_job :: proc(app: ^Desktop_App, job: ^Net_Job) {
 			admin_ext_reset_for_workspace(app)
 			// #32 Channel Details
 			ch_det_clear_state(app)
+			// #59 Agents
+			agents_ui_reset_for_workspace(app)
 			connect_and_load_workspace(app, app.api.base_url, app.api.token, job.str1, save_creds = false, is_switch = true)
 		}
 
@@ -1095,7 +1102,12 @@ process_net_job :: proc(app: ^Desktop_App, job: ^Net_Job) {
 				if matched {
 					a.status = "revoked"
 					delete_key(&app.client_state.online_actor_ids, a.id)
+					client.state_clear_revoked_agent_locked(&app.client_state, a.id)
 				}
+			}
+			client.state_clear_revoked_agent_locked(&app.client_state, job.str1)
+			for rid in revoked_ids {
+				client.state_clear_revoked_agent_locked(&app.client_state, rid)
 			}
 			sync.mutex_unlock(&app.client_state.mu)
 			if job.str2 != "" {
@@ -1212,5 +1224,30 @@ process_net_job :: proc(app: ^Desktop_App, job: ^Net_Job) {
 	case .Hydrate_Workspace_Extras:
 		client.state_hydrate_workspace_extras(&app.client_state, &app.api, job.str1, job.str2)
 		_ = sdlhost.request_rebuild(app.rebuild_handle)
+	// #59 Agents
+	case .Create_Agent_Full:
+		worker_create_agent_full(app, job)
+	case .Load_Agent_Profile:
+		worker_load_agent_profile(app, job.str1)
+	case .Update_Agent_Profile:
+		worker_update_agent_profile(app, job)
+	case .Send_Agent_Draft:
+		worker_send_agent_draft(app, job)
+	case .Discard_Agent_Draft:
+		worker_discard_agent_draft(app, job)
+	case .Accept_Agent_Suggestion:
+		worker_accept_agent_suggestion(app, job)
+	case .Dismiss_Agent_Suggestion:
+		worker_dismiss_agent_suggestion(app, job)
+	case .Load_Agent_Automations:
+		worker_load_agent_automations(app, job.str1)
+	case .Create_Agent_Automation:
+		worker_create_agent_automation(app, job)
+	case .Update_Agent_Automation:
+		worker_update_agent_automation(app, job)
+	case .Delete_Agent_Automation:
+		worker_delete_agent_automation(app, job.str1)
+	case .Run_Agent_Automation:
+		worker_run_agent_automation(app, job.str1)
 	}
 }

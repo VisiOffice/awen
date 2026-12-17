@@ -7,6 +7,7 @@ import "core:sync"
 import "dagda:dagda"
 import "dagda:dagda/sdlhost"
 
+import "awen:client"
 import "awen:protocol"
 
 // #43/#44 Sidebar Refinement & Interaction Polish
@@ -573,9 +574,13 @@ build_refined_sidebar :: proc(
 				ag_max_w := max(side_w - 72, 48)
 				ag_lbl := fit_sidebar_label(app.side.agent_labels[slot][:], raw_name, 14, ag_max_w)
 
-				// Draw bot SVG icon + active green dot BEFORE clickable .Button.
-				add_svg_icon(app, c, ID_SIDE_AGENT_ICON_BASE + dagda.Object_Id(slot), "sidebar.agent_icon", IMG_ICON_BOT, {side_x + 19, sy + 9, 15, 15}, t.accent_hover)
-				add_rect(app, c, ID_SIDE_AGENT_DOT_BASE + dagda.Object_Id(slot), "sidebar.agent_dot", {side_x + side_w - 25, sy + 13, 7, 7}, t.online_green, radius = 4)
+				// Draw bot SVG icon + state dot (amber = Paused, accent = Working, green = Active) BEFORE clickable .Button.
+				ag_paused := app.client_state.paused_agent_ids[a.id]
+				_, ag_working := client.agent_live_status_locked(&app.client_state, a.id, "", now_me_ts)
+				ag_dot_col := t.amber_star if ag_paused else (t.accent_hover if ag_working else t.online_green)
+				ag_icon_col := t.text_muted if ag_paused else t.accent_hover
+				add_svg_icon(app, c, ID_SIDE_AGENT_ICON_BASE + dagda.Object_Id(slot), "sidebar.agent_icon", IMG_ICON_BOT, {side_x + 19, sy + 9, 15, 15}, ag_icon_col)
+				add_rect(app, c, ID_SIDE_AGENT_DOT_BASE + dagda.Object_Id(slot), "sidebar.agent_dot", {side_x + side_w - 25, sy + 13, 7, 7}, ag_dot_col, radius = 4)
 				add_button(app, c, ID_SIDE_AGENT_BTN_BASE + dagda.Object_Id(slot), "sidebar.agent", ag_lbl, {side_x + 8, sy, side_w - 16, 32}, {
 					fill          = nav_clear,
 					hover         = nav_hover,

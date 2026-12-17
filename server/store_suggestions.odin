@@ -183,7 +183,46 @@ hydrate_agent_suggestions_from_pg :: proc(s: ^Store) -> string {
 		}
 	}
 
+	// 4. Mark hydrated messages that were posted proactively (directly or via an approved proactive draft).
+	mark_proactive_messages_locked(s)
+
 	return ""
+}
+
+// True when `draft_id` was recorded as a proactive draft. Caller holds `s.mu`.
+proactive_draft_locked :: proc(s: ^Store, draft_id: string) -> bool {
+	if draft_id == "" {
+		return false
+	}
+	for rec in s.agent_proactive_posts {
+		if rec.kind == "draft" && rec.target_id == draft_id {
+			return true
+		}
+	}
+	return false
+}
+
+// Sets `Message.proactive` from `agent_proactive_posts` after hydration. Caller holds `s.mu`.
+mark_proactive_messages_locked :: proc(s: ^Store) {
+	draft_ids := make(map[string]bool, allocator = context.temp_allocator)
+	for rec in s.agent_proactive_posts {
+		switch rec.kind {
+		case "message":
+			if m, ok := &s.messages[rec.target_id]; ok {
+				m.proactive = true
+			}
+		case "draft":
+			draft_ids[rec.target_id] = true
+		}
+	}
+	if len(draft_ids) == 0 {
+		return
+	}
+	for _, &m in s.messages {
+		if ap, ok := m.approval.?; ok && draft_ids[ap.draft_id] {
+			m.proactive = true
+		}
+	}
 }
 
 // Effective autonomy for an agent in a channel: override ?? profile.autonomy.
@@ -259,28 +298,61 @@ suggestion_thread_is_suppressed_locked :: proc(s: ^Store, agent_actor_id, channe
 	return false
 }
 
-// Returns true if the agent currently has a claimed `channel_activity` trigger in `channel_id`
-// and NO claimed solicited trigger (`mention`/`dm`/`thread_reply`/`automation_run`/`suggestion_accepted`)
-// in that channel. Caller holds `s.mu`.
-agent_has_only_proactive_claimed_trigger_locked :: proc(s: ^Store, agent_actor_id, channel_id: string) -> bool {
-	has_proactive := false
+// Returns the proactive trigger kind ("channel_activity" or "sync_ended") if the agent currently
+// has ONLY proactive claimed triggers in `channel_id` and NO claimed solicited trigger
+// (`mention`/`dm`/`thread_reply`/`automation_run`/`suggestion_accepted`/`sync_mention`).
+// Caller holds `s.mu`.
+agent_claimed_proactive_kind_locked :: proc(s: ^Store, agent_actor_id, channel_id: string) -> string {
+	has_activity := false
+	has_sync_ended := false
 	for tid in s.agent_trigger_order {
 		tr, ok := s.agent_triggers[tid]
 		if !ok || tr.agent_actor_id != agent_actor_id || tr.channel_id != channel_id || tr.state != "claimed" {
 			continue
 		}
 		if tr.kind == "channel_activity" {
-			has_proactive = true
+			has_activity = true
+		} else if tr.kind == "sync_ended" {
+			has_sync_ended = true
 		} else {
-			return false
+			return ""
 		}
 	}
-	return has_proactive
+	if has_sync_ended && !has_activity {
+		return "sync_ended"
+	}
+	if has_activity {
+		return "channel_activity"
+	}
+	return ""
+}
+
+// Returns true if the agent currently has at least one claimed trigger of `kind` in `channel_id`.
+// Caller holds `s.mu`.
+agent_has_claimed_trigger_kind_locked :: proc(s: ^Store, agent_actor_id, channel_id, kind: string) -> bool {
+	for tid in s.agent_trigger_order {
+		tr, ok := s.agent_triggers[tid]
+		if !ok || tr.agent_actor_id != agent_actor_id || tr.channel_id != channel_id || tr.state != "claimed" {
+			continue
+		}
+		if tr.kind == kind {
+			return true
+		}
+	}
+	return false
+}
+
+// Returns true if the agent currently has only proactive claimed triggers in `channel_id`.
+// Caller holds `s.mu`.
+agent_has_only_proactive_claimed_trigger_locked :: proc(s: ^Store, agent_actor_id, channel_id: string) -> bool {
+	return agent_claimed_proactive_kind_locked(s, agent_actor_id, channel_id) != ""
 }
 
 // Checks whether a proactive message/draft by `actor` in `channel_id` is allowed.
 // If `explicit_proactive` is false, checks whether the agent is currently executing an active
-// `channel_activity` trigger in `channel_id`. Returns `(is_proactive, err_msg)`.
+// `channel_activity` or `sync_ended` trigger in `channel_id`. Returns `(is_proactive, err_msg)`.
+// For `sync_ended`, both `"suggest"` (drafts only) and `"act"` (drafts or direct) count against
+// the daily per-channel proactive noise budget.
 // Caller holds `s.mu`.
 check_proactive_post_allowed_locked :: proc(
 	s: ^Store,
@@ -288,6 +360,7 @@ check_proactive_post_allowed_locked :: proc(
 	channel_id: string,
 	explicit_proactive: bool,
 	now: i64,
+	for_draft := false,
 ) -> (
 	is_proactive: bool,
 	err_msg: string,
@@ -295,7 +368,8 @@ check_proactive_post_allowed_locked :: proc(
 	if actor.kind != "agent" {
 		return false, ""
 	}
-	is_proactive = explicit_proactive || agent_has_only_proactive_claimed_trigger_locked(s, actor.id, channel_id)
+	claimed_kind := agent_claimed_proactive_kind_locked(s, actor.id, channel_id)
+	is_proactive = explicit_proactive || claimed_kind != ""
 	if !is_proactive {
 		return false, ""
 	}
@@ -305,7 +379,13 @@ check_proactive_post_allowed_locked :: proc(
 		return true, "forbidden: agent autonomy is on_request for this channel"
 	}
 	if eff == "suggest" {
-		return true, "forbidden: agent autonomy is suggest for this channel; create a suggestion instead"
+		if agent_has_claimed_trigger_kind_locked(s, actor.id, channel_id, "sync_ended") {
+			if !for_draft {
+				return true, "forbidden: agent autonomy is suggest for this channel; create a draft instead"
+			}
+		} else {
+			return true, "forbidden: agent autonomy is suggest for this channel; create a suggestion instead"
+		}
 	}
 
 	used := proactive_noise_used_today_locked(s, actor.id, channel_id, now)

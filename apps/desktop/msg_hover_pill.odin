@@ -6,6 +6,7 @@ import "core:sync"
 import "dagda:dagda"
 import "dagda:dagda/sdlhost"
 
+import "awen:client"
 import "awen:protocol"
 
 // Hover Pill, Anchored More (⋮) Menu & User Profile Hover Card
@@ -86,7 +87,7 @@ Msg_Hover_Pill_State :: struct {
 	profile_anchor_id:    dagda.Object_Id,
 	profile_anchor_rect:  dagda.Rect, // canvas-space rect of author+avatar cluster for gap bridging
 	profile_pinned_click: bool,
-	profile_content:      [11]dagda.Object_Id,
+	profile_content:      [14]dagda.Object_Id,
 	profile_init_buf:     [4]u8,
 	profile_name_buf:     [96]u8,
 	profile_name_span:    [1]dagda.Text_Style_Span,
@@ -189,7 +190,8 @@ is_msg_more_element :: proc(id: dagda.Object_Id) -> bool {
 }
 
 is_profile_card_element :: proc(id: dagda.Object_Id) -> bool {
-	return id >= ID_PROFILE_CARD_POP && id <= ID_PROFILE_CARD_COPY_BTN
+	return (id >= ID_PROFILE_CARD_POP && id <= ID_PROFILE_CARD_COPY_BTN) ||
+		(id >= ID_PROFILE_CARD_META_1 && id <= ID_PROFILE_CARD_VIEW_BTN)
 }
 
 is_emoji_picker_element :: proc(id: dagda.Object_Id) -> bool {
@@ -257,6 +259,19 @@ resolve_hovered_timeline_row :: proc(
 	}
 	if id >= ID_MSG_HOVER_AUTHOR_BASE && id < ID_MSG_HOVER_AUTHOR_BASE + dagda.Object_Id(MAX_VISIBLE_MSGS) {
 		idx := int(id - ID_MSG_HOVER_AUTHOR_BASE)
+		if idx >= 0 && idx < n && mp.vis_msg_ids[idx] != "" {
+			return idx, true, true
+		}
+	}
+	// #59 Agents: AI badge pill is part of the author cluster
+	if id >= ID_MSG_AI_BADGE_BG_BASE && id < ID_MSG_AI_BADGE_BG_BASE + dagda.Object_Id(MAX_VISIBLE_MSGS) {
+		idx := int(id - ID_MSG_AI_BADGE_BG_BASE)
+		if idx >= 0 && idx < n && mp.vis_msg_ids[idx] != "" {
+			return idx, true, true
+		}
+	}
+	if id >= ID_MSG_AI_BADGE_TXT_BASE && id < ID_MSG_AI_BADGE_TXT_BASE + dagda.Object_Id(MAX_VISIBLE_MSGS) {
+		idx := int(id - ID_MSG_AI_BADGE_TXT_BASE)
 		if idx >= 0 && idx < n && mp.vis_msg_ids[idx] != "" {
 			return idx, true, true
 		}
@@ -777,15 +792,28 @@ build_profile_card_popover :: proc(app: ^Desktop_App, c: ^Builder_Cursor) {
 		return
 	}
 
-	// Snapshot actor metadata & presence under client_state.mu.
-	actor: protocol.Actor
+	// Snapshot actor metadata, presence & optional agent profile under client_state.mu.
+	// Clone all borrowed strings into context.temp_allocator BEFORE unlocking client_state.mu.
+	actor_display_name := ""
+	actor_handle := ""
+	actor_kind := ""
+	actor_status_emoji := ""
+	actor_status_text := ""
+	actor_dnd_until: i64 = 0
 	found_actor := false
 	is_online := false
 	is_self := false
 	ws_role := ""
 	self_dnd_until: i64 = 0
+	ag_prof: protocol.Agent_Profile
+	has_ag_prof := false
+	ag_paused := false
+	ag_working := false
+	ag_owner_name := ""
+	ag_client_name := ""
 
 	sync.mutex_lock(&app.client_state.mu)
+	actor: protocol.Actor
 	if app.client_state.has_me && app.client_state.me.id == mp.profile_actor_id {
 		actor = app.client_state.me
 		found_actor = true
@@ -799,7 +827,37 @@ build_profile_card_popover :: proc(app: ^Desktop_App, c: ^Builder_Cursor) {
 			break
 		}
 	}
+	if found_actor {
+		actor_display_name = strings.clone(actor.display_name, context.temp_allocator) if actor.display_name != "" else ""
+		actor_handle = strings.clone(actor.handle, context.temp_allocator) if actor.handle != "" else ""
+		actor_kind = strings.clone(actor.kind, context.temp_allocator) if actor.kind != "" else ""
+		actor_status_emoji = strings.clone(actor.status_emoji, context.temp_allocator) if actor.status_emoji != "" else ""
+		actor_status_text = strings.clone(actor.status_text, context.temp_allocator) if actor.status_text != "" else ""
+		actor_dnd_until = actor.dnd_until
+	}
 	is_online = app.client_state.online_actor_ids[mp.profile_actor_id]
+	if found_actor && actor.kind == "agent" {
+		if p, ok := app.client_state.agent_profiles_by_id[actor.id]; ok {
+			ag_prof = client.clone_agent_profile(p, context.temp_allocator)
+			has_ag_prof = true
+		}
+		ag_paused = (has_ag_prof && !ag_prof.enabled) || app.client_state.paused_agent_ids[actor.id]
+		_, ag_working = client.agent_live_status_locked(&app.client_state, actor.id, "", protocol.now_unix())
+		if cn, ok := app.client_state.agent_clients_by_id[actor.id]; ok && cn != "" {
+			ag_client_name = strings.clone(cn, context.temp_allocator)
+		} else if has_ag_prof && ag_prof.client_name != "" {
+			ag_client_name = strings.clone(ag_prof.client_name, context.temp_allocator)
+		}
+		if actor.owner_actor_id != "" {
+			ag_owner_name = strings.clone(actor.owner_actor_id, context.temp_allocator)
+			for oa in app.client_state.actors {
+				if oa.id == actor.owner_actor_id {
+					ag_owner_name = strings.clone(oa.display_name != "" ? oa.display_name : oa.handle, context.temp_allocator)
+					break
+				}
+			}
+		}
+	}
 	if is_self {
 		for ws in app.client_state.workspaces {
 			if ws.id == app.client_state.active_workspace_id {
@@ -810,16 +868,16 @@ build_profile_card_popover :: proc(app: ^Desktop_App, c: ^Builder_Cursor) {
 	}
 	sync.mutex_unlock(&app.client_state.mu)
 
-	disp_name := actor.display_name if (found_actor && actor.display_name != "") else (actor.handle if (found_actor && actor.handle != "") else mp.profile_author_fb)
+	disp_name := actor_display_name if (found_actor && actor_display_name != "") else (actor_handle if (found_actor && actor_handle != "") else mp.profile_author_fb)
 	if disp_name == "" {
 		disp_name = mp.profile_actor_id
 	}
-	handle := actor.handle if (found_actor && actor.handle != "") else disp_name
+	handle := actor_handle if (found_actor && actor_handle != "") else disp_name
 	mp.profile_handle = mhp_copy_into(mp.profile_handle_buf[:], handle)
 
-	is_agent := found_actor && actor.kind == "agent"
+	is_agent := found_actor && actor_kind == "agent"
 	now_ts := protocol.now_unix()
-	dnd_until := actor.dnd_until
+	dnd_until := actor_dnd_until
 	if is_self && self_dnd_until > dnd_until {
 		dnd_until = self_dnd_until
 	}
@@ -862,13 +920,16 @@ build_profile_card_popover :: proc(app: ^Desktop_App, c: ^Builder_Cursor) {
 	mp.profile_content[content_n] = ID_PROFILE_CARD_HANDLE; content_n += 1
 
 	if is_agent {
-		badge_w: f32 = 64
-		add_rect(app, c, ID_PROFILE_CARD_PRES_DOT, "profile_card.agent_pill", {tx, pad + 37, badge_w, 18}, t.accent_soft, t.accent, 1, 9)
+		badge_txt := "AI · Paused" if ag_paused else (ag_working ? "AI · Working" : "AI Agent")
+		badge_col := t.amber_star if ag_paused else t.accent_hover
+		badge_border := t.amber_star if ag_paused else t.accent
+		badge_w: f32 = ag_paused || ag_working ? 82 : 64
+		add_rect(app, c, ID_PROFILE_CARD_PRES_DOT, "profile_card.agent_pill", {tx, pad + 37, badge_w, 18}, t.accent_soft, badge_border, 1, 9)
 		mp.profile_content[content_n] = ID_PROFILE_CARD_PRES_DOT; content_n += 1
 
-		pres_s := fmt.bprintf(mp.profile_pres_buf[:], "AI Agent")
+		pres_s := fmt.bprintf(mp.profile_pres_buf[:], "%s", badge_txt)
 		add_label(app, c, ID_PROFILE_CARD_PRES_LBL, "profile_card.presence", pres_s, {tx, pad + 36, badge_w, 19}, {
-			box = .None, color = t.accent_hover, font_size = 10, align = .Center, valign = .Middle, inset = 0,
+			box = .None, color = badge_col, font_size = 10, align = .Center, valign = .Middle, inset = 0,
 		})
 		mp.profile_content[content_n] = ID_PROFILE_CARD_PRES_LBL; content_n += 1
 	} else {
@@ -891,38 +952,93 @@ build_profile_card_popover :: proc(app: ^Desktop_App, c: ^Builder_Cursor) {
 	add_rect(app, c, ID_PROFILE_CARD_DIV, "profile_card.divider", {pad, div_y, pop_w - 2 * pad, 1}, t.border_subtle)
 	mp.profile_content[content_n] = ID_PROFILE_CARD_DIV; content_n += 1
 
-	// Status line (custom status emoji/text if set, else workspace role/kind).
+	// Status / Agent metadata section
 	status_y := div_y + 9
-	status_s: string
-	st_emoji := strings.trim_space(actor.status_emoji)
-	st_text := strings.trim_space(actor.status_text)
-	if found_actor && (st_emoji != "" || st_text != "") {
-		if st_emoji != "" && st_text != "" {
-			status_s = fmt.bprintf(mp.profile_status_buf[:], "%s  %s", st_emoji, truncate_preview(st_text, 34))
-		} else if st_emoji != "" {
-			status_s = fmt.bprintf(mp.profile_status_buf[:], "%s", st_emoji)
-		} else {
-			status_s = fmt.bprintf(mp.profile_status_buf[:], "%s", truncate_preview(st_text, 38))
-		}
+	btn_y := status_y + 30
+	if is_agent {
+		owner_part := fmt.tprintf("Owner: %s", ag_owner_name) if ag_owner_name != "" else "AI Agent"
+		auto_part := client.format_agent_autonomy(has_ag_prof ? ag_prof.autonomy : "on_request")
+		meta1_s := fmt.bprintf(app.agents.hover_meta1_buf[:], "%s · %s", truncate_preview(owner_part, 20), auto_part)
+		add_label(app, c, ID_PROFILE_CARD_META_1, "profile_card.agent_meta1", meta1_s, {pad, status_y, pop_w - 2 * pad, 18}, {
+			box = .None, color = t.text_secondary, font_size = 11, align = .Left, valign = .Middle, inset = 0,
+		})
+		mp.profile_content[content_n] = ID_PROFILE_CARD_META_1; content_n += 1
+
+		rt_str := client.format_agent_runtime(has_ag_prof ? ag_prof.runtime : "hosted", ag_client_name, context.temp_allocator)
+		meta2_s := fmt.bprintf(app.agents.hover_meta2_buf[:], "%s", truncate_preview(rt_str, 34))
+		add_label(app, c, ID_PROFILE_CARD_META_2, "profile_card.agent_meta2", meta2_s, {pad, status_y + 19, pop_w - 2 * pad, 18}, {
+			box = .None, color = t.text_muted, font_size = 11, align = .Left, valign = .Middle, inset = 0,
+		})
+		mp.profile_content[content_n] = ID_PROFILE_CARD_META_2; content_n += 1
+
+		role_sum := client.get_agent_role_summary(ag_prof.instructions, 38, context.temp_allocator) if has_ag_prof else ""
+		status_s := fmt.bprintf(mp.profile_status_buf[:], "%s", role_sum != "" ? role_sum : "No instructions set")
+		add_label(app, c, ID_PROFILE_CARD_STATUS, "profile_card.status", status_s, {pad, status_y + 38, pop_w - 2 * pad, 20}, {
+			box = .None, color = t.text_primary, font_size = 11, align = .Left, valign = .Middle, inset = 0,
+		})
+		mp.profile_content[content_n] = ID_PROFILE_CARD_STATUS; content_n += 1
+		btn_y = status_y + 66
 	} else {
-		role_lbl := "Workspace Member"
-		if is_agent {
-			role_lbl = "AI Agent"
-		} else if ws_role == "owner" || ws_role == "admin" {
-			role_lbl = "Workspace Admin"
+		status_s: string
+		st_emoji := strings.trim_space(actor_status_emoji)
+		st_text := strings.trim_space(actor_status_text)
+		if found_actor && (st_emoji != "" || st_text != "") {
+			if st_emoji != "" && st_text != "" {
+				status_s = fmt.bprintf(mp.profile_status_buf[:], "%s  %s", st_emoji, truncate_preview(st_text, 34))
+			} else if st_emoji != "" {
+				status_s = fmt.bprintf(mp.profile_status_buf[:], "%s", st_emoji)
+			} else {
+				status_s = fmt.bprintf(mp.profile_status_buf[:], "%s", truncate_preview(st_text, 38))
+			}
+		} else {
+			role_lbl := "Workspace Member"
+			if ws_role == "owner" || ws_role == "admin" {
+				role_lbl = "Workspace Admin"
+			}
+			status_s = fmt.bprintf(mp.profile_status_buf[:], "%s", role_lbl)
 		}
-		status_s = fmt.bprintf(mp.profile_status_buf[:], "%s", role_lbl)
+		add_label(app, c, ID_PROFILE_CARD_STATUS, "profile_card.status", status_s, {pad, status_y, pop_w - 2 * pad, 22}, {
+			box = .None, color = t.text_secondary, font_size = 12, align = .Left, valign = .Middle, inset = 0,
+		})
+		mp.profile_content[content_n] = ID_PROFILE_CARD_STATUS; content_n += 1
 	}
-	add_label(app, c, ID_PROFILE_CARD_STATUS, "profile_card.status", status_s, {pad, status_y, pop_w - 2 * pad, 22}, {
-		box = .None, color = t.text_secondary, font_size = 12, align = .Left, valign = .Middle, inset = 0,
-	})
-	mp.profile_content[content_n] = ID_PROFILE_CARD_STATUS; content_n += 1
 
 	// Bottom action row: pure .Button elements (never overlay .Label/.Image on top!).
-	btn_y := status_y + 30
 	btn_h: f32 = 30
 	iw := pop_w - 2 * pad
-	if !is_self {
+	if is_agent && !is_self {
+		gap: f32 = 6
+		bw := (iw - gap * 2) / 3
+		add_button(app, c, ID_PROFILE_CARD_VIEW_BTN, "profile_card.view_agent", "Profile", {pad, btn_y, bw, btn_h}, {
+			fill          = t.accent,
+			hover         = t.accent_hover,
+			border        = t.accent,
+			text          = {255, 255, 255, 255},
+			corner_radius = 7,
+			font_size     = 11,
+		})
+		mp.profile_content[content_n] = ID_PROFILE_CARD_VIEW_BTN; content_n += 1
+
+		add_button(app, c, ID_PROFILE_CARD_MSG_BTN, "profile_card.message", "Message", {pad + bw + gap, btn_y, bw, btn_h}, {
+			fill          = t.bg_surface,
+			hover         = t.bg_hover,
+			border        = t.border,
+			text          = t.text_primary,
+			corner_radius = 7,
+			font_size     = 11,
+		})
+		mp.profile_content[content_n] = ID_PROFILE_CARD_MSG_BTN; content_n += 1
+
+		add_button(app, c, ID_PROFILE_CARD_COPY_BTN, "profile_card.copy_handle", "Copy @", {pad + (bw + gap) * 2, btn_y, iw - (bw + gap) * 2, btn_h}, {
+			fill          = t.bg_surface,
+			hover         = t.bg_hover,
+			border        = t.border,
+			text          = t.text_primary,
+			corner_radius = 7,
+			font_size     = 11,
+		})
+		mp.profile_content[content_n] = ID_PROFILE_CARD_COPY_BTN; content_n += 1
+	} else if !is_self {
 		gap: f32 = 8
 		bw := (iw - gap) / 2
 		add_button(app, c, ID_PROFILE_CARD_MSG_BTN, "profile_card.message", "Message", {pad, btn_y, bw, btn_h}, {
@@ -1128,6 +1244,14 @@ handle_msg_hover_pill_click :: proc(app: ^Desktop_App, id: dagda.Object_Id) -> b
 		return true
 
 	// 2. Profile Hover Card bottom action buttons.
+	case ID_PROFILE_CARD_VIEW_BTN:
+		actor_id := strings.clone(mp.profile_actor_id, context.temp_allocator)
+		close_msg_popovers(app)
+		if actor_id != "" {
+			open_agent_profile_panel(app, actor_id)
+		}
+		return true
+
 	case ID_PROFILE_CARD_MSG_BTN:
 		actor_id := strings.clone(mp.profile_actor_id, context.temp_allocator)
 		close_msg_popovers(app)

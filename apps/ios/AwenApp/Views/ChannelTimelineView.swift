@@ -21,6 +21,22 @@ struct ChannelTimelineView: View {
         )
     }
 
+    private var visiblePendingSuggestions: [AgentSuggestion] {
+        guard let cid = store.activeChannelId else { return [] }
+        return store.pendingSuggestions(
+            in: cid,
+            excludingThreadRootId: store.openThreadRoot?.id
+        )
+    }
+
+    private var visibleAcceptedSuggestions: [AcceptedSuggestionNotice] {
+        guard let cid = store.activeChannelId else { return [] }
+        return store.acceptedSuggestions(
+            in: cid,
+            excludingThreadRootId: store.openThreadRoot?.id
+        )
+    }
+
     var body: some View {
         @Bindable var bindableStore = store
         VStack(spacing: 0) {
@@ -108,7 +124,28 @@ struct ChannelTimelineView: View {
                             .id("draft-\(draft.id)")
                         }
 
-                        if !store.activeMessages.isEmpty || !visiblePendingDrafts.isEmpty {
+                        ForEach(visiblePendingSuggestions) { suggestion in
+                            AgentSuggestionCardView(
+                                suggestion: suggestion,
+                                showThreadLink: true,
+                                onOpenThread: { rootId in
+                                    if let root = store.activeMessages.first(where: { $0.id == rootId }) {
+                                        store.openThreadRoot = root
+                                    }
+                                }
+                            )
+                            .id("suggestion-\(suggestion.id)")
+                        }
+
+                        ForEach(visibleAcceptedSuggestions) { notice in
+                            AcceptedSuggestionRowView(notice: notice)
+                                .id("accepted-suggestion-\(notice.id)")
+                        }
+
+                        if !store.activeMessages.isEmpty
+                            || !visiblePendingDrafts.isEmpty
+                            || !visiblePendingSuggestions.isEmpty
+                            || !visibleAcceptedSuggestions.isEmpty {
                             Color.clear
                                 .frame(height: 1)
                                 .id("timeline-bottom")
@@ -119,6 +156,8 @@ struct ChannelTimelineView: View {
                         if let ch = store.activeChannel,
                            store.messagesByChannel[ch.id]?.isEmpty == true,
                            store.pendingDrafts(in: ch.id).isEmpty,
+                           store.pendingSuggestions(in: ch.id).isEmpty,
+                           store.acceptedSuggestions(in: ch.id).isEmpty,
                            !store.hasMoreMessages {
                             // Only once the channel has loaded and is truly empty, so it
                             // doesn't flash while messages are still being fetched.
@@ -155,6 +194,13 @@ struct ChannelTimelineView: View {
                     if store.highlightedMessageID == nil, isNearBottom, let lastDraftId {
                         withAnimation {
                             proxy.scrollTo("draft-\(lastDraftId)", anchor: .bottom)
+                        }
+                    }
+                }
+                .onChange(of: visiblePendingSuggestions.last?.id) { _, lastSugId in
+                    if store.highlightedMessageID == nil, isNearBottom, let lastSugId {
+                        withAnimation {
+                            proxy.scrollTo("suggestion-\(lastSugId)", anchor: .bottom)
                         }
                     }
                 }
@@ -440,6 +486,9 @@ struct ChannelTimelineView: View {
                         Text("(edited)")
                             .font(.caption2)
                             .foregroundStyle(.secondary)
+                    }
+                    if msg.proactive == true {
+                        ProactiveMessageBadge()
                     }
                     if isPinned {
                         Image(systemName: "pin.fill")
