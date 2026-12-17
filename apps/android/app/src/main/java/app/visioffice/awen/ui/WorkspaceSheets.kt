@@ -47,6 +47,7 @@ fun ChannelDetailsSheet(
     onAddMember: (String) -> Unit,
     onRemoveMember: (String) -> Unit,
     onImageClick: (Attachment) -> Unit,
+    onInspectAgent: ((Actor) -> Unit)? = null,
 ) {
     var tab by remember { mutableIntStateOf(0) }
     var showAddMember by remember { mutableStateOf(false) }
@@ -183,43 +184,118 @@ fun ChannelDetailsSheet(
                         if (state.channelMembers.isEmpty()) {
                             EmptySheetPlaceholder("No members listed.")
                         } else {
+                            val memberPairs = state.channelMembers.map { info ->
+                                info to (state.actorsById[info.actor.id] ?: info.actor)
+                            }
+                            val humanMembers = memberPairs.filter { !it.second.isAgent }
+                            val agentMembers = memberPairs.filter { it.second.isAgent }
                             LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                items(state.channelMembers, key = { it.actor.id }) { info ->
-                                    val actor = state.actorsById[info.actor.id] ?: info.actor
-                                    val isOnline = actor.id in state.onlineActorIds
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    ) {
-                                        PresenceAvatar(actor, actor.displayName, isOnline, size = 32.dp)
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                                Text(actor.displayName, fontWeight = FontWeight.Medium)
-                                                if (!actor.statusEmoji.isNullOrBlank()) {
-                                                    Text(actor.statusEmoji!!, fontSize = 13.sp)
+                                if (humanMembers.isNotEmpty()) {
+                                    item(key = "hdr_people") {
+                                        Text(
+                                            "PEOPLE (${humanMembers.size})",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f),
+                                            modifier = Modifier.padding(top = 2.dp, bottom = 2.dp),
+                                        )
+                                    }
+                                    items(humanMembers, key = { it.second.id }) { (_, actor) ->
+                                        val isOnline = actor.id in state.onlineActorIds
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        ) {
+                                            PresenceAvatar(actor, actor.displayName, isOnline, size = 32.dp)
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                    Text(actor.displayName, fontWeight = FontWeight.Medium)
+                                                    if (!actor.statusEmoji.isNullOrBlank()) {
+                                                        Text(actor.statusEmoji!!, fontSize = 13.sp)
+                                                    }
+                                                }
+                                                val subtitle = buildString {
+                                                    append("@${actor.handle}")
+                                                    if (!actor.statusText.isNullOrBlank()) append(" · ${actor.statusText}")
+                                                }
+                                                Text(
+                                                    subtitle,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                            if (!channel.isDM && actor.id != state.me?.id) {
+                                                IconButton(onClick = { onRemoveMember(actor.id) }, modifier = Modifier.size(28.dp)) {
+                                                    Icon(
+                                                        Icons.Default.Delete,
+                                                        contentDescription = "Remove member",
+                                                        modifier = Modifier.size(16.dp),
+                                                        tint = MaterialTheme.colorScheme.error,
+                                                    )
                                                 }
                                             }
-                                            val subtitle = buildString {
-                                                append("@${actor.handle}")
-                                                if (!actor.statusText.isNullOrBlank()) append(" · ${actor.statusText}")
-                                            }
-                                            Text(
-                                                subtitle,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
                                         }
-                                        if (!channel.isDM && actor.id != state.me?.id) {
-                                            IconButton(onClick = { onRemoveMember(actor.id) }, modifier = Modifier.size(28.dp)) {
-                                                Icon(
-                                                    Icons.Default.Delete,
-                                                    contentDescription = "Remove member",
-                                                    modifier = Modifier.size(16.dp),
-                                                    tint = MaterialTheme.colorScheme.error,
+                                    }
+                                }
+                                if (agentMembers.isNotEmpty()) {
+                                    item(key = "hdr_agents") {
+                                        Text(
+                                            "AGENTS (${agentMembers.size})",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f),
+                                            modifier = Modifier.padding(top = 8.dp, bottom = 2.dp),
+                                        )
+                                    }
+                                    items(agentMembers, key = { "ag_${it.second.id}" }) { (_, actor) ->
+                                        val isPaused = state.agentState.isAgentPaused(actor.id)
+                                        val isWorking = state.agentState.isAgentWorking(actor.id)
+                                        val roleSummary = getAgentRoleSummary(state.agentState.profilesById[actor.id])
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .clickable(enabled = onInspectAgent != null) {
+                                                    onDismiss()
+                                                    onInspectAgent?.invoke(actor)
+                                                }
+                                                .padding(vertical = 4.dp, horizontal = 2.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        ) {
+                                            PresenceAvatar(actor, actor.displayName, isOnline = isWorking, size = 32.dp, showPresenceDot = false)
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                                ) {
+                                                    Text(actor.displayName, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                    AgentAIBadge()
+                                                    if (isPaused) AgentPausedBadge()
+                                                    else if (isWorking) AgentWorkingBadge()
+                                                }
+                                                val subtitle = buildString {
+                                                    append("@${actor.handle}")
+                                                    if (roleSummary.isNotEmpty()) append(" · $roleSummary")
+                                                }
+                                                Text(
+                                                    subtitle,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
                                                 )
+                                            }
+                                            if (!channel.isDM) {
+                                                IconButton(onClick = { onRemoveMember(actor.id) }, modifier = Modifier.size(28.dp)) {
+                                                    Icon(
+                                                        Icons.Default.Delete,
+                                                        contentDescription = "Remove agent",
+                                                        modifier = Modifier.size(16.dp),
+                                                        tint = MaterialTheme.colorScheme.error,
+                                                    )
+                                                }
                                             }
                                         }
                                     }
@@ -833,16 +909,45 @@ fun SearchDialog(
 fun ThreadSheet(
     root: Message,
     channelName: String,
+    actors: List<Actor>,
     actorsById: Map<String, Actor>,
     onlineActorIds: Set<String>,
+    agentState: AgentWorkspaceState,
+    myActorId: String?,
+    canResolveDrafts: Boolean,
     onLoadReplies: suspend () -> List<Message>,
     onSendReply: suspend (body: String, alsoSendToChannel: Boolean) -> Message?,
+    onSendDraft: suspend (draftId: String, channelId: String, editedBody: String?) -> Result<DraftSendResponse>,
+    onDiscardDraft: suspend (draftId: String, channelId: String) -> Result<Unit>,
+    onStaleDraft: (channelId: String, draftId: String, notice: String) -> Unit,
+    onAcceptSuggestion: suspend (AgentSuggestion) -> Result<SuggestionAcceptResponse>,
+    onDismissSuggestion: suspend (AgentSuggestion) -> Result<Unit>,
+    onStaleSuggestion: (channelId: String, suggestionId: String, notice: String) -> Unit,
+    onInspectAgent: (Actor) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     var replies by remember(root.id) { mutableStateOf<List<Message>>(emptyList()) }
     var replyDraft by remember(root.id) { mutableStateOf("") }
     var alsoSendToChannel by remember(root.id) { mutableStateOf(false) }
+
+    val threadDrafts = remember(agentState, root.channelId, root.id) {
+        agentState.pendingDraftsForThread(root.channelId, root.id)
+    }
+    val threadSuggestions = remember(agentState, root.channelId, root.id) {
+        agentState.pendingSuggestionsForThread(root.channelId, root.id)
+    }
+    val threadStatuses = remember(agentState, root.channelId, root.id) {
+        agentState.activeStatusesFor(root.channelId, root.id)
+    }
+    val threadAccepted = remember(agentState, root.channelId, root.id) {
+        agentState.acceptedSuggestionsFor(root.channelId, root.id)
+    }
+    val mentionMatch = remember(replyDraft) { extractTrailingMentionQuery(replyDraft) }
+    val mentionCandidates = remember(mentionMatch, actors, agentState.profilesById, myActorId) {
+        if (mentionMatch == null) emptyList()
+        else filterMentionCandidates(actors, mentionMatch.query, agentState.profilesById, excludeActorId = myActorId)
+    }
 
     LaunchedEffect(root.id) {
         replies = onLoadReplies()
@@ -852,7 +957,7 @@ fun ThreadSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 320.dp, max = 560.dp)
+                .heightIn(min = 340.dp, max = 600.dp)
                 .padding(horizontal = 16.dp)
                 .padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -863,32 +968,110 @@ fun ThreadSheet(
                 Row(modifier = Modifier.padding(10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     PresenceAvatar(rootAuthor, root.authorId, root.authorId in onlineActorIds, size = 30.dp)
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(rootAuthor?.displayName ?: root.authorId, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.labelLarge)
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text(rootAuthor?.displayName ?: root.authorId, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.labelLarge)
+                            if (rootAuthor?.isAgent == true) AgentAIBadge()
+                            if (root.proactive) ProactiveMessageBadge()
+                        }
+                        root.approval?.let { approval ->
+                            MessageApprovalAttribution(approval = approval, actorsById = actorsById)
+                        }
                         Text(root.body, style = MaterialTheme.typography.bodyMedium)
                     }
                 }
             }
             HorizontalDivider()
             LazyColumn(
-                modifier = Modifier.weight(1f, fill = false).heightIn(max = 250.dp),
+                modifier = Modifier.weight(1f, fill = false).heightIn(max = 280.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 items(replies, key = { it.id }) { r ->
                     val author = actorsById[r.authorId]
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Top) {
-                        PresenceAvatar(author, r.authorId, r.authorId in onlineActorIds, size = 26.dp)
+                        Box(
+                            modifier = Modifier.clickable(enabled = author?.isAgent == true) {
+                                if (author != null && author.isAgent) onInspectAgent(author)
+                            },
+                        ) {
+                            PresenceAvatar(author, r.authorId, r.authorId in onlineActorIds, size = 26.dp)
+                        }
                         Column(modifier = Modifier.weight(1f)) {
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Text(author?.displayName ?: r.authorId, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.labelMedium)
+                                Text(
+                                    author?.displayName ?: r.authorId,
+                                    fontWeight = FontWeight.SemiBold,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    modifier = Modifier.clickable(enabled = author?.isAgent == true) {
+                                        if (author != null && author.isAgent) onInspectAgent(author)
+                                    },
+                                )
+                                if (author?.isAgent == true) AgentAIBadge()
+                                if (r.proactive) ProactiveMessageBadge()
                                 if (r.alsoSendToChannel) {
                                     Text("broadcast", style = MaterialTheme.typography.labelSmall, color = AwenAccent)
                                 }
+                            }
+                            r.approval?.let { approval ->
+                                MessageApprovalAttribution(approval = approval, actorsById = actorsById)
                             }
                             Text(r.body, style = MaterialTheme.typography.bodySmall)
                         }
                     }
                 }
+                items(threadDrafts, key = { "tdraft_${it.id}" }) { draft ->
+                    AgentDraftCard(
+                        draft = draft,
+                        agent = actorsById[draft.agentActorId],
+                        canResolve = canResolveDrafts,
+                        showThreadLink = false,
+                        onInspectAgent = onInspectAgent,
+                        onSendDraft = { editedBody ->
+                            onSendDraft(draft.id, draft.channelId, editedBody).onSuccess { res ->
+                                if (replies.none { it.id == res.message.id }) replies = replies + res.message
+                            }
+                        },
+                        onDiscardDraft = { onDiscardDraft(draft.id, draft.channelId) },
+                        onStaleDraft = { notice -> onStaleDraft(draft.channelId, draft.id, notice) },
+                    )
+                }
+                items(threadSuggestions, key = { "tsug_${it.id}" }) { sug ->
+                    AgentSuggestionCard(
+                        suggestion = sug,
+                        agent = actorsById[sug.agentActorId],
+                        canResolve = canResolveDrafts,
+                        showThreadLink = false,
+                        onInspectAgent = onInspectAgent,
+                        onAcceptSuggestion = { onAcceptSuggestion(sug) },
+                        onDismissSuggestion = { onDismissSuggestion(sug) },
+                        onStaleSuggestion = { notice -> onStaleSuggestion(sug.channelId, sug.id, notice) },
+                    )
+                }
+                items(threadAccepted, key = { "tacc_${it.suggestionId}" }) { notice ->
+                    AcceptedSuggestionNoticeRow(
+                        notice = notice,
+                        agent = actorsById[notice.agentActorId],
+                    )
+                }
             }
+
+            ChannelActivityStatusBar(
+                typingActorIds = emptyList(),
+                agentStatuses = threadStatuses,
+                actorsById = actorsById,
+            )
+
+            if (mentionMatch != null && mentionCandidates.isNotEmpty()) {
+                MentionAutocompleteBar(
+                    candidates = mentionCandidates,
+                    profilesById = agentState.profilesById,
+                    onlineActorIds = onlineActorIds,
+                    pausedAgentIds = agentState.pausedAgentIds,
+                    onSelect = { actor ->
+                        replyDraft = applyMentionCompletion(replyDraft, mentionMatch, actor.handle)
+                    },
+                )
+            }
+
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.clickable { alsoSendToChannel = !alsoSendToChannel },
@@ -929,10 +1112,12 @@ fun ThreadSheet(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun JamDialog(
     jam: JamJoinResponse,
     transcripts: List<JamTranscript>,
+    actorsById: Map<String, Actor> = emptyMap(),
     onLeave: () -> Unit,
     onEnd: () -> Unit,
     onDismiss: () -> Unit,
@@ -1002,6 +1187,30 @@ fun JamDialog(
                         style = MaterialTheme.typography.labelMedium,
                         color = AwenGreen,
                     )
+                }
+                if (jam.jam.listeningAgentIds.isNotEmpty()) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        jam.jam.listeningAgentIds.forEach { aid ->
+                            val ag = actorsById[aid]
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                modifier = Modifier
+                                    .background(AwenBgSurface, RoundedCornerShape(12.dp))
+                                    .padding(horizontal = 8.dp, vertical = 3.dp),
+                            ) {
+                                Text(
+                                    ag?.displayName ?: aid,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                                AgentListeningBadge()
+                            }
+                        }
+                    }
                 }
 
                 // Video & Screen Share stage

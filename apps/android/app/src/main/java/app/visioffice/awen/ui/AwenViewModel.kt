@@ -1148,7 +1148,9 @@ class AwenViewModel(app: Application) : AndroidViewModel(app) {
     suspend fun sendDraft(draftId: String, channelId: String, editedBody: String? = null): Result<DraftSendResponse> {
         val client = api ?: return Result.failure(IllegalStateException("Not signed in"))
         return runCatching { client.sendDraft(draftId, editedBody) }.onSuccess { res ->
-            appendMessage(res.message)
+            if (res.message.threadRootId.isNullOrEmpty() || res.message.alsoSendToChannel) {
+                appendMessage(res.message)
+            }
             _state.update { st ->
                 st.copy(agentState = AgentStateReducer.removeDraft(st.agentState, channelId, draftId))
             }

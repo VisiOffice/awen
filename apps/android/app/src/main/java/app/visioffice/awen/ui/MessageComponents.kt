@@ -133,6 +133,7 @@ fun MessageCard(
     onToggleReaction: (String) -> Unit,
     onImageClick: (Attachment) -> Unit,
     onDismissUnfurls: () -> Unit,
+    onInspectAgent: ((Actor) -> Unit)? = null,
 ) {
     val grouped = reactions.groupBy { it.emoji }
     val bgColor = if (isHighlighted) AwenAccent.copy(alpha = 0.22f) else Color.Transparent
@@ -159,12 +160,18 @@ fun MessageCard(
             verticalAlignment = Alignment.Top,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            PresenceAvatar(
-                actor = author,
-                fallbackLabel = msg.authorId,
-                isOnline = isOnline,
-                size = 34.dp,
-            )
+            Box(
+                modifier = Modifier.clickable(enabled = author?.isAgent == true && onInspectAgent != null) {
+                    if (author != null && author.isAgent) onInspectAgent?.invoke(author)
+                },
+            ) {
+                PresenceAvatar(
+                    actor = author,
+                    fallbackLabel = msg.authorId,
+                    isOnline = isOnline,
+                    size = 34.dp,
+                )
+            }
 
             Column(modifier = Modifier.weight(1f)) {
                 Row(
@@ -177,20 +184,18 @@ fun MessageCard(
                         fontSize = 14.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.clickable(enabled = author?.isAgent == true && onInspectAgent != null) {
+                            if (author != null && author.isAgent) onInspectAgent?.invoke(author)
+                        },
                     )
                     if (!author?.statusEmoji.isNullOrBlank()) {
                         Text(author!!.statusEmoji!!, fontSize = 13.sp)
                     }
                     if (author?.isAgent == true) {
-                        Text(
-                            "AGENT",
-                            fontSize = 9.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = AwenAgentCyan,
-                            modifier = Modifier
-                                .background(AwenAgentCyan.copy(alpha = 0.18f), CircleShape)
-                                .padding(horizontal = 6.dp, vertical = 1.dp),
-                        )
+                        AgentAIBadge()
+                    }
+                    if (msg.proactive) {
+                        ProactiveMessageBadge()
                     }
                     if (msg.createdAt > 0L) {
                         Text(
@@ -207,6 +212,14 @@ fun MessageCard(
                             color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f),
                         )
                     }
+                }
+
+                msg.approval?.let { approval ->
+                    MessageApprovalAttribution(
+                        approval = approval,
+                        actorsById = actorsById,
+                        modifier = Modifier.padding(top = 2.dp),
+                    )
                 }
 
                 // Status badges (pinned / bookmarked / thread broadcast)
