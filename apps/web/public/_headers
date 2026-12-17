@@ -1,0 +1,10 @@
+# Headers for the page and its files when Cloudflare serves them. These are the
+# same headers deploy/Caddyfile sends when the server serves the page itself.
+/*
+  Strict-Transport-Security: max-age=63072000; includeSubDomains; preload
+  X-Content-Type-Options: nosniff
+  X-Frame-Options: DENY
+  Referrer-Policy: no-referrer
+
+/assets/*
+  Cache-Control: public, max-age=31536000, immutable
