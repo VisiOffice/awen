@@ -19,13 +19,20 @@ import {
   X,
 } from "lucide-react";
 import type { AwenApi } from "../lib/api";
-import { formatAgentStatusVerb, formatAutonomy, getAgentRoleSummary } from "../lib/agents";
+import {
+  AUTONOMY_OPTIONS,
+  formatAgentStatusVerb,
+  formatAutonomy,
+  getAgentRoleSummary,
+} from "../lib/agents";
 import type {
   Actor,
+  AgentAutonomy,
   AgentProfile,
   AgentStatus,
   Attachment,
   Channel,
+  ChannelAutonomyResponse,
   ChannelMemberInfo,
   ChannelPin,
   CustomEmoji,
@@ -49,6 +56,7 @@ interface ChannelDetailsDrawerProps {
   isWorkspaceAdmin?: boolean;
   membersRefreshTick: number;
   filesRefreshTick: number;
+  autonomyVersion?: number;
   onUnpin: (messageId: string) => Promise<void>;
   onOpenAddMember: () => void;
   onOpenDirectMessage: (actor: Actor) => void;
@@ -88,6 +96,7 @@ export function ChannelDetailsDrawer({
   isWorkspaceAdmin = false,
   membersRefreshTick,
   filesRefreshTick,
+  autonomyVersion = 0,
   onUnpin,
   onOpenAddMember,
   onOpenDirectMessage,
@@ -108,6 +117,9 @@ export function ChannelDetailsDrawer({
   const [files, setFiles] = useState<Attachment[]>([]);
   const [filesLoading, setFilesLoading] = useState(false);
   const [unpinningId, setUnpinningId] = useState<string | null>(null);
+
+  const [autonomyByAgentId, setAutonomyByAgentId] = useState<Record<string, ChannelAutonomyResponse>>({});
+  const [savingAutonomyAgentIds, setSavingAutonomyAgentIds] = useState<Set<string>>(() => new Set());
 
   useEffect(() => {
     let cancelled = false;
@@ -154,7 +166,68 @@ export function ChannelDetailsDrawer({
   useEffect(() => {
     setMemberFilter("");
     setMemberError("");
+    setAutonomyByAgentId({});
+    setSavingAutonomyAgentIds(new Set());
   }, [channel.id]);
+
+  const activeAgentIdsKey = useMemo(
+    () =>
+      members
+        .filter((m) => m.actor.kind === "agent" && m.actor.status === "active")
+        .map((m) => m.actor.id)
+        .sort()
+        .join(","),
+    [members],
+  );
+
+  useEffect(() => {
+    if (activeTab !== "members" || !activeAgentIdsKey) return;
+    const ids = activeAgentIdsKey.split(",").filter(Boolean);
+    let cancelled = false;
+    Promise.all(
+      ids.map((agentId) =>
+        api
+          .getAgentChannelAutonomy(agentId, channel.id)
+          .then((res) => [agentId, res] as const)
+          .catch(() => null),
+      ),
+    ).then((entries) => {
+      if (cancelled) return;
+      const next: Record<string, ChannelAutonomyResponse> = {};
+      for (const entry of entries) {
+        if (entry) next[entry[0]] = entry[1];
+      }
+      setAutonomyByAgentId(next);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [api, channel.id, activeTab, activeAgentIdsKey, autonomyVersion]);
+
+  async function handleAgentChannelAutonomyChange(agentId: string, nextValue: string) {
+    setSavingAutonomyAgentIds((prev) => {
+      const next = new Set(prev);
+      next.add(agentId);
+      return next;
+    });
+    setMemberError("");
+    try {
+      const resp =
+        nextValue === ""
+          ? await api.clearAgentChannelAutonomy(agentId, channel.id)
+          : await api.setAgentChannelAutonomy(agentId, channel.id, nextValue as AgentAutonomy);
+      setAutonomyByAgentId((prev) => ({ ...prev, [agentId]: resp }));
+    } catch (err) {
+      setMemberError(err instanceof Error ? err.message : "Failed to update channel autonomy");
+    } finally {
+      setSavingAutonomyAgentIds((prev) => {
+        if (!prev.has(agentId)) return prev;
+        const next = new Set(prev);
+        next.delete(agentId);
+        return next;
+      });
+    }
+  }
 
   const filteredMembers = useMemo(() => {
     const q = memberFilter.trim().toLowerCase();
@@ -450,6 +523,10 @@ export function ChannelDetailsDrawer({
                     <div className="details-group-label">Agents ({agentMembers.length})</div>
                     {agentMembers.map((m) => {
                       const profile = agentProfilesById[m.actor.id];
+                      const autonomyInfo = autonomyByAgentId[m.actor.id];
+                      const profileAutonomy = profile?.autonomy ?? autonomyInfo?.profile_autonomy ?? "on_request";
+                      const overrideValue = autonomyInfo?.override ?? "";
+                      const effectiveAutonomy = overrideValue || profileAutonomy;
                       const isPaused =
                         m.actor.status === "active" &&
                         (profile ? !profile.enabled : Boolean(pausedAgentIds?.has(m.actor.id)));
@@ -460,70 +537,93 @@ export function ChannelDetailsDrawer({
                         m.actor.status === "active" &&
                         Boolean(meId && (isWorkspaceAdmin || m.actor.owner_actor_id === meId));
                       return (
-                        <div key={m.actor.id} className="details-member-row">
-                          <button
-                            type="button"
-                            className="details-member-main"
-                            title={`Inspect ${m.actor.display_name}`}
-                            onClick={() => {
-                              if (onInspectAgent) onInspectAgent(m.actor.id);
-                              else onOpenDirectMessage(m.actor);
-                            }}
-                          >
-                            <span className="avatar-wrap">
-                              <div className="avatar agent">
-                                <Bot size={13} />
-                              </div>
-                              <span
-                                className={`presence-dot sm ${isPaused ? "paused" : liveSt ? "working" : "agent"}`}
-                              />
-                            </span>
-                            <div style={{ minWidth: 0, flex: 1 }}>
-                              <div style={{ display: "flex", alignItems: "center", gap: 5, flexWrap: "wrap" }}>
-                                <span className="details-member-name">{m.actor.display_name}</span>
-                                <span className="badge badge-agent">
-                                  <Bot size={9} /> AI
-                                </span>
-                                {isPaused ? (
-                                  <span className="badge badge-paused">
-                                    <PauseCircle size={9} /> Paused
+                        <div key={m.actor.id} className="details-agent-member-item">
+                          <div className="details-member-row">
+                            <button
+                              type="button"
+                              className="details-member-main"
+                              title={`Inspect ${m.actor.display_name}`}
+                              onClick={() => {
+                                if (onInspectAgent) onInspectAgent(m.actor.id);
+                                else onOpenDirectMessage(m.actor);
+                              }}
+                            >
+                              <span className="avatar-wrap">
+                                <div className="avatar agent">
+                                  <Bot size={13} />
+                                </div>
+                                <span
+                                  className={`presence-dot sm ${isPaused ? "paused" : liveSt ? "working" : "agent"}`}
+                                />
+                              </span>
+                              <div style={{ minWidth: 0, flex: 1 }}>
+                                <div style={{ display: "flex", alignItems: "center", gap: 5, flexWrap: "wrap" }}>
+                                  <span className="details-member-name">{m.actor.display_name}</span>
+                                  <span className="badge badge-agent">
+                                    <Bot size={9} /> AI
                                   </span>
-                                ) : liveSt ? (
-                                  <span className="badge badge-working">
-                                    <Activity size={9} /> {formatAgentStatusVerb(liveSt.state)}…
-                                  </span>
-                                ) : null}
+                                  {isPaused ? (
+                                    <span className="badge badge-paused">
+                                      <PauseCircle size={9} /> Paused
+                                    </span>
+                                  ) : liveSt ? (
+                                    <span className="badge badge-working">
+                                      <Activity size={9} /> {formatAgentStatusVerb(liveSt.state)}…
+                                    </span>
+                                  ) : null}
+                                </div>
+                                <div style={{ fontSize: 11.5, color: "var(--text-muted)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                                  @{m.actor.handle}
+                                  {` · ${formatAutonomy(effectiveAutonomy)}${overrideValue ? " (override)" : ""}`}
+                                  {owner ? ` · by @${owner.handle}` : ""}
+                                </div>
+                                {roleLine && (
+                                  <div className="details-member-role-line">{roleLine}</div>
+                                )}
                               </div>
-                              <div style={{ fontSize: 11.5, color: "var(--text-muted)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                                @{m.actor.handle}
-                                {profile ? ` · ${formatAutonomy(profile.autonomy)}` : ""}
-                                {owner ? ` · by @${owner.handle}` : ""}
-                              </div>
-                              {roleLine && (
-                                <div className="details-member-role-line">{roleLine}</div>
-                              )}
+                            </button>
+                            {canManage && onOpenAgentSettings && (
+                              <button
+                                type="button"
+                                className="icon-btn"
+                                title={`Agent settings for ${m.actor.display_name}`}
+                                onClick={() => onOpenAgentSettings(m.actor)}
+                              >
+                                <Settings size={13} />
+                              </button>
+                            )}
+                            {isPrivate && (
+                              <button
+                                type="button"
+                                className="icon-btn details-remove-btn"
+                                title={`Remove ${m.actor.display_name}`}
+                                disabled={removingId === m.actor.id}
+                                onClick={() => void handleRemoveMember(m.actor.id)}
+                              >
+                                <UserMinus size={14} />
+                              </button>
+                            )}
+                          </div>
+                          {canManage && (
+                            <div className="details-agent-autonomy-row">
+                              <span className="details-agent-autonomy-label">Channel autonomy</span>
+                              <select
+                                className="select details-autonomy-select"
+                                aria-label={`Channel autonomy for ${m.actor.display_name}`}
+                                value={overrideValue}
+                                disabled={savingAutonomyAgentIds.has(m.actor.id)}
+                                onChange={(e) =>
+                                  void handleAgentChannelAutonomyChange(m.actor.id, e.target.value)
+                                }
+                              >
+                                <option value="">Default ({formatAutonomy(profileAutonomy)})</option>
+                                {AUTONOMY_OPTIONS.map((opt) => (
+                                  <option key={opt.value} value={opt.value}>
+                                    {opt.label}
+                                  </option>
+                                ))}
+                              </select>
                             </div>
-                          </button>
-                          {canManage && onOpenAgentSettings && (
-                            <button
-                              type="button"
-                              className="icon-btn"
-                              title={`Agent settings for ${m.actor.display_name}`}
-                              onClick={() => onOpenAgentSettings(m.actor)}
-                            >
-                              <Settings size={13} />
-                            </button>
-                          )}
-                          {isPrivate && (
-                            <button
-                              type="button"
-                              className="icon-btn details-remove-btn"
-                              title={`Remove ${m.actor.display_name}`}
-                              disabled={removingId === m.actor.id}
-                              onClick={() => void handleRemoveMember(m.actor.id)}
-                            >
-                              <UserMinus size={14} />
-                            </button>
                           )}
                         </div>
                       );

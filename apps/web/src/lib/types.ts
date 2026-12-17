@@ -50,6 +50,7 @@ export type AgentStatusState = "thinking" | "searching" | "replying" | "working"
 export interface AgentProfile {
   actor_id: string;
   workspace_id: string;
+  role?: string;
   instructions: string;
   model?: string;
   autonomy: AgentAutonomy;
@@ -60,6 +61,7 @@ export interface AgentProfile {
   allowed_tools: string[] | null;
   created_at: number;
   updated_at: number;
+  client_name?: string;
 }
 
 export interface AgentProfilePatch {
@@ -101,6 +103,53 @@ export interface AgentDraft {
 export interface DraftSendResponse {
   draft: AgentDraft;
   message: Message;
+}
+
+export type AgentSuggestionState = "pending" | "accepted" | "dismissed" | "expired";
+
+export interface AgentSuggestion {
+  id: string;
+  workspace_id: string;
+  channel_id: string;
+  thread_root_id?: string;
+  agent_actor_id: string;
+  summary: string;
+  proposed_action: string;
+  state: AgentSuggestionState;
+  resolved_by?: string;
+  resolved_at?: number;
+  created_at: number;
+  expires_at?: number;
+}
+
+export interface SuggestionAcceptResponse {
+  suggestion: AgentSuggestion;
+  trigger?: unknown;
+}
+
+export interface AgentChannelAutonomy {
+  workspace_id: string;
+  agent_actor_id: string;
+  channel_id: string;
+  autonomy: AgentAutonomy;
+  updated_by?: string;
+  updated_at: number;
+}
+
+export interface ChannelAutonomyResponse {
+  agent_actor_id: string;
+  channel_id: string;
+  override?: AgentAutonomy;
+  profile_autonomy: AgentAutonomy;
+  effective_autonomy: AgentAutonomy;
+  updated_by?: string;
+  updated_at?: number;
+}
+
+export interface AgentAutonomyListResponse {
+  agent_actor_id: string;
+  profile_autonomy: AgentAutonomy;
+  overrides: AgentChannelAutonomy[];
 }
 
 export interface AgentStatus {
@@ -224,6 +273,7 @@ export interface Message {
   deleted_at?: number;
   created_at: number;
   approval?: MessageApproval | null;
+  proactive?: boolean;
 }
 
 export interface ThreadSummary {

@@ -246,14 +246,17 @@ export function formatRuntime(runtime?: AgentRuntime | string): string {
 }
 
 export function getAgentRoleSummary(profile?: AgentProfile | null, maxLen = 72): string {
-  if (!profile?.instructions) return "";
-  const firstLine = profile.instructions
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .find((line) => line.length > 0);
-  if (!firstLine) return "";
-  if (firstLine.length <= maxLen) return firstLine;
-  return `${firstLine.slice(0, maxLen - 1).trimEnd()}…`;
+  const role = profile?.role?.trim();
+  const source =
+    role ||
+    profile?.instructions
+      ?.split(/\r?\n/)
+      .map((line) => line.trim())
+      .find((line) => line.length > 0) ||
+    "";
+  if (!source) return "";
+  if (source.length <= maxLen) return source;
+  return `${source.slice(0, maxLen - 1).trimEnd()}…`;
 }
 
 export function effectiveAllowedTools(profile?: AgentProfile | null): string[] {

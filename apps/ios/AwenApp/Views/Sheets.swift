@@ -18,6 +18,14 @@ struct ThreadSheetView: View {
         store.pendingDrafts(in: root.channelId, threadRootId: root.id)
     }
 
+    private var pendingSuggestions: [AgentSuggestion] {
+        store.pendingSuggestions(in: root.channelId, threadRootId: root.id)
+    }
+
+    private var acceptedSuggestions: [AcceptedSuggestionNotice] {
+        store.acceptedSuggestions(in: root.channelId, threadRootId: root.id)
+    }
+
     private var threadStatuses: [AgentStatus] {
         store.activeAgentStatuses(in: root.channelId, threadRootId: root.id)
     }
@@ -52,6 +60,34 @@ struct ThreadSheetView: View {
                                     }
                                 )
                                 .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
+                                .listRowBackground(Color.clear)
+                                .listRowSeparator(.hidden)
+                            }
+                        }
+                    }
+
+                    if !pendingSuggestions.isEmpty || !acceptedSuggestions.isEmpty {
+                        Section("Suggestions") {
+                            ForEach(pendingSuggestions) { suggestion in
+                                AgentSuggestionCardView(
+                                    suggestion: suggestion,
+                                    showThreadLink: false,
+                                    onInspectAgent: { agent in
+                                        inspectedAgent = agent
+                                    }
+                                )
+                                .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
+                                .listRowBackground(Color.clear)
+                                .listRowSeparator(.hidden)
+                            }
+                            ForEach(acceptedSuggestions) { notice in
+                                AcceptedSuggestionRowView(
+                                    notice: notice,
+                                    onInspectAgent: { agent in
+                                        inspectedAgent = agent
+                                    }
+                                )
+                                .listRowInsets(EdgeInsets(top: 4, leading: 12, bottom: 4, trailing: 12))
                                 .listRowBackground(Color.clear)
                                 .listRowSeparator(.hidden)
                             }
@@ -128,6 +164,9 @@ struct ThreadSheetView: View {
                 Text(Date(timeIntervalSince1970: TimeInterval(message.createdAt)), style: .time)
                     .font(.caption2)
                     .foregroundStyle(.secondary)
+                if message.proactive == true {
+                    ProactiveMessageBadge()
+                }
                 if !isRoot && message.alsoSendToChannel == true {
                     Text("Also sent to channel")
                         .font(.caption2)

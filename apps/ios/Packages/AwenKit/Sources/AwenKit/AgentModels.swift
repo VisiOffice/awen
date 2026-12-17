@@ -295,6 +295,7 @@ public struct MessageApproval: Codable, Hashable, Sendable {
 public struct AgentProfile: Codable, Identifiable, Hashable, Sendable {
     public let actorId: String
     public let workspaceId: String
+    public let role: String?
     public let instructions: String
     public let model: String?
     public let autonomy: String
@@ -317,18 +318,25 @@ public struct AgentProfile: Codable, Identifiable, Hashable, Sendable {
     }
 
     public var roleSummary: String {
-        let firstLine = instructions
-            .split(whereSeparator: \.isNewline)
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .first(where: { !$0.isEmpty }) ?? ""
-        guard firstLine.count > 72 else { return firstLine }
-        let prefix = firstLine.prefix(71).trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedRole = role?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let source: String
+        if !trimmedRole.isEmpty {
+            source = trimmedRole
+        } else {
+            source = instructions
+                .split(whereSeparator: \.isNewline)
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .first(where: { !$0.isEmpty }) ?? ""
+        }
+        guard source.count > 72 else { return source }
+        let prefix = source.prefix(71).trimmingCharacters(in: .whitespacesAndNewlines)
         return "\(prefix)…"
     }
 
     public init(
         actorId: String,
         workspaceId: String,
+        role: String? = nil,
         instructions: String = "",
         model: String? = nil,
         autonomy: String = AgentAutonomy.onRequest.rawValue,
@@ -342,6 +350,7 @@ public struct AgentProfile: Codable, Identifiable, Hashable, Sendable {
     ) {
         self.actorId = actorId
         self.workspaceId = workspaceId
+        self.role = (role?.isEmpty == false) ? role : nil
         self.instructions = instructions
         self.model = (model?.isEmpty == false) ? model : nil
         self.autonomy = autonomy
@@ -358,6 +367,8 @@ public struct AgentProfile: Codable, Identifiable, Hashable, Sendable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         self.actorId = try container.decode(String.self, forKey: .actorId)
         self.workspaceId = try container.decode(String.self, forKey: .workspaceId)
+        let rawRole = try container.decodeIfPresent(String.self, forKey: .role)
+        self.role = (rawRole?.isEmpty == false) ? rawRole : nil
         self.instructions = try container.decodeIfPresent(String.self, forKey: .instructions) ?? ""
         let rawModel = try container.decodeIfPresent(String.self, forKey: .model)
         self.model = (rawModel?.isEmpty == false) ? rawModel : nil
@@ -372,7 +383,7 @@ public struct AgentProfile: Codable, Identifiable, Hashable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case instructions, model, autonomy, runtime, enabled
+        case role, instructions, model, autonomy, runtime, enabled
         case actorId = "actor_id"
         case workspaceId = "workspace_id"
         case sendMode = "send_mode"
@@ -780,5 +791,223 @@ public struct AutomationRunResponse: Codable, Sendable {
     public init(automation: AgentAutomation, event: AwenEvent) {
         self.automation = automation
         self.event = event
+    }
+}
+
+// MARK: - Proactive Suggestions & Per-Channel Autonomy
+
+public struct AgentSuggestion: Codable, Identifiable, Hashable, Sendable {
+    public let id: String
+    public let workspaceId: String
+    public let channelId: String
+    public let threadRootId: String?
+    public let agentActorId: String
+    public let summary: String
+    public let proposedAction: String
+    public let state: String // "pending" | "accepted" | "dismissed" | "expired"
+    public let resolvedBy: String?
+    public let resolvedAt: Int64?
+    public let createdAt: Int64
+    public let expiresAt: Int64?
+
+    public var isPending: Bool { state == "pending" }
+
+    public var normalizedThreadRootId: String? {
+        guard let threadRootId, !threadRootId.isEmpty else { return nil }
+        return threadRootId
+    }
+
+    public init(
+        id: String,
+        workspaceId: String,
+        channelId: String,
+        threadRootId: String? = nil,
+        agentActorId: String,
+        summary: String,
+        proposedAction: String,
+        state: String = "pending",
+        resolvedBy: String? = nil,
+        resolvedAt: Int64? = nil,
+        createdAt: Int64,
+        expiresAt: Int64? = nil
+    ) {
+        self.id = id
+        self.workspaceId = workspaceId
+        self.channelId = channelId
+        self.threadRootId = (threadRootId?.isEmpty == false) ? threadRootId : nil
+        self.agentActorId = agentActorId
+        self.summary = summary
+        self.proposedAction = proposedAction
+        self.state = state
+        self.resolvedBy = (resolvedBy?.isEmpty == false) ? resolvedBy : nil
+        self.resolvedAt = resolvedAt
+        self.createdAt = createdAt
+        self.expiresAt = expiresAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try container.decode(String.self, forKey: .id)
+        self.workspaceId = try container.decodeIfPresent(String.self, forKey: .workspaceId) ?? ""
+        self.channelId = try container.decode(String.self, forKey: .channelId)
+        let rawRoot = try container.decodeIfPresent(String.self, forKey: .threadRootId)
+        self.threadRootId = (rawRoot?.isEmpty == false) ? rawRoot : nil
+        self.agentActorId = try container.decode(String.self, forKey: .agentActorId)
+        self.summary = try container.decodeIfPresent(String.self, forKey: .summary) ?? ""
+        self.proposedAction = try container.decodeIfPresent(String.self, forKey: .proposedAction) ?? ""
+        self.state = try container.decodeIfPresent(String.self, forKey: .state) ?? "pending"
+        let rawResolvedBy = try container.decodeIfPresent(String.self, forKey: .resolvedBy)
+        self.resolvedBy = (rawResolvedBy?.isEmpty == false) ? rawResolvedBy : nil
+        self.resolvedAt = try container.decodeIfPresent(Int64.self, forKey: .resolvedAt)
+        self.createdAt = try container.decodeIfPresent(Int64.self, forKey: .createdAt) ?? 0
+        self.expiresAt = try container.decodeIfPresent(Int64.self, forKey: .expiresAt)
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, summary, state
+        case workspaceId = "workspace_id"
+        case channelId = "channel_id"
+        case threadRootId = "thread_root_id"
+        case agentActorId = "agent_actor_id"
+        case proposedAction = "proposed_action"
+        case resolvedBy = "resolved_by"
+        case resolvedAt = "resolved_at"
+        case createdAt = "created_at"
+        case expiresAt = "expires_at"
+    }
+}
+
+public struct SuggestionAcceptResponse: Codable, Hashable, Sendable {
+    public let suggestion: AgentSuggestion
+
+    public init(suggestion: AgentSuggestion) {
+        self.suggestion = suggestion
+    }
+}
+
+public struct AgentChannelAutonomy: Codable, Identifiable, Hashable, Sendable {
+    public let workspaceId: String
+    public let agentActorId: String
+    public let channelId: String
+    public let autonomy: String // "on_request" | "suggest" | "act"
+    public let updatedBy: String?
+    public let updatedAt: Int64
+
+    public var id: String { "\(agentActorId):\(channelId)" }
+
+    public init(
+        workspaceId: String,
+        agentActorId: String,
+        channelId: String,
+        autonomy: String,
+        updatedBy: String? = nil,
+        updatedAt: Int64 = 0
+    ) {
+        self.workspaceId = workspaceId
+        self.agentActorId = agentActorId
+        self.channelId = channelId
+        self.autonomy = autonomy
+        self.updatedBy = (updatedBy?.isEmpty == false) ? updatedBy : nil
+        self.updatedAt = updatedAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.workspaceId = try container.decodeIfPresent(String.self, forKey: .workspaceId) ?? ""
+        self.agentActorId = try container.decode(String.self, forKey: .agentActorId)
+        self.channelId = try container.decode(String.self, forKey: .channelId)
+        self.autonomy = try container.decode(String.self, forKey: .autonomy)
+        let rawUpdatedBy = try container.decodeIfPresent(String.self, forKey: .updatedBy)
+        self.updatedBy = (rawUpdatedBy?.isEmpty == false) ? rawUpdatedBy : nil
+        self.updatedAt = try container.decodeIfPresent(Int64.self, forKey: .updatedAt) ?? 0
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case autonomy
+        case workspaceId = "workspace_id"
+        case agentActorId = "agent_actor_id"
+        case channelId = "channel_id"
+        case updatedBy = "updated_by"
+        case updatedAt = "updated_at"
+    }
+}
+
+public struct ChannelAutonomyResponse: Codable, Hashable, Sendable {
+    public let agentActorId: String
+    public let channelId: String
+    public let override: String?
+    public let profileAutonomy: String
+    public let effectiveAutonomy: String
+    public let updatedBy: String?
+    public let updatedAt: Int64?
+
+    public init(
+        agentActorId: String,
+        channelId: String,
+        override: String? = nil,
+        profileAutonomy: String,
+        effectiveAutonomy: String,
+        updatedBy: String? = nil,
+        updatedAt: Int64? = nil
+    ) {
+        self.agentActorId = agentActorId
+        self.channelId = channelId
+        self.override = (override?.isEmpty == false) ? override : nil
+        self.profileAutonomy = profileAutonomy
+        self.effectiveAutonomy = effectiveAutonomy
+        self.updatedBy = (updatedBy?.isEmpty == false) ? updatedBy : nil
+        self.updatedAt = updatedAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.agentActorId = try container.decode(String.self, forKey: .agentActorId)
+        self.channelId = try container.decode(String.self, forKey: .channelId)
+        let rawOverride = try container.decodeIfPresent(String.self, forKey: .override)
+        self.override = (rawOverride?.isEmpty == false) ? rawOverride : nil
+        self.profileAutonomy = try container.decodeIfPresent(String.self, forKey: .profileAutonomy) ?? AgentAutonomy.onRequest.rawValue
+        self.effectiveAutonomy = try container.decodeIfPresent(String.self, forKey: .effectiveAutonomy) ?? self.profileAutonomy
+        let rawUpdatedBy = try container.decodeIfPresent(String.self, forKey: .updatedBy)
+        self.updatedBy = (rawUpdatedBy?.isEmpty == false) ? rawUpdatedBy : nil
+        self.updatedAt = try container.decodeIfPresent(Int64.self, forKey: .updatedAt)
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case override
+        case agentActorId = "agent_actor_id"
+        case channelId = "channel_id"
+        case profileAutonomy = "profile_autonomy"
+        case effectiveAutonomy = "effective_autonomy"
+        case updatedBy = "updated_by"
+        case updatedAt = "updated_at"
+    }
+}
+
+public struct AgentAutonomyListResponse: Codable, Hashable, Sendable {
+    public let agentActorId: String
+    public let profileAutonomy: String
+    public let overrides: [AgentChannelAutonomy]
+
+    public init(
+        agentActorId: String,
+        profileAutonomy: String,
+        overrides: [AgentChannelAutonomy] = []
+    ) {
+        self.agentActorId = agentActorId
+        self.profileAutonomy = profileAutonomy
+        self.overrides = overrides
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.agentActorId = try container.decode(String.self, forKey: .agentActorId)
+        self.profileAutonomy = try container.decodeIfPresent(String.self, forKey: .profileAutonomy) ?? AgentAutonomy.onRequest.rawValue
+        self.overrides = try container.decodeIfPresent([AgentChannelAutonomy].self, forKey: .overrides) ?? []
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case overrides
+        case agentActorId = "agent_actor_id"
+        case profileAutonomy = "profile_autonomy"
     }
 }
