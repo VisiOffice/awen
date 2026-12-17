@@ -7,6 +7,30 @@ Production deployment uses `deploy/docker-compose.prod.yml` with:
 - Cloudflare R2 for presigned attachment uploads (`AWEN_S3_REGION=auto`)
 - Optional `caddy` service (`--profile caddy`) for standalone boxes without an existing reverse proxy
 
+## Production today: hil-1
+
+Since 2026-12-17, production runs on **hil-1**, a Proxmox host, and no longer on `visicomms-1`. Don't deploy Awen
+to `visicomms-1` any more.
+
+- Awen runs in a VM with Docker Compose: `docker-compose.prod.yml` plus
+  [`docker-compose.hil1.yml`](docker-compose.hil1.yml), with no kamal overlay.
+- A Caddy container on the host's private network terminates TLS and proxies `chat.visioffice.app` to the VM's
+  port `8080`, and `rtc.chat.visioffice.app` to its port `7880`. The host forwards LiveKit's TCP `7881` and UDP
+  `50000-50050` to the VM.
+- DNS: both names are DNS-only `A` records, with no `AAAA`.
+
+```bash
+cd /srv/awen/deploy
+C="docker compose -f docker-compose.prod.yml -f docker-compose.hil1.yml --env-file .env.prod"
+$C pull awen && $C up -d --wait
+curl -fsS https://chat.visioffice.app/v1/health
+```
+
+Host access and the runbook are kept privately, not in this repo. When files in `deploy/` change, copy them to
+the VM's `/srv/awen/deploy`. Leave `.env.prod` and `docker-compose.hil1.yml` as they are.
+
+The sections below cover setting up a new host.
+
 ## 1. DNS & Firewall
 
 - **`chat.visioffice.app`** → `A` / `AAAA` pointing to the host IP (can be Cloudflare-proxied or DNS-only).
@@ -34,7 +58,7 @@ Create an R2 bucket (e.g. `awen-media`) and an R2 API token with Object Read & W
 
 ## 3. Host Reverse Proxy (Existing Box)
 
-### Option A: `kamal-proxy` (e.g. `visicomms-1`)
+### Option A: `kamal-proxy` (e.g. `visicomms-1`, production until 2026-12-17)
 
 If the host runs `kamal-proxy` on the external `kamal` Docker network, layer `deploy/docker-compose.kamal.yml` and register the two routes with `deploy/kamal-proxy-register.sh`:
 
