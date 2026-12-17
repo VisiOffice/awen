@@ -68,6 +68,7 @@ import { JamPanel } from "./components/JamPanel";
 import { LaterView } from "./components/LaterView";
 import { MarkdownBody, renderEmojiGlyph } from "./components/MarkdownBody";
 import { MessageActionPill } from "./components/MessageActionPill";
+import { MessageTimestamp, isSameLocalDay } from "./components/MessageTimestamp";
 import {
   AddMemberModal,
   CreateChannelModal,
@@ -250,26 +251,6 @@ async function copyTextToClipboard(text: string): Promise<boolean> {
   } catch {
     return false;
   }
-}
-
-function formatTime(unixSec: number): string {
-  if (!unixSec) return "";
-  return new Date(unixSec * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-}
-
-function formatGutterTime(unixSec: number): string {
-  if (!unixSec) return "";
-  const d = new Date(unixSec * 1000);
-  const h = d.getHours() % 12 || 12;
-  const m = String(d.getMinutes()).padStart(2, "0");
-  return `${h}:${m}`;
-}
-
-function isSameLocalDay(aSec: number, bSec: number): boolean {
-  if (!aSec || !bSec) return false;
-  const a = new Date(aSec * 1000);
-  const b = new Date(bSec * 1000);
-  return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
 }
 
 function formatBytes(bytes: number): string {
@@ -4509,10 +4490,12 @@ export function App() {
                     className={`message-card ${isGrouped ? "is-grouped" : ""} ${isAgent ? "from-agent" : ""} ${isPinned ? "is-pinned" : ""} ${highlightedMsgId === msg.id ? "msg-highlight" : ""}`}
                   >
                     {isGrouped ? (
-                      <div className="msg-gutter" aria-hidden="true">
-                        <span className="msg-gutter-time" title={formatTime(msg.created_at)}>
-                          {formatGutterTime(msg.created_at)}
-                        </span>
+                      <div className="msg-gutter">
+                        <MessageTimestamp
+                          unixSec={msg.created_at}
+                          variant="gutter"
+                          onClick={() => void copyMessageLink(msg)}
+                        />
                       </div>
                     ) : (
                       <div
@@ -4586,7 +4569,11 @@ export function App() {
                               <Bot size={10} /> AI
                             </button>
                           )}
-                          <span className="message-time">{formatTime(msg.created_at)}</span>
+                          <MessageTimestamp
+                            unixSec={msg.created_at}
+                            variant="meta"
+                            onClick={() => void copyMessageLink(msg)}
+                          />
                           {msg.edited_at ? <span className="message-time">(edited)</span> : null}
                           {msg.approval && (
                             <span className="approval-pill" title="Approved from an agent draft">
