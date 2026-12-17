@@ -309,26 +309,26 @@ build_refined_sidebar :: proc(
 	lat_fg := app.right_panel == .Later ? t.text_primary : t.text_secondary
 	rem_fg := app.right_panel == .Reminders ? t.text_primary : t.text_secondary
 
-	add_svg_icon(app, c, ID_NAV_ICON_THREADS, "nav.threads_icon", IMG_ICON_THREADS, {side_x + 20, sy + 8, 15, 15}, th_fg)
-	add_button(app, c, ID_NAV_THREADS, "nav.threads", th_lbl, {side_x + 10, sy, side_w - 20, 30}, {
-		fill = th_bg, hover = nav_hover, border = nav_clear, text = th_fg, corner_radius = 7, font_size = 14, align = .Left, inset = 34,
+	add_svg_icon(app, c, ID_NAV_ICON_THREADS, "nav.threads_icon", IMG_ICON_THREADS, {side_x + 20, sy + 9, 15, 15}, th_fg)
+	add_button(app, c, ID_NAV_THREADS, "nav.threads", th_lbl, {side_x + 8, sy, side_w - 16, 32}, {
+		fill = th_bg, hover = nav_hover, border = nav_clear, text = th_fg, corner_radius = 7, font_size = 14, align = .Left, inset = 36,
 	})
-	sy += 31
-	add_svg_icon(app, c, ID_NAV_ICON_ACTIVITY, "nav.activity_icon", IMG_ICON_ACTIVITY, {side_x + 20, sy + 8, 15, 15}, act_fg)
-	add_button(app, c, ID_NAV_ACTIVITY, "nav.activity", act_lbl, {side_x + 10, sy, side_w - 20, 30}, {
-		fill = act_bg, hover = nav_hover, border = nav_clear, text = act_fg, corner_radius = 7, font_size = 14, align = .Left, inset = 34,
+	sy += 33
+	add_svg_icon(app, c, ID_NAV_ICON_ACTIVITY, "nav.activity_icon", IMG_ICON_ACTIVITY, {side_x + 20, sy + 9, 15, 15}, act_fg)
+	add_button(app, c, ID_NAV_ACTIVITY, "nav.activity", act_lbl, {side_x + 8, sy, side_w - 16, 32}, {
+		fill = act_bg, hover = nav_hover, border = nav_clear, text = act_fg, corner_radius = 7, font_size = 14, align = .Left, inset = 36,
 	})
-	sy += 31
-	add_svg_icon(app, c, ID_NAV_ICON_LATER, "nav.later_icon", IMG_ICON_LATER, {side_x + 20, sy + 8, 15, 15}, lat_fg)
-	add_button(app, c, ID_NAV_LATER, "nav.later", lat_lbl, {side_x + 10, sy, side_w - 20, 30}, {
-		fill = lat_bg, hover = nav_hover, border = nav_clear, text = lat_fg, corner_radius = 7, font_size = 14, align = .Left, inset = 34,
+	sy += 33
+	add_svg_icon(app, c, ID_NAV_ICON_LATER, "nav.later_icon", IMG_ICON_LATER, {side_x + 20, sy + 9, 15, 15}, lat_fg)
+	add_button(app, c, ID_NAV_LATER, "nav.later", lat_lbl, {side_x + 8, sy, side_w - 16, 32}, {
+		fill = lat_bg, hover = nav_hover, border = nav_clear, text = lat_fg, corner_radius = 7, font_size = 14, align = .Left, inset = 36,
 	})
-	sy += 31
-	add_svg_icon(app, c, ID_NAV_ICON_REMINDERS, "nav.reminders_icon", IMG_ICON_CLOCK, {side_x + 20, sy + 8, 15, 15}, rem_fg)
-	add_button(app, c, ID_NAV_REMINDERS, "nav.reminders", rem_lbl, {side_x + 10, sy, side_w - 20, 30}, {
-		fill = rem_bg, hover = nav_hover, border = nav_clear, text = rem_fg, corner_radius = 7, font_size = 14, align = .Left, inset = 34,
+	sy += 33
+	add_svg_icon(app, c, ID_NAV_ICON_REMINDERS, "nav.reminders_icon", IMG_ICON_CLOCK, {side_x + 20, sy + 9, 15, 15}, rem_fg)
+	add_button(app, c, ID_NAV_REMINDERS, "nav.reminders", rem_lbl, {side_x + 8, sy, side_w - 16, 32}, {
+		fill = rem_bg, hover = nav_hover, border = nav_clear, text = rem_fg, corner_radius = 7, font_size = 14, align = .Left, inset = 36,
 	})
-	sy += 38
+	sy += 40
 
 	me_footer_h: f32 = 58
 	max_sy := win_h - me_footer_h - 6
@@ -342,7 +342,7 @@ build_refined_sidebar :: proc(
 		sy: ^f32,
 		side_x, side_w, max_sy: f32,
 	) {
-		if app.sidebar_ch_count >= MAX_SIDEBAR_CHANNELS || sy^ + 30 > max_sy {
+		if app.sidebar_ch_count >= MAX_SIDEBAR_CHANNELS || sy^ + 32 > max_sy {
 			return
 		}
 		t := app.theme
@@ -367,7 +367,7 @@ build_refined_sidebar :: proc(
 		ch_hover := dagda.Color{255, 255, 255, 16} if t.is_dark else dagda.Color{15, 23, 42, 12}
 		ch_active := dagda.Color{129, 140, 248, 38} if t.is_dark else dagda.Color{79, 70, 229, 24}
 
-		btn_inset: f32 = is_1on1_dm ? 36 : 32
+		btn_inset: f32 = is_1on1_dm ? 38 : 34
 		mute_sfx := " · muted" if muted else ""
 		draft_mark := "  ✎" if (!is_active && has_channel_draft(app, ch.id)) else ""
 		raw_lbl := fmt.tprintf("%s%s%s", ch.name, mute_sfx, draft_mark)
@@ -377,21 +377,16 @@ build_refined_sidebar :: proc(
 			u_s := fmt.bprintf(app.sidebar_unread_bufs[slot][:], "%d", unread)
 			u_w = max(math.ceil(sdlhost.measure_text(u_s, 11).width) + 12, 22)
 		}
-		text_x := side_x + 10 + btn_inset
+		text_x := side_x + 8 + btn_inset
 		right_pad: f32 = is_unread_emphasis ? (u_w + 22) : 16
 		text_max_w := max(side_x + side_w - right_pad - text_x, 40)
 		lbl := fit_sidebar_label(app.sidebar_ch_labels[slot][:], raw_lbl, 14, text_max_w, bold = use_bold)
 
-		// Active left indicator bar tucked cleanly inside the corner_radius=7 row pill (drawn BEFORE .Button).
-		if is_active {
-			add_rect(app, c, ID_ACTIVE_CH_BAR, "sidebar.active_bar", {side_x + 11, sy^ + 6, 3, 18}, t.accent, radius = 1.5)
-		}
-
 		// Consistent monochrome SVG icon or 1:1 DM circular avatar + presence dot (drawn BEFORE .Button).
 		if is_private {
-			add_svg_icon(app, c, ID_SIDEBAR_LOCK_BASE + dagda.Object_Id(slot), "sidebar.lock", IMG_ICON_LOCK, {side_x + 20, sy^ + 8, 14, 14}, icon_col)
+			add_svg_icon(app, c, ID_SIDEBAR_LOCK_BASE + dagda.Object_Id(slot), "sidebar.lock", IMG_ICON_LOCK, {side_x + 20, sy^ + 9, 14, 14}, icon_col)
 		} else if is_group_dm {
-			add_svg_icon(app, c, ID_SIDEBAR_LOCK_BASE + dagda.Object_Id(slot), "sidebar.group_dm", IMG_ICON_USERS, {side_x + 19, sy^ + 8, 15, 15}, icon_col)
+			add_svg_icon(app, c, ID_SIDEBAR_LOCK_BASE + dagda.Object_Id(slot), "sidebar.group_dm", IMG_ICON_USERS, {side_x + 19, sy^ + 9, 15, 15}, icon_col)
 		} else if is_1on1_dm {
 			peer_on := false
 			for a in app.client_state.actors {
@@ -401,23 +396,23 @@ build_refined_sidebar :: proc(
 				}
 			}
 			dm_init := format_initials(app.sidebar_dm_init_bufs[slot][:], ch.name)
-			add_rect(app, c, ID_SIDEBAR_AV_BG_BASE + dagda.Object_Id(slot), "sidebar.dm_av", {side_x + 18, sy^ + 5, 20, 20}, avatar_color_for_name(ch.name), radius = 10)
-			add_label(app, c, ID_SIDEBAR_AV_TXT_BASE + dagda.Object_Id(slot), "sidebar.dm_init", dm_init, {side_x + 18, sy^ + 4, 20, 20}, {
+			add_rect(app, c, ID_SIDEBAR_AV_BG_BASE + dagda.Object_Id(slot), "sidebar.dm_av", {side_x + 18, sy^ + 6, 20, 20}, avatar_color_for_name(ch.name), radius = 10)
+			add_label(app, c, ID_SIDEBAR_AV_TXT_BASE + dagda.Object_Id(slot), "sidebar.dm_init", dm_init, {side_x + 18, sy^ + 5, 20, 20}, {
 				box = .None, color = {255, 255, 255, 255}, font_size = 9, align = .Center, valign = .Middle, inset = 0,
 			})
 			dot_col := t.online_green if peer_on else t.text_muted
-			add_rect(app, c, ID_SIDEBAR_DOT_BASE + dagda.Object_Id(slot), "sidebar.dm_dot", {side_x + 31, sy^ + 18, 8, 8}, dot_col, row_bg, 1.5, 4)
+			add_rect(app, c, ID_SIDEBAR_DOT_BASE + dagda.Object_Id(slot), "sidebar.dm_dot", {side_x + 31, sy^ + 19, 8, 8}, dot_col, row_bg, 1.5, 4)
 		} else {
 			// Public channel: crisp monochrome SVG # hash icon optically aligned with 14px text and matched to txt_col.
-			add_svg_icon(app, c, ID_SIDEBAR_LOCK_BASE + dagda.Object_Id(slot), "sidebar.hash", IMG_ICON_HASH, {side_x + 20, sy^ + 9, 14, 14}, txt_col)
+			add_svg_icon(app, c, ID_SIDEBAR_LOCK_BASE + dagda.Object_Id(slot), "sidebar.hash", IMG_ICON_HASH, {side_x + 20, sy^ + 10, 14, 14}, txt_col)
 		}
 
 		// Right-aligned crisp unread count pill (drawn BEFORE .Button).
 		if is_unread_emphasis {
 			u_s := fmt.bprintf(app.sidebar_unread_bufs[slot][:], "%d", unread)
 			ux := side_x + side_w - 16 - u_w
-			add_rect(app, c, ID_SIDEBAR_UNREAD_BASE + dagda.Object_Id(slot * 2), "sidebar.unread_bg", {ux, sy^ + 6, u_w, 18}, t.accent, radius = 9)
-			add_label(app, c, ID_SIDEBAR_UNREAD_BASE + dagda.Object_Id(slot * 2 + 1), "sidebar.unread_txt", u_s, {ux, sy^ + 5, u_w, 19}, {
+			add_rect(app, c, ID_SIDEBAR_UNREAD_BASE + dagda.Object_Id(slot * 2), "sidebar.unread_bg", {ux, sy^ + 7, u_w, 18}, t.accent, radius = 9)
+			add_label(app, c, ID_SIDEBAR_UNREAD_BASE + dagda.Object_Id(slot * 2 + 1), "sidebar.unread_txt", u_s, {ux, sy^ + 6, u_w, 19}, {
 				box = .None, color = {255, 255, 255, 255}, font_size = 11, align = .Center, valign = .Middle, inset = 0,
 			})
 		}
@@ -425,14 +420,14 @@ build_refined_sidebar :: proc(
 		// Bold 14px rich label for unread/active rows (drawn BEFORE transparent .Button).
 		if use_bold && len(lbl) > 0 && c.styled_n < MAX_STYLED_TEXTS {
 			lbl_id := ID_SIDEBAR_CH_TXT_BASE + dagda.Object_Id(slot)
-			add_label(app, c, lbl_id, "sidebar.channel_bold", lbl, {text_x - 16, sy^ + 1, text_max_w + 32, 28}, {
+			add_label(app, c, lbl_id, "sidebar.channel_bold", lbl, {text_x - 16, sy^ + 2, text_max_w + 32, 28}, {
 				box = .None, color = t.text_primary, font_size = 14, align = .Left, valign = .Middle, inset = 0,
 			}, rich = true)
 			app.side.ch_bold_spans[slot][0] = {start = 0, end = len(lbl), style = {bold = true, color = t.text_primary}}
 			app.styled_texts[c.styled_n] = {id = lbl_id, spans = app.side.ch_bold_spans[slot][:]}
 			c.styled_n += 1
 
-			add_button(app, c, ID_SIDEBAR_CH_BASE + dagda.Object_Id(slot), "sidebar.channel", "", {side_x + 10, sy^, side_w - 20, 30}, {
+			add_button(app, c, ID_SIDEBAR_CH_BASE + dagda.Object_Id(slot), "sidebar.channel", "", {side_x + 8, sy^, side_w - 16, 32}, {
 				fill          = is_active ? ch_active : ch_clear,
 				hover         = ch_hover,
 				border        = ch_clear,
@@ -441,7 +436,7 @@ build_refined_sidebar :: proc(
 				font_size     = 14,
 			})
 		} else {
-			add_button(app, c, ID_SIDEBAR_CH_BASE + dagda.Object_Id(slot), "sidebar.channel", lbl, {side_x + 10, sy^, side_w - 20, 30}, {
+			add_button(app, c, ID_SIDEBAR_CH_BASE + dagda.Object_Id(slot), "sidebar.channel", lbl, {side_x + 8, sy^, side_w - 16, 32}, {
 				fill          = is_active ? ch_active : ch_clear,
 				hover         = ch_hover,
 				border        = ch_clear,
@@ -452,7 +447,7 @@ build_refined_sidebar :: proc(
 				inset         = btn_inset,
 			})
 		}
-		sy^ += 31
+		sy^ += 33
 	}
 
 	// 4. Collapsible STARRED section.
@@ -565,7 +560,7 @@ build_refined_sidebar :: proc(
 				if a.status != "active" {
 					continue
 				}
-				if app.side.agent_count >= MAX_SIDEBAR_AGENTS || sy + 30 > max_sy {
+				if app.side.agent_count >= MAX_SIDEBAR_AGENTS || sy + 32 > max_sy {
 					break
 				}
 				slot := app.side.agent_count
@@ -584,9 +579,9 @@ build_refined_sidebar :: proc(
 				_, ag_working := client.agent_live_status_locked(&app.client_state, a.id, "", now_me_ts)
 				ag_dot_col := t.amber_star if ag_paused else (t.accent_hover if ag_working else t.online_green)
 				ag_icon_col := t.text_muted if ag_paused else t.accent_hover
-				add_svg_icon(app, c, ID_SIDE_AGENT_ICON_BASE + dagda.Object_Id(slot), "sidebar.agent_icon", IMG_ICON_BOT, {side_x + 19, sy + 8, 15, 15}, ag_icon_col)
-				add_rect(app, c, ID_SIDE_AGENT_DOT_BASE + dagda.Object_Id(slot), "sidebar.agent_dot", {side_x + side_w - 25, sy + 12, 7, 7}, ag_dot_col, radius = 4)
-				add_button(app, c, ID_SIDE_AGENT_BTN_BASE + dagda.Object_Id(slot), "sidebar.agent", ag_lbl, {side_x + 10, sy, side_w - 20, 30}, {
+				add_svg_icon(app, c, ID_SIDE_AGENT_ICON_BASE + dagda.Object_Id(slot), "sidebar.agent_icon", IMG_ICON_BOT, {side_x + 19, sy + 9, 15, 15}, ag_icon_col)
+				add_rect(app, c, ID_SIDE_AGENT_DOT_BASE + dagda.Object_Id(slot), "sidebar.agent_dot", {side_x + side_w - 25, sy + 13, 7, 7}, ag_dot_col, radius = 4)
+				add_button(app, c, ID_SIDE_AGENT_BTN_BASE + dagda.Object_Id(slot), "sidebar.agent", ag_lbl, {side_x + 8, sy, side_w - 16, 32}, {
 					fill          = nav_clear,
 					hover         = nav_hover,
 					border        = nav_clear,
@@ -594,9 +589,9 @@ build_refined_sidebar :: proc(
 					corner_radius = 7,
 					font_size     = 14,
 					align         = .Left,
-					inset         = 34,
+					inset         = 36,
 				})
-				sy += 31
+				sy += 33
 			}
 			if emitted_agents == 0 && sy + 24 <= max_sy {
 				add_label(app, c, ID_SIDE_AGENTS_EMPTY_LBL, "sidebar.agents_empty", "No active agents yet", {side_x + 22, sy + 2, side_w - 36, 22}, {
