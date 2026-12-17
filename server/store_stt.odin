@@ -195,7 +195,7 @@ persist_final_transcript_locked :: proc(
 		)
 	}
 	evt := append_event_locked(s, j.workspace_id, j.channel_id, event_actor_id, "jam.transcript", tr)
-	evaluate_sync_transcript_triggers_locked(s, j, tr, evt.seq)
+	evaluate_sync_transcript_triggers_locked(s, j, tr, event_actor_id, evt.seq)
 	return evt
 }
 
@@ -340,9 +340,12 @@ store_add_jam_transcript_actor :: proc(
 	}
 
 	clean_speaker := strings.trim_space(speaker_actor_id)
+	if clean_speaker == "" {
+		clean_speaker = actor.id
+	}
 	resolved_speaker: protocol.Actor
 	has_resolved_speaker := false
-	if clean_speaker != "" && clean_speaker != actor.id {
+	if clean_speaker != actor.id {
 		if !actor_is_workspace_admin_locked(s, actor) {
 			return {}, {}, nil, false, 403, "forbidden: only workspace admins can attribute transcripts to another speaker"
 		}
@@ -355,7 +358,7 @@ store_add_jam_transcript_actor :: proc(
 		}
 		resolved_speaker = sp
 		has_resolved_speaker = true
-	} else if clean_speaker == actor.id {
+	} else {
 		resolved_speaker = actor
 		has_resolved_speaker = true
 	}
@@ -483,6 +486,84 @@ hub_broadcast_jam_transcribing :: proc(
 		return
 	}
 	hub_send_channel_frame(h, jam.workspace_id, jam.channel_id, data, member_actor_ids, restrict_members)
+}
+
+// Broadcasts an updated `jam.transcribing` frame with refreshed `listening_agent_ids` when an
+// agent's membership changes in `channel_id` while a transcribing Sync is active.
+server_broadcast_channel_sync_listening_update :: proc(
+	srv: ^Server,
+	channel_id: string,
+	target_actor_id := "",
+) {
+	if channel_id == "" {
+		return
+	}
+	hydrated: protocol.Jam
+	member_actor_ids: []string
+	restrict_members := false
+	should_broadcast := false
+	{
+		sync.mutex_lock(&srv.store.mu)
+		defer sync.mutex_unlock(&srv.store.mu)
+		if target_actor_id != "" {
+			if target, tok := srv.store.actors[target_actor_id]; !tok || target.kind != "agent" {
+				return
+			}
+		}
+		j, found := find_active_jam_in_channel_locked(&srv.store, channel_id)
+		if !found || !j.transcribing {
+			return
+		}
+		hydrated = hydrate_jam_locked(&srv.store, j, context.temp_allocator)
+		if ch, cok := srv.store.channels[j.channel_id]; cok && ch.kind != "public" {
+			restrict_members = true
+			member_actor_ids = collect_channel_member_ids_locked(&srv.store, ch.id, context.temp_allocator)
+		}
+		should_broadcast = true
+	}
+	if should_broadcast {
+		hub_broadcast_jam_transcribing(&srv.hub, hydrated, member_actor_ids, restrict_members)
+	}
+}
+
+// Broadcasts updated `jam.transcribing` frames for every channel with an active transcribing Sync
+// where `agent_actor_id` is a member (e.g., when `profile.enabled` is toggled mid-Sync).
+server_broadcast_agent_sync_listening_updates :: proc(
+	srv: ^Server,
+	agent_actor_id: string,
+) {
+	if agent_actor_id == "" {
+		return
+	}
+	Update :: struct {
+		jam:              protocol.Jam,
+		member_actor_ids: []string,
+		restrict_members: bool,
+	}
+	updates := make([dynamic]Update, 0, 4, context.temp_allocator)
+	{
+		sync.mutex_lock(&srv.store.mu)
+		defer sync.mutex_unlock(&srv.store.mu)
+		for _, j in srv.store.jams {
+			if j.status != "active" || !j.transcribing {
+				continue
+			}
+			if _, is_member := srv.store.members[member_key(j.channel_id, agent_actor_id)]; !is_member {
+				continue
+			}
+			upd := Update{
+				jam = hydrate_jam_locked(&srv.store, j, context.temp_allocator),
+			}
+			if ch, cok := srv.store.channels[j.channel_id]; cok && ch.kind != "public" {
+				upd.restrict_members = true
+				upd.member_actor_ids = collect_channel_member_ids_locked(&srv.store, ch.id, context.temp_allocator)
+			}
+			append(&updates, upd)
+		}
+	}
+	for u in updates {
+		hub_broadcast_jam_transcribing(&srv.hub, u.jam, u.member_actor_ids, u.restrict_members)
+	}
 }
 
 // Broadcasts a channel-scoped ephemeral frame strictly to channel members when the channel is private/DM.

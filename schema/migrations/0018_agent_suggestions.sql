@@ -63,6 +63,7 @@ BEGIN
         FROM pg_constraint c
         JOIN pg_class t ON t.oid = c.conrelid
         WHERE t.relname = 'agent_triggers'
+          AND pg_table_is_visible(t.oid)
           AND c.conname = 'agent_triggers_kind_check'
           AND pg_get_constraintdef(c.oid) LIKE '%channel_activity%'
     ) THEN

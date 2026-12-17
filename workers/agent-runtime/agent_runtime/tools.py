@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 from dataclasses import dataclass
 from typing import Any
 
@@ -34,6 +35,10 @@ DEFAULT_ALLOWED_TOOLS: tuple[str, ...] = (
 
 PROACTIVE_SUGGEST_BLOCKED_TOOLS: frozenset[str] = frozenset(
     {"reply_in_thread", "post_message", "create_draft", "start_jam"} | WRITE_MUTATING_TOOLS
+)
+
+SYNC_ENDED_SUGGEST_BLOCKED_TOOLS: frozenset[str] = frozenset(
+    {"start_jam"} | WRITE_MUTATING_TOOLS
 )
 
 ALL_TOOL_SPECS: dict[str, ToolSpec] = {
@@ -269,7 +274,12 @@ ALL_TOOL_SPECS: dict[str, ToolSpec] = {
 }
 
 
-def effective_allowed_tools(profile: dict[str, Any], *, proactive_mode: str = "") -> frozenset[str]:
+def effective_allowed_tools(
+    profile: dict[str, Any],
+    *,
+    proactive_mode: str = "",
+    sync_ended_suggest: bool = False,
+) -> frozenset[str]:
     """Return the effective set of allowed tool names for an agent profile.
 
     - `allowed_tools is None` (or omitted): safe default set.
@@ -277,6 +287,8 @@ def effective_allowed_tools(profile: dict[str, Any], *, proactive_mode: str = ""
     - Otherwise: explicit allowlist from profile.
     - When `proactive_mode == "suggest"`, direct reply tools are withheld and
       `create_suggestion` is enabled (unless `allowed_tools == []`).
+    - When `sync_ended_suggest=True`, mutating VisiWrite tools and `start_jam` are
+      withheld while read-only tools and draft submission stay allowed.
     """
     raw = profile.get("allowed_tools")
     if raw is None:
@@ -289,6 +301,8 @@ def effective_allowed_tools(profile: dict[str, Any], *, proactive_mode: str = ""
         allowed.difference_update(PROACTIVE_SUGGEST_BLOCKED_TOOLS)
         if had_tools:
             allowed.add("create_suggestion")
+    elif sync_ended_suggest:
+        allowed.difference_update(SYNC_ENDED_SUGGEST_BLOCKED_TOOLS)
     return frozenset(allowed)
 
 
@@ -296,6 +310,7 @@ def build_exposed_tools(
     profile: dict[str, Any],
     *,
     proactive_mode: str = "",
+    sync_ended_suggest: bool = False,
     write_enabled: bool = False,
 ) -> list[ToolSpec]:
     """Return deterministically sorted ToolSpecs filtered by `profile.allowed_tools`.
@@ -303,7 +318,11 @@ def build_exposed_tools(
     VisiWrite tools are only included when `write_enabled=True` (i.e. `AWEN_WRITE_URL` is configured).
     Deterministic ordering keeps the system+tools prefix byte-stable for prompt caching.
     """
-    allowed = effective_allowed_tools(profile, proactive_mode=proactive_mode)
+    allowed = effective_allowed_tools(
+        profile,
+        proactive_mode=proactive_mode,
+        sync_ended_suggest=sync_ended_suggest,
+    )
     specs = [
         spec
         for name, spec in ALL_TOOL_SPECS.items()
@@ -403,7 +422,14 @@ async def execute_tool_call(
             ch_id = str(inp.get("channel_id") or trigger_channel_id).strip()
             thread_root = str(inp.get("thread_root_id") or "").strip()
             raw_limit = inp.get("limit", 20)
-            limit = int(raw_limit) if isinstance(raw_limit, (int, float)) else 20
+            if (
+                isinstance(raw_limit, (int, float))
+                and not isinstance(raw_limit, bool)
+                and math.isfinite(raw_limit)
+            ):
+                limit = int(raw_limit)
+            else:
+                limit = 20
             limit = max(1, min(50, limit))
             res = await client.list_messages(agent_id, ch_id, thread_root_id=thread_root, limit=limit)
             msgs = [
@@ -425,7 +451,13 @@ async def execute_tool_call(
 
         if name == "read_sync_transcript":
             jam_id = str(inp.get("jam_id") or "").strip()
-            if not jam_id or "/" in jam_id or "\\" in jam_id or ".." in jam_id:
+            if (
+                not jam_id
+                or len(jam_id) > 128
+                or ".." in jam_id
+                or any(c in jam_id for c in ("/", "\\", "?", "#", "%"))
+                or any(ord(c) <= 0x20 or ord(c) == 0x7F or c.isspace() for c in jam_id)
+            ):
                 return ToolExecutionResult(
                     block=ToolResultBlock(
                         tool_use_id=tool_use.id,
@@ -434,7 +466,14 @@ async def execute_tool_call(
                     )
                 )
             raw_limit = inp.get("limit", 100)
-            limit = int(raw_limit) if isinstance(raw_limit, (int, float)) else 100
+            if (
+                isinstance(raw_limit, (int, float))
+                and not isinstance(raw_limit, bool)
+                and math.isfinite(raw_limit)
+            ):
+                limit = int(raw_limit)
+            else:
+                limit = 100
             limit = max(1, min(200, limit))
             raw_segs = await client.get_jam_transcripts(agent_id, jam_id)
             final_segs = [s for s in raw_segs if isinstance(s, dict) and s.get("is_final", True)]
@@ -444,11 +483,12 @@ async def execute_tool_call(
             char_budget = 20_000
             used_chars = 0
             for seg in reversed(tail):
+                speaker_label = str(seg.get("speaker_label") or "").strip()[:120]
                 text = str(seg.get("text") or "").strip()[:1000]
                 entry = {
                     "id": seg.get("id", ""),
                     "speaker_actor_id": seg.get("speaker_actor_id", ""),
-                    "speaker_label": seg.get("speaker_label", ""),
+                    "speaker_label": speaker_label,
                     "text": text,
                     "start_ms": seg.get("start_ms", 0),
                     "end_ms": seg.get("end_ms", 0),

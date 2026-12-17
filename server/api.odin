@@ -1039,6 +1039,7 @@ handle_channels_route :: proc(srv: ^Server, req: Http_Request, actor: protocol.A
 				return json_error(400, serr)
 			}
 			hub_broadcast_event(&srv.hub, evt)
+			server_broadcast_channel_sync_listening_update(srv, ch_id, b.actor_id)
 			return json_response(200, evt)
 		}
 		if req.method == "DELETE" && len(segs) == 5 {
@@ -1053,6 +1054,7 @@ handle_channels_route :: proc(srv: ^Server, req: Http_Request, actor: protocol.A
 				return json_error(status, serr)
 			}
 			hub_broadcast_event(&srv.hub, evt)
+			server_broadcast_channel_sync_listening_update(srv, ch_id, segs[4])
 			return json_response(200, evt)
 		}
 
@@ -1321,7 +1323,7 @@ handle_channels_route :: proc(srv: ^Server, req: Http_Request, actor: protocol.A
 		if req.method == "GET" {
 			jam, found, serr := store_get_active_jam(&srv.store, actor, ch_id)
 			if serr != "" {
-				return json_error(404, serr)
+				return json_error(403 if strings.has_prefix(serr, "forbidden") else 404, serr)
 			}
 			Active_Jam_Resp :: struct {
 				active: bool         `json:"active"`,
@@ -1489,7 +1491,7 @@ handle_jams_route :: proc(srv: ^Server, req: Http_Request, actor: protocol.Actor
 		if req.method == "GET" {
 			items, serr := store_list_jam_transcripts(&srv.store, actor, jam_id)
 			if serr != "" {
-				return json_error(404, serr)
+				return json_error(403 if strings.has_prefix(serr, "forbidden") else 404, serr)
 			}
 			Resp :: struct {
 				transcripts: []protocol.Jam_Transcript `json:"transcripts"`,

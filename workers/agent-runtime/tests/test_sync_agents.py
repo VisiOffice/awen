@@ -26,7 +26,13 @@ from agent_runtime.runner import (
     build_trigger_user_message,
     handle_trigger,
 )
-from agent_runtime.tools import DEFAULT_ALLOWED_TOOLS, build_exposed_tools, effective_allowed_tools
+from agent_runtime.tools import (
+    DEFAULT_ALLOWED_TOOLS,
+    build_exposed_tools,
+    effective_allowed_tools,
+    execute_tool_call,
+)
+from agent_runtime.write_tools import WRITE_MUTATING_TOOLS
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 AWEN_SERVER_BIN = REPO_ROOT / "build" / "awen-server"
@@ -221,6 +227,285 @@ def test_build_trigger_user_message_for_sync_mention_sync_ended_and_active_sync_
     )
     assert "## Live Sync Transcript (Recent)" in tm_msg
     assert "Slide 4 looks off." in tm_msg
+
+
+def test_sync_ended_suggest_withholds_mutating_write_tools_and_start_jam() -> None:
+    profile = {
+        "allowed_tools": [
+            "read_messages",
+            "read_sync_transcript",
+            "search",
+            "search_pages",
+            "read_page",
+            "page_history",
+            "edit_page",
+            "create_page",
+            "undo_page_change",
+            "start_jam",
+            "create_draft",
+            "reply_in_thread",
+        ]
+    }
+    allowed = effective_allowed_tools(profile, sync_ended_suggest=True)
+    for blocked in WRITE_MUTATING_TOOLS | {"start_jam"}:
+        assert blocked not in allowed
+    for kept in (
+        "read_messages",
+        "read_sync_transcript",
+        "search",
+        "search_pages",
+        "read_page",
+        "page_history",
+        "create_draft",
+        "reply_in_thread",
+    ):
+        assert kept in allowed
+
+    exposed_names = {
+        s.name for s in build_exposed_tools(profile, sync_ended_suggest=True, write_enabled=True)
+    }
+    assert exposed_names.isdisjoint(WRITE_MUTATING_TOOLS | {"start_jam"})
+    assert {"read_sync_transcript", "search_pages", "read_page", "page_history", "create_draft"} <= exposed_names
+
+    # Explicit empty allowlist stays empty.
+    assert effective_allowed_tools({"allowed_tools": []}, sync_ended_suggest=True) == frozenset()
+
+
+def test_build_trigger_user_message_bounds_sync_text_and_preserves_multiline_followups() -> None:
+    actors = {"act_alice": {"id": "act_alice", "handle": "alice", "display_name": "Alice"}}
+    huge_seg = "Scout " + ("A" * 10_000)
+    huge_prompt = (
+        'Live Sync "Big Sync" (jam_id=jam_big) in #general.\n'
+        'Alice addressed you aloud: "Scout ..."\n'
+        'Follow-up from Alice: "First line\nSecond continuation line"\n'
+        + ("B" * 10_000)
+    )
+    delivery = {
+        "trigger": {
+            "id": "trg_big",
+            "kind": "sync_mention",
+            "channel_id": "ch_1",
+            "jam_id": "jam_big",
+            "transcript_id": "tr_1",
+            "prompt": huge_prompt,
+        },
+        "context": {
+            "channel_id": "ch_1",
+            "channel_name": "general",
+            "channel_kind": "public",
+            "jam_id": "jam_big",
+            "jam": {"id": "jam_big", "title": "Big Sync", "status": "active"},
+            "transcript_segment": {
+                "id": "tr_1",
+                "speaker_actor_id": "act_alice",
+                "speaker_label": "Alice",
+                "text": huge_seg,
+                "start_ms": 1000,
+            },
+            "recent_transcripts": [
+                {"id": "tr_0", "speaker_label": "Alice", "text": "Earlier context line.", "start_ms": 500},
+            ],
+        },
+    }
+    msg = build_trigger_user_message(
+        delivery, recent_messages=[], thread_messages=[], actors_by_id=actors, max_context_chars=8000
+    )
+    assert len(msg) <= 8000
+    assert "Earlier context line." in msg
+    assert "Second continuation line" in msg
+    assert "listening to a live Sync" in msg
+
+
+@pytest.mark.asyncio
+async def test_read_sync_transcript_validation_url_encoding_and_limits() -> None:
+    requested_paths: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requested_paths.append(request.url.raw_path.decode("ascii"))
+        return httpx.Response(
+            200,
+            json={
+                "transcripts": [
+                    {
+                        "id": "tr_1",
+                        "speaker_actor_id": "act_alice",
+                        "speaker_label": "X" * 300,
+                        "text": "Hello Sync",
+                        "is_final": True,
+                    }
+                ]
+            },
+        )
+
+    transport = httpx.MockTransport(handler)
+    async with httpx.AsyncClient(transport=transport) as http_client:
+        client = AwenClient("http://awen.test", "secret", http_client=http_client)
+        allowed = frozenset({"read_sync_transcript"})
+
+        # Invalid jam_ids must be rejected before issuing any HTTP call.
+        for bad_id in (
+            "",
+            "jam/1",
+            "jam\\1",
+            "../jams",
+            "jam_1?foo=bar",
+            "jam_1#frag",
+            "jam_1%2F2",
+            "jam 1",
+            "jam\n1",
+            "jam\x001",
+            "j" * 129,
+        ):
+            res = await execute_tool_call(
+                client=client,
+                agent_id="agt_1",
+                workspace_id="ws_1",
+                trigger_id="trg_1",
+                trigger_channel_id="ch_1",
+                trigger_thread_root_id="",
+                send_mode="draft",
+                allowed_tools=allowed,
+                tool_use=ToolUseBlock(id="tu_bad", name="read_sync_transcript", input={"jam_id": bad_id}),
+            )
+            assert res.block.is_error
+            assert "valid jam_id" in res.block.content
+        assert requested_paths == []
+
+        # Non-finite / bool limits safely fall back to default 100, and speaker_label is capped to 120 chars.
+        for weird_limit in (True, False, float("nan"), float("inf"), float("-inf")):
+            res = await execute_tool_call(
+                client=client,
+                agent_id="agt_1",
+                workspace_id="ws_1",
+                trigger_id="trg_1",
+                trigger_channel_id="ch_1",
+                trigger_thread_root_id="",
+                send_mode="draft",
+                allowed_tools=allowed,
+                tool_use=ToolUseBlock(
+                    id="tu_ok",
+                    name="read_sync_transcript",
+                    input={"jam_id": "jam_abc:1", "limit": weird_limit},
+                ),
+            )
+            assert not res.block.is_error
+            parsed = json.loads(res.block.content)
+            assert len(parsed["transcripts"]) == 1
+            assert len(parsed["transcripts"][0]["speaker_label"]) == 120
+
+        # Confirm AwenClient.get_jam_transcripts URL-encodes jam_id.
+        assert requested_paths[0] == "/v1/jams/jam_abc%3A1/transcripts"
+
+
+@pytest.mark.asyncio
+async def test_sync_ended_suggest_blocks_mutating_tools_in_runner_e2e(awen_server: RunningAwenServer) -> None:
+    """In suggest mode on sync_ended, runner withholds mutating VisiWrite tools and start_jam,
+    rejects them if the model emits them anyway, and submits the summary strictly as a draft."""
+    base = awen_server.base_url
+    async with httpx.AsyncClient() as http:
+        boot = (
+            await http.post(
+                f"{base}/v1/auth/bootstrap",
+                json={"slug": "sync-sug-blk", "workspace_name": "Sync Sug Blk", "handle": "alice", "display_name": "Alice"},
+            )
+        ).json()
+        ws_id = boot["workspace"]["id"]
+        ch_id = boot["default_channel"]["id"]
+        alice_id = boot["actor"]["id"]
+        alice_tok = boot["token"]
+
+        ag = (
+            await http.post(
+                f"{base}/v1/workspaces/{ws_id}/agents",
+                headers={"Authorization": f"Bearer {alice_tok}"},
+                json={
+                    "handle": "sugguard",
+                    "display_name": "SugGuard",
+                    "model": "fake/sug-guard",
+                    "autonomy": "suggest",
+                    "send_mode": "direct",
+                    "runtime": "hosted",
+                    "allowed_tools": [
+                        "read_sync_transcript",
+                        "read_page",
+                        "edit_page",
+                        "create_page",
+                        "undo_page_change",
+                        "start_jam",
+                        "create_draft",
+                    ],
+                },
+            )
+        ).json()
+        ag_id = ag["actor"]["id"]
+        rm = await http.post(
+            f"{base}/v1/channels/{ch_id}/members",
+            headers={"Authorization": f"Bearer {alice_tok}"},
+            json={"actor_id": ag_id, "role": "member"},
+        )
+        assert rm.status_code == 200
+
+        jam = (
+            await http.post(
+                f"{base}/v1/channels/{ch_id}/jams",
+                headers={"Authorization": f"Bearer {alice_tok}"},
+                json={"title": "Suggest Guard Sync"},
+            )
+        ).json()["jam"]
+        await http.post(
+            f"{base}/v1/jams/{jam['id']}/transcripts",
+            headers={"Authorization": f"Bearer {RUNTIME_SECRET}"},
+            json={"speaker_actor_id": alice_id, "text": "Decision: keep roadmap unchanged.", "is_final": True},
+        )
+        await http.post(
+            f"{base}/v1/jams/{jam['id']}/end",
+            headers={"Authorization": f"Bearer {alice_tok}"},
+            json={},
+        )
+
+        seen_tool_names: list[set[str]] = []
+
+        def turn1(call: dict[str, Any]) -> Any:
+            seen_tool_names.append({t.name for t in call["tools"]})
+            return make_thinking_tool_use_response(
+                [
+                    ToolUseBlock(id="tu_edit", name="edit_page", input={"page_id": "pg_1", "body": "hack"}),
+                    ToolUseBlock(id="tu_jam", name="start_jam", input={"channel_id": ch_id}),
+                ]
+            )
+
+        def turn2(call: dict[str, Any]) -> Any:
+            return make_text_response("Sync Summary Draft: keep roadmap unchanged.")
+
+        fake = FakeProvider(scripts={"sug-guard": [turn1, turn2]})
+        cfg = RuntimeConfig(
+            awen_url=base,
+            runtime_secret=RUNTIME_SECRET,
+            default_model="fake/sug-guard",
+            write_url="http://write.example.test",
+        )
+        providers = ProviderRegistry(cfg, overrides={"fake": fake})
+
+        async with AwenClient(base, RUNTIME_SECRET) as client:
+            delivery = await client.poll_trigger(ag_id, wait_secs=0)
+            assert delivery["trigger"]["kind"] == "sync_ended"
+            turn = await handle_trigger(
+                client=client,
+                providers=providers,
+                config=cfg,
+                actor=ag["actor"],
+                delivery=delivery,
+            )
+            assert turn.outcome == "done"
+            assert turn.send_mode == "draft"
+            assert turn.created_draft_id and not turn.posted_message_id
+            assert "edit_page" in turn.rejected_tools
+            assert "start_jam" in turn.rejected_tools
+            assert seen_tool_names
+            assert seen_tool_names[0].isdisjoint(WRITE_MUTATING_TOOLS | {"start_jam"})
+            assert "read_sync_transcript" in seen_tool_names[0]
+            assert "read_page" in seen_tool_names[0]
+            assert "create_draft" in seen_tool_names[0]
 
 
 # --- End-to-end tests against real build/awen-server ---

@@ -208,9 +208,8 @@ mark_proactive_messages_locked :: proc(s: ^Store) {
 	for rec in s.agent_proactive_posts {
 		switch rec.kind {
 		case "message":
-			if m, ok := s.messages[rec.target_id]; ok {
+			if m, ok := &s.messages[rec.target_id]; ok {
 				m.proactive = true
-				s.messages[rec.target_id] = m
 			}
 		case "draft":
 			draft_ids[rec.target_id] = true
@@ -219,11 +218,9 @@ mark_proactive_messages_locked :: proc(s: ^Store) {
 	if len(draft_ids) == 0 {
 		return
 	}
-	for id, m in s.messages {
+	for _, &m in s.messages {
 		if ap, ok := m.approval.?; ok && draft_ids[ap.draft_id] {
-			mm := m
-			mm.proactive = true
-			s.messages[id] = mm
+			m.proactive = true
 		}
 	}
 }
@@ -330,6 +327,21 @@ agent_claimed_proactive_kind_locked :: proc(s: ^Store, agent_actor_id, channel_i
 	return ""
 }
 
+// Returns true if the agent currently has at least one claimed trigger of `kind` in `channel_id`.
+// Caller holds `s.mu`.
+agent_has_claimed_trigger_kind_locked :: proc(s: ^Store, agent_actor_id, channel_id, kind: string) -> bool {
+	for tid in s.agent_trigger_order {
+		tr, ok := s.agent_triggers[tid]
+		if !ok || tr.agent_actor_id != agent_actor_id || tr.channel_id != channel_id || tr.state != "claimed" {
+			continue
+		}
+		if tr.kind == kind {
+			return true
+		}
+	}
+	return false
+}
+
 // Returns true if the agent currently has only proactive claimed triggers in `channel_id`.
 // Caller holds `s.mu`.
 agent_has_only_proactive_claimed_trigger_locked :: proc(s: ^Store, agent_actor_id, channel_id: string) -> bool {
@@ -367,7 +379,7 @@ check_proactive_post_allowed_locked :: proc(
 		return true, "forbidden: agent autonomy is on_request for this channel"
 	}
 	if eff == "suggest" {
-		if claimed_kind == "sync_ended" {
+		if agent_has_claimed_trigger_kind_locked(s, actor.id, channel_id, "sync_ended") {
 			if !for_draft {
 				return true, "forbidden: agent autonomy is suggest for this channel; create a draft instead"
 			}

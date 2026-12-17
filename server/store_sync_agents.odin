@@ -1,6 +1,7 @@
 package server
 
 import "core:fmt"
+import "core:mem"
 import "core:slice"
 import "core:strings"
 import "core:unicode"
@@ -19,14 +20,19 @@ import "awen:protocol"
 
 DEFAULT_SYNC_MENTION_DEDUPE_SECS :: i64(15)
 DEFAULT_SYNC_MENTION_FOLD_SECS :: i64(3)
+MAX_SYNC_MENTION_FOLD_SEGMENTS :: 10
+MAX_SYNC_MENTION_PROMPT_BYTES :: 4096
 SYNC_CONTEXT_WINDOW_SECS :: i64(120)
 SYNC_CONTEXT_MAX_SEGMENTS :: 30
 
 Sync_Mention_Window :: struct {
-	trigger_id:       string,
-	speaker_actor_id: string,
+	key:              string, // heap-allocated map key
+	jam_id:           string, // heap-allocated Sync ID
+	trigger_id:       string, // heap-allocated trigger ID
+	speaker_actor_id: string, // heap-allocated speaker actor ID
 	created_at:       i64,
 	last_segment_at:  i64,
+	folded_count:     int,
 }
 
 init_sync_agents_store :: proc(s: ^Store) {
@@ -35,7 +41,45 @@ init_sync_agents_store :: proc(s: ^Store) {
 	s.sync_mention_fold_secs = DEFAULT_SYNC_MENTION_FOLD_SECS
 }
 
+@(private)
+free_sync_mention_window :: proc(win: Sync_Mention_Window, allocator: mem.Allocator) {
+	delete(win.key, allocator)
+	delete(win.jam_id, allocator)
+	delete(win.trigger_id, allocator)
+	delete(win.speaker_actor_id, allocator)
+}
+
+@(private)
+delete_sync_mention_window_locked :: proc(s: ^Store, key: string) {
+	win, ok := s.sync_mention_windows[key]
+	if !ok {
+		return
+	}
+	delete_key(&s.sync_mention_windows, key)
+	free_sync_mention_window(win, s.sync_mention_windows.allocator)
+}
+
+// Removes and frees all `sync_mention_windows` entries associated with `jam_id`. Caller holds `s.mu`.
+prune_sync_mention_windows_for_jam_locked :: proc(s: ^Store, jam_id: string) {
+	if jam_id == "" {
+		return
+	}
+	keys := make([dynamic]string, 0, 4, context.temp_allocator)
+	for k, win in s.sync_mention_windows {
+		if win.jam_id == jam_id {
+			append(&keys, k)
+		}
+	}
+	for k in keys {
+		delete_sync_mention_window_locked(s, k)
+	}
+}
+
 destroy_sync_agents_store :: proc(s: ^Store) {
+	alloc := s.sync_mention_windows.allocator
+	for _, win in s.sync_mention_windows {
+		free_sync_mention_window(win, alloc)
+	}
 	delete(s.sync_mention_windows)
 }
 
@@ -394,17 +438,54 @@ recent_sync_mention_exists_locked :: proc(
 	return false
 }
 
+@(private)
+sanitize_single_line_text :: proc(raw: string, allocator := context.temp_allocator) -> string {
+	trimmed := strings.trim_space(raw)
+	if trimmed == "" {
+		return ""
+	}
+	b := strings.builder_make(0, len(trimmed), allocator)
+	for i := 0; i < len(trimmed); i += 1 {
+		ch := trimmed[i]
+		if ch == '\r' || ch == '\n' {
+			strings.write_byte(&b, ' ')
+		} else {
+			strings.write_byte(&b, ch)
+		}
+	}
+	return strings.to_string(b)
+}
+
+// Returns a UTF-8 safe prefix of `s` that fits within `max_bytes` bytes.
+@(private)
+truncate_utf8_bytes :: proc(s: string, max_bytes: int) -> string {
+	if max_bytes <= 0 {
+		return ""
+	}
+	if len(s) <= max_bytes {
+		return s
+	}
+	end := max_bytes
+	for end > 0 && (s[end] & 0xC0) == 0x80 {
+		end -= 1
+	}
+	return s[:end]
+}
+
 // Folds a follow-up final segment from the same speaker within `fold_secs` into an existing
-// still-pending `sync_mention` trigger for `(agent_actor_id, jam.id)`. Caller holds `s.mu`.
+// still-pending `sync_mention` trigger for `(agent_actor_id, jam.id)`. Bounded by folded segment
+// count, total elapsed dedupe window, and UTF-8 safe prompt byte limit. Caller holds `s.mu`.
 @(private)
 try_fold_sync_mention_followup_locked :: proc(
 	s: ^Store,
 	agent_actor_id: string,
 	j: protocol.Jam,
 	tr: protocol.Jam_Transcript,
+	effective_speaker_id: string,
 	fold_secs: i64,
+	dedupe_secs: i64,
 ) -> bool {
-	if fold_secs <= 0 || tr.speaker_actor_id == "" {
+	if fold_secs <= 0 || effective_speaker_id == "" {
 		return false
 	}
 	wk := sync_agent_jam_key(agent_actor_id, j.id, context.temp_allocator)
@@ -412,27 +493,53 @@ try_fold_sync_mention_followup_locked :: proc(
 	if !ok {
 		return false
 	}
-	if win.speaker_actor_id == "" || win.speaker_actor_id != tr.speaker_actor_id {
+	if win.speaker_actor_id == "" || win.speaker_actor_id != effective_speaker_id {
+		return false
+	}
+	if win.folded_count >= MAX_SYNC_MENTION_FOLD_SEGMENTS {
 		return false
 	}
 	if tr.created_at - win.last_segment_at > fold_secs || tr.created_at < win.last_segment_at {
+		return false
+	}
+	if dedupe_secs > 0 && tr.created_at - win.created_at > dedupe_secs {
 		return false
 	}
 	existing, tok := s.agent_triggers[win.trigger_id]
 	if !tok || existing.kind != "sync_mention" || existing.state != "pending" || existing.jam_id != j.id {
 		return false
 	}
+	if len(existing.prompt) >= MAX_SYNC_MENTION_PROMPT_BYTES {
+		return false
+	}
 
-	folded_prompt := fmt.aprintf(
-		"%s\nFollow-up from %s: \"%s\"",
-		existing.prompt,
-		tr.speaker_label,
-		strings.trim_space(tr.text),
-	)
+	clean_label := sanitize_single_line_text(tr.speaker_label, context.temp_allocator)
+	clean_text := sanitize_single_line_text(tr.text, context.temp_allocator)
+	if clean_text == "" {
+		return false
+	}
+
+	prefix := fmt.tprintf("\nFollow-up from %s: \"", clean_label)
+	suffix := `"`
+	remaining := MAX_SYNC_MENTION_PROMPT_BYTES - len(existing.prompt) - len(prefix) - len(suffix)
+	if remaining <= 0 {
+		return false
+	}
+	bounded_text := clean_text
+	if len(bounded_text) > remaining {
+		if remaining > 3 {
+			bounded_text = fmt.tprintf("%s...", truncate_utf8_bytes(bounded_text, remaining - 3))
+		} else {
+			bounded_text = truncate_utf8_bytes(bounded_text, remaining)
+		}
+	}
+
+	folded_prompt := fmt.aprintf("%s%s%s%s", existing.prompt, prefix, bounded_text, suffix)
 	existing.prompt = folded_prompt
 	s.agent_triggers[win.trigger_id] = existing
 
 	win.last_segment_at = tr.created_at
+	win.folded_count += 1
 	s.sync_mention_windows[wk] = win
 
 	if s.pg != nil {
@@ -451,6 +558,7 @@ evaluate_sync_transcript_triggers_locked :: proc(
 	s: ^Store,
 	j: protocol.Jam,
 	tr: protocol.Jam_Transcript,
+	event_actor_id: string,
 	source_seq: i64,
 ) {
 	if !tr.is_final || strings.trim_space(tr.text) == "" {
@@ -475,16 +583,17 @@ evaluate_sync_transcript_triggers_locked :: proc(
 	}
 	slice.sort(candidate_ids[:])
 
+	effective_speaker_id := tr.speaker_actor_id if tr.speaker_actor_id != "" else event_actor_id
 	dedupe_secs := effective_sync_mention_dedupe_secs_locked(s)
 	fold_secs := effective_sync_mention_fold_secs_locked(s)
-	hop_count := compute_sync_transcript_hop_count_locked(s, j, tr.speaker_actor_id)
+	hop_count := compute_sync_transcript_hop_count_locked(s, j, effective_speaker_id)
 
 	for ag_id in candidate_ids {
 		ag := s.actors[ag_id]
 
 		// First: fold immediate follow-up final segments from the same speaker into a still-pending
 		// `sync_mention` trigger (even if the follow-up doesn't repeat the agent's name).
-		if try_fold_sync_mention_followup_locked(s, ag.id, j, tr, fold_secs) {
+		if try_fold_sync_mention_followup_locked(s, ag.id, j, tr, effective_speaker_id, fold_secs, dedupe_secs) {
 			continue
 		}
 
@@ -508,19 +617,25 @@ evaluate_sync_transcript_triggers_locked :: proc(
 			"",
 			source_seq,
 			hop_count,
-			author_id     = tr.speaker_actor_id,
+			author_id     = effective_speaker_id,
 			prompt        = prompt,
 			now_override  = tr.created_at,
 			jam_id        = j.id,
 			transcript_id = tr.id,
 		)
 		if created && created_tr.state != "dropped" {
-			owned_wk := sync_agent_jam_key(ag.id, j.id, context.allocator)
+			wk_lookup := sync_agent_jam_key(ag.id, j.id, context.temp_allocator)
+			delete_sync_mention_window_locked(s, wk_lookup)
+			win_alloc := s.sync_mention_windows.allocator
+			owned_wk := sync_agent_jam_key(ag.id, j.id, win_alloc)
 			s.sync_mention_windows[owned_wk] = Sync_Mention_Window{
-				trigger_id       = created_tr.id,
-				speaker_actor_id = strings.clone(tr.speaker_actor_id),
+				key              = owned_wk,
+				jam_id           = strings.clone(j.id, win_alloc),
+				trigger_id       = strings.clone(created_tr.id, win_alloc),
+				speaker_actor_id = strings.clone(effective_speaker_id, win_alloc),
 				created_at       = created_tr.created_at,
 				last_segment_at  = tr.created_at,
+				folded_count     = 0,
 			}
 		}
 	}

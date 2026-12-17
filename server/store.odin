@@ -1796,7 +1796,15 @@ store_get_active_jam :: proc(
 	defer sync.mutex_unlock(&s.mu)
 
 	ch, ok := s.channels[channel_id]
-	if !ok || !can_access_channel_locked(s, actor, ch) {
+	if !ok || ch.workspace_id != actor.workspace_id {
+		return {}, false, "channel not found"
+	}
+	// Channel membership is the permission boundary for agents (#51).
+	if actor.kind == "agent" {
+		if _, is_member := s.members[member_key(ch.id, actor.id)]; !is_member {
+			return {}, false, "forbidden: agent is not a member of channel"
+		}
+	} else if !can_access_channel_locked(s, actor, ch) {
 		return {}, false, "channel not found"
 	}
 	for _, existing in s.jams {
@@ -1883,6 +1891,7 @@ store_end_jam_by_room :: proc(s: ^Store, livekit_room: string) -> (jam: protocol
 			}
 			hydrated := hydrate_jam_locked(s, updated)
 			evt = append_event_locked(s, updated.workspace_id, updated.channel_id, updated.started_by, "jam.ended", hydrated)
+			prune_sync_mention_windows_for_jam_locked(s, updated.id)
 			evaluate_sync_ended_triggers_locked(s, updated, evt.seq)
 			return hydrated, evt, true
 		}
@@ -1941,6 +1950,7 @@ store_end_jam :: proc(
 
 	hydrated := hydrate_jam_locked(s, j)
 	evt = append_event_locked(s, j.workspace_id, j.channel_id, actor.id, "jam.ended", hydrated)
+	prune_sync_mention_windows_for_jam_locked(s, j.id)
 	if was_active {
 		evaluate_sync_ended_triggers_locked(s, j, evt.seq)
 	}
@@ -1964,7 +1974,15 @@ store_list_jam_transcripts :: proc(
 		return nil, "jam not found"
 	}
 	ch, cok := s.channels[j.channel_id]
-	if !cok || !can_access_channel_locked(s, actor, ch) {
+	if !cok || ch.workspace_id != actor.workspace_id {
+		return nil, "jam not found"
+	}
+	// Channel membership is the permission boundary for agents (#51).
+	if actor.kind == "agent" {
+		if _, is_member := s.members[member_key(ch.id, actor.id)]; !is_member {
+			return nil, "forbidden: agent is not a member of channel"
+		}
+	} else if !can_access_channel_locked(s, actor, ch) {
 		return nil, "jam not found"
 	}
 

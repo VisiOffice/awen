@@ -556,6 +556,38 @@ store_derive_write_token_context :: proc(
 	// Scheduled variant: automation_run, channel_activity, and sync_ended (no single asking human).
 	// Sends NO sub and NO personal; channels is scoped strictly to the trigger's non-DM, non-archived channel.
 	if tr.kind == "automation_run" || tr.kind == "channel_activity" || tr.kind == "sync_ended" {
+		if clean_scope == "wiki:write" && (tr.kind == "sync_ended" || tr.kind == "channel_activity") {
+			eff_autonomy := agent_effective_autonomy_locked(s, agent.id, trigger_ch.id)
+			if eff_autonomy == "suggest" {
+				detail := fmt.tprintf(
+					"Refused VisiWrite token: channel autonomy is suggest for %s trigger (scope=%s)",
+					tr.kind,
+					clean_scope,
+				)
+				_ = record_audit_log_locked(s, agent.workspace_id, agent.id, "agent.write_token_refused", accounts_agent_id, detail)
+				return {}, Write_Token_Error{
+					http_status  = 403,
+					code         = "autonomy_suggest_read_only",
+					message      = "forbidden: agent autonomy is suggest for this channel; wiki:write is not permitted",
+					admin_notice = false,
+				}
+			}
+			if eff_autonomy != "act" {
+				detail := fmt.tprintf(
+					"Refused VisiWrite token: channel autonomy is %s for %s trigger (scope=%s)",
+					eff_autonomy,
+					tr.kind,
+					clean_scope,
+				)
+				_ = record_audit_log_locked(s, agent.workspace_id, agent.id, "agent.write_token_refused", accounts_agent_id, detail)
+				return {}, Write_Token_Error{
+					http_status  = 403,
+					code         = "tool_not_allowed",
+					message      = fmt.aprintf("forbidden: agent autonomy is %s for this channel; wiki:write is not permitted", eff_autonomy, allocator = allocator),
+					admin_notice = false,
+				}
+			}
+		}
 		ch_list := make([dynamic]string, 0, 1, allocator)
 		if trigger_ch.archived_at == 0 && (trigger_ch.kind == "public" || trigger_ch.kind == "private") {
 			append(&ch_list, strings.clone(trigger_ch.id, allocator))
@@ -620,7 +652,10 @@ store_derive_write_token_context :: proc(
 			}
 		}
 		seg, seg_ok := find_sync_transcript_by_id_locked(s, tr.transcript_id)
-		if !seg_ok || seg.speaker_actor_id == "" {
+		if !seg_ok || seg.speaker_actor_id == "" ||
+		   seg.workspace_id != agent.workspace_id ||
+		   seg.channel_id != trigger_ch.id ||
+		   (tr.jam_id != "" && seg.jam_id != tr.jam_id) {
 			return {}, Write_Token_Error{
 				http_status = 404,
 				code        = "trigger_transcript_not_found",

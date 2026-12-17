@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 
@@ -325,9 +326,10 @@ class AwenClient:
         )
 
     async def get_jam_transcripts(self, agent_id: str, jam_id: str) -> list[dict[str, Any]]:
+        encoded_jam_id = quote(jam_id, safe="")
         data = await self._request(
             "GET",
-            f"/v1/jams/{jam_id}/transcripts",
+            f"/v1/jams/{encoded_jam_id}/transcripts",
             act_as=agent_id,
         )
         return list(data.get("transcripts") or [])

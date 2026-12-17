@@ -193,6 +193,35 @@ def _format_transcript_line(seg: dict[str, Any]) -> str:
     return f"{speaker}: {text}"
 
 
+MAX_TRIGGER_TEXT_CHARS = 4000
+
+
+def _truncate_text(text: str, max_chars: int = MAX_TRIGGER_TEXT_CHARS) -> str:
+    if max_chars <= 0:
+        return ""
+    if len(text) <= max_chars:
+        return text
+    if max_chars <= 3:
+        return text[:max_chars]
+    return text[: max_chars - 3] + "..."
+
+
+def _extract_sync_followups(prompt_text: str) -> list[str]:
+    """Extract folded follow-up lines (preserving any multiline continuations) from `prompt_text`."""
+    if not prompt_text:
+        return []
+    marker = "Follow-up from "
+    lines = prompt_text.splitlines()
+    start_idx: int | None = None
+    for idx, line in enumerate(lines):
+        if line.startswith(marker):
+            start_idx = idx
+            break
+    if start_idx is None:
+        return []
+    return [line for line in lines[start_idx:] if line.strip()]
+
+
 def _truncate_lines_tail(lines: list[str], max_chars: int) -> list[str]:
     """Keep the most recent lines fitting within `max_chars`."""
     if max_chars <= 0 or not lines:
@@ -232,7 +261,8 @@ def build_trigger_user_message(
     thread_root_id = str(ctx.get("thread_root_id") or trigger.get("thread_root_id") or "")
     trig_msg = ctx.get("message") if isinstance(ctx.get("message"), dict) else None
     trig_author = ctx.get("author") if isinstance(ctx.get("author"), dict) else None
-    prompt_text = str(ctx.get("prompt") or trigger.get("prompt") or "").strip()
+    raw_prompt_text = str(ctx.get("prompt") or trigger.get("prompt") or "").strip()
+    prompt_text = _truncate_text(raw_prompt_text, MAX_TRIGGER_TEXT_CHARS)
     activity_msgs = ctx.get("messages") if isinstance(ctx.get("messages"), list) else []
     effective_autonomy = str(ctx.get("effective_autonomy") or "").strip()
     jam_id = str(ctx.get("jam_id") or trigger.get("jam_id") or "").strip()
@@ -278,15 +308,19 @@ def build_trigger_user_message(
             speaker_label = str(
                 transcript_seg.get("speaker_label")
                 or _format_actor_label(str(transcript_seg.get("speaker_actor_id") or ""), actors_by_id)
-            )
+            )[:120]
             trigger_section_lines.append(
                 f"From: {speaker_label} (segment_id={transcript_seg.get('id', '')})"
             )
-            trigger_section_lines.append(str(transcript_seg.get("text") or "").strip())
-            # Include any folded follow-up lines appended to prompt_text by the server.
-            for line in prompt_text.splitlines():
-                if line.startswith("Follow-up from "):
-                    trigger_section_lines.append(line)
+            followup_lines = _extract_sync_followups(raw_prompt_text)
+            seg_budget = MAX_TRIGGER_TEXT_CHARS // 2 if followup_lines else MAX_TRIGGER_TEXT_CHARS
+            seg_text = _truncate_text(str(transcript_seg.get("text") or "").strip(), seg_budget)
+            trigger_section_lines.append(seg_text)
+            if followup_lines:
+                followup_budget = max(0, MAX_TRIGGER_TEXT_CHARS - len(seg_text))
+                followup_block = _truncate_text("\n".join(followup_lines), followup_budget)
+                if followup_block:
+                    trigger_section_lines.append(followup_block)
         elif prompt_text:
             trigger_section_lines.append(prompt_text)
     elif kind == "sync_ended":
@@ -605,6 +639,7 @@ async def handle_trigger(
     counts_toward_noise_budget = is_proactive_trigger or is_sync_ended
     effective_send_mode = send_mode
     proactive_mode = ""
+    sync_ended_suggest = False
     set_thinking_status = False
     owns_write_client = False
     if write_client is None and config.write_url:
@@ -644,9 +679,11 @@ async def handle_trigger(
             if is_proactive_trigger:
                 proactive_mode = eff_autonomy
             elif is_sync_ended and eff_autonomy == "suggest":
-                # In 'suggest' autonomy, Sync summaries are always submitted as drafts for human approval.
+                # In 'suggest' autonomy, Sync summaries are always submitted as drafts for human approval,
+                # and mutating VisiWrite tools plus start_jam are withheld.
                 effective_send_mode = "draft"
                 result.send_mode = effective_send_mode
+                sync_ended_suggest = True
             if isinstance(ctx, dict) and not ctx.get("effective_autonomy"):
                 ctx = {**ctx, "effective_autonomy": eff_autonomy}
                 delivery = {**delivery, "context": ctx}
@@ -748,8 +785,17 @@ async def handle_trigger(
         # Byte-stable system prompt & deterministic filtered tool list per agent.
         write_enabled = write_client is not None
         system_prompt = build_system_prompt(actor, profile, write_enabled=write_enabled)
-        allowed = effective_allowed_tools(profile, proactive_mode=proactive_mode)
-        exposed_tools = build_exposed_tools(profile, proactive_mode=proactive_mode, write_enabled=write_enabled)
+        allowed = effective_allowed_tools(
+            profile,
+            proactive_mode=proactive_mode,
+            sync_ended_suggest=sync_ended_suggest,
+        )
+        exposed_tools = build_exposed_tools(
+            profile,
+            proactive_mode=proactive_mode,
+            sync_ended_suggest=sync_ended_suggest,
+            write_enabled=write_enabled,
+        )
         trigger_sources = (
             build_trigger_sources(
                 delivery,
