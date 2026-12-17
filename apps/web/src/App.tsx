@@ -11,6 +11,8 @@ import {
 } from "react";
 import {
   Activity,
+  ArrowDown,
+  AtSign,
   Bell,
   BellOff,
   Bookmark,
@@ -18,6 +20,7 @@ import {
   Check,
   CheckCircle2,
   ChevronDown,
+  ChevronRight,
   ExternalLink,
   FileText,
   Hash,
@@ -39,6 +42,7 @@ import {
   Send,
   Settings,
   Shield,
+  Slash,
   Smile,
   SmilePlus,
   Star,
@@ -49,6 +53,7 @@ import {
 } from "lucide-react";
 import { ActivityView } from "./components/ActivityView";
 import { AdminModal } from "./components/AdminModal";
+import { ActorAvatar, avatarColorForName, formatInitials } from "./components/Avatar";
 import { AgentDraftCard } from "./components/AgentDraftCard";
 import { AgentProfileCard } from "./components/AgentProfileCard";
 import { AgentSettingsModal } from "./components/AgentSettingsModal";
@@ -73,7 +78,7 @@ import { JamPanel } from "./components/JamPanel";
 import { LaterView } from "./components/LaterView";
 import { MarkdownBody, renderEmojiGlyph } from "./components/MarkdownBody";
 import { MessageActionPill } from "./components/MessageActionPill";
-import { MessageTimestamp, isSameLocalDay } from "./components/MessageTimestamp";
+import { MessageTimestamp, formatDateDivider, isSameLocalDay } from "./components/MessageTimestamp";
 import {
   AddMemberModal,
   CreateChannelModal,
@@ -389,6 +394,11 @@ export function App() {
     message: string;
     action?: { label: string; onClick: () => void };
   } | null>(null);
+  const [collapsedSections, setCollapsedSections] = useState<Record<string, boolean>>({});
+  const [showJumpLatest, setShowJumpLatest] = useState(false);
+  const toggleSidebarSection = useCallback((key: string) => {
+    setCollapsedSections((prev) => ({ ...prev, [key]: !prev[key] }));
+  }, []);
   const copyToastTimerRef = useRef<number | null>(null);
 
   const socketRef = useRef<AwenSocket | null>(null);
@@ -675,6 +685,7 @@ export function App() {
     setUploadError("");
     setShowNotifMenu(false);
     setOpenMoreMsgId(null);
+    setShowJumpLatest(false);
     setEmojiTarget((cur) => (cur?.kind === "composer" ? null : cur));
     setDrafts((prev) => pruneBlankDrafts(prev));
     const restored = activeChannelId ? getDraftText(draftsRef.current, channelDraftKey(activeChannelId)) : "";
@@ -2113,9 +2124,19 @@ export function App() {
     [api],
   );
 
+  useLayoutEffect(() => {
+    const el = composerInputRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(Math.max(el.scrollHeight, 38), 180)}px`;
+  }, [draft, activeChannelId]);
+
   const handleMessagesScroll = useCallback(() => {
     const el = messagesScrollRef.current;
-    if (!el || !activeChannelId || loadingOlderRef.current) return;
+    if (!el || !activeChannelId) return;
+    const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    setShowJumpLatest(distFromBottom > 260);
+    if (loadingOlderRef.current) return;
     if (!hasMoreByChannelRef.current[activeChannelId]) return;
     if (el.scrollTop < 120) {
       void loadOlderMessages(activeChannelId);
@@ -3723,7 +3744,15 @@ export function App() {
           }}
         >
           <span className="dm-icon-wrap" title={isGroupDm ? `Group DM · ${dmDotTitle}` : dmDotTitle}>
-            {isGroupDm ? <Users size={14} /> : <MessageCircle size={14} />}
+            {isGroupDm ? (
+              <Users size={14} />
+            ) : (
+              <ActorAvatar
+                name={singlePeer?.display_name ?? ch.name}
+                isAgent={singlePeer?.kind === "agent"}
+                size="xs"
+              />
+            )}
             <span className={`presence-dot sm ${dmDotClass}`} />
           </span>
           <span className="nav-label">{ch.name}</span>
@@ -3983,7 +4012,15 @@ export function App() {
           )}
 
           <div className="section-header" style={{ marginTop: starredChannels.length > 0 ? 10 : 8 }}>
-            <span>Channels</span>
+            <button
+              type="button"
+              className="section-toggle-btn"
+              aria-expanded={!collapsedSections.channels}
+              onClick={() => toggleSidebarSection("channels")}
+            >
+              {collapsedSections.channels ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
+              <span>Channels</span>
+            </button>
             <button
               type="button"
               className="icon-btn"
@@ -3996,10 +4033,18 @@ export function App() {
               <Plus size={14} />
             </button>
           </div>
-          {roomChannels.map((ch) => renderSidebarChannel(ch))}
+          {!collapsedSections.channels && roomChannels.map((ch) => renderSidebarChannel(ch))}
 
           <div className="section-header" style={{ marginTop: 10 }}>
-            <span>Direct Messages</span>
+            <button
+              type="button"
+              className="section-toggle-btn"
+              aria-expanded={!collapsedSections.dms}
+              onClick={() => toggleSidebarSection("dms")}
+            >
+              {collapsedSections.dms ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
+              <span>Direct Messages</span>
+            </button>
             <button
               type="button"
               className="icon-btn"
@@ -4012,16 +4057,18 @@ export function App() {
               <Plus size={14} />
             </button>
           </div>
-          {allDmChannels.length === 0 ? (
-            <div style={{ padding: "4px 8px", fontSize: 12, color: "var(--text-muted)" }}>
-              No DMs yet — click + to start a DM or Group DM.
-            </div>
-          ) : (
-            dmChannels.map((ch) => renderSidebarChannel(ch))
-          )}
+          {!collapsedSections.dms && dmChannels.map((ch) => renderSidebarChannel(ch))}
 
           <div className="section-header" style={{ marginTop: 10 }}>
-            <span>AI Agents ({agents.length})</span>
+            <button
+              type="button"
+              className="section-toggle-btn"
+              aria-expanded={!collapsedSections.agents}
+              onClick={() => toggleSidebarSection("agents")}
+            >
+              {collapsedSections.agents ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
+              <span>AI Agents{agents.length > 0 ? ` (${agents.length})` : ""}</span>
+            </button>
             {me?.kind === "human" && (
               <button
                 type="button"
@@ -4036,12 +4083,7 @@ export function App() {
               </button>
             )}
           </div>
-          {agents.length === 0 ? (
-            <div style={{ padding: "4px 8px", fontSize: 12, color: "var(--text-muted)" }}>
-              No agents yet — click + to spawn one.
-            </div>
-          ) : (
-            agents.map((a) => {
+          {!collapsedSections.agents && agents.map((a) => {
               const isOnline = onlineActorIds.has(a.id);
               const profile = agentProfilesById[a.id];
               const isRevoked = a.status === "revoked";
@@ -4131,11 +4173,18 @@ export function App() {
                   )}
                 </div>
               );
-            })
-          )}
+            })}
 
           <div className="section-header" style={{ marginTop: 10 }}>
-            <span>People ({humans.length})</span>
+            <button
+              type="button"
+              className="section-toggle-btn"
+              aria-expanded={!collapsedSections.people}
+              onClick={() => toggleSidebarSection("people")}
+            >
+              {collapsedSections.people ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
+              <span>People ({humans.length})</span>
+            </button>
             {authProbe?.visiofficeOrgs && accountsAdminUrl && (
               <a
                 href={accountsAdminUrl}
@@ -4148,7 +4197,7 @@ export function App() {
               </a>
             )}
           </div>
-          {humans.map((h) => {
+          {!collapsedSections.people && humans.map((h) => {
             const isOnline = onlineActorIds.has(h.id) || (h.id === me?.id && wsStatus === "connected");
             const statusLine = formatActorStatus(h);
             return (
@@ -4166,7 +4215,7 @@ export function App() {
                 onClick={() => void openDirectMessage(h)}
               >
                 <span className="avatar-wrap">
-                  <div className="avatar">{h.display_name.slice(0, 1).toUpperCase()}</div>
+                  <ActorAvatar name={h.display_name} size="sm" />
                   <span
                     className={`presence-dot ${isOnline ? "online" : "offline"}`}
                     title={isOnline ? "Online" : "Offline"}
@@ -4196,9 +4245,7 @@ export function App() {
         <div className="sidebar-footer">
           <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
             <span className="avatar-wrap">
-              <div className={`avatar ${me?.kind === "agent" ? "agent" : ""}`}>
-                {(me?.display_name ?? "?").slice(0, 1).toUpperCase()}
-              </div>
+              <ActorAvatar name={me?.display_name ?? "?"} isAgent={me?.kind === "agent"} size="md" />
               <span
                 className={`presence-dot ${
                   wsStatus === "connected" || (me && onlineActorIds.has(me.id))
@@ -4423,55 +4470,96 @@ export function App() {
                 <PanelLeft size={16} />
               </button>
             )}
-            {activeChannel?.kind === "group_dm" ? (
-              <Users size={16} />
-            ) : activeChannel?.kind === "dm" ? (
-              <MessageCircle size={16} />
-            ) : activeChannel?.kind === "private" ? (
-              <Lock size={16} />
-            ) : (
-              <Hash size={16} />
-            )}
-            <span className="channel-name">{activeChannel?.name ?? "Select a channel"}</span>
-            {activeChannel &&
-              (activeChannel.kind === "group_dm" || activeChannel.kind === "dm") &&
-              getDmParticipantCount(activeChannel) > 2 && (
-                <button
-                  type="button"
-                  className="dm-member-badge"
-                  title={`${getDmParticipantCount(activeChannel)} participants — view members`}
-                  onClick={() => toggleDetailsDrawer("members")}
-                >
-                  <Users size={11} />
-                  <span>{getDmParticipantCount(activeChannel)}</span>
-                </button>
-              )}
-            {activeChannel && (
-              <button
-                type="button"
-                className={`star-btn ${starredChannelIds.has(activeChannel.id) ? "starred" : ""}`}
-                aria-pressed={starredChannelIds.has(activeChannel.id)}
-                title={
-                  starredChannelIds.has(activeChannel.id)
-                    ? activeChannel.kind === "dm" || activeChannel.kind === "group_dm"
-                      ? "Unstar conversation"
-                      : "Unstar channel"
-                    : activeChannel.kind === "dm" || activeChannel.kind === "group_dm"
-                      ? "Star conversation"
-                      : "Star channel"
-                }
-                onClick={() => {
-                  void toggleStarChannel(activeChannel.id);
-                }}
-              >
-                <Star size={15} fill={starredChannelIds.has(activeChannel.id) ? "currentColor" : "none"} />
-              </button>
-            )}
-            {activeChannel?.topic && <span className="channel-topic">— {activeChannel.topic}</span>}
+            <div className="channel-title-stack">
+              <div className="channel-title-row">
+                {activeChannel?.kind === "group_dm" ? (
+                  <Users size={17} className="channel-title-icon" />
+                ) : activeChannel?.kind === "dm" ? (
+                  <MessageCircle size={17} className="channel-title-icon" />
+                ) : activeChannel?.kind === "private" ? (
+                  <Lock size={16} className="channel-title-icon" />
+                ) : (
+                  <Hash size={17} className="channel-title-icon" />
+                )}
+                <span className="channel-name">{activeChannel?.name ?? "Select a channel"}</span>
+                {activeChannel && (
+                  <button
+                    type="button"
+                    className={`star-btn ${starredChannelIds.has(activeChannel.id) ? "starred" : ""}`}
+                    aria-pressed={starredChannelIds.has(activeChannel.id)}
+                    title={
+                      starredChannelIds.has(activeChannel.id)
+                        ? activeChannel.kind === "dm" || activeChannel.kind === "group_dm"
+                          ? "Unstar conversation"
+                          : "Unstar channel"
+                        : activeChannel.kind === "dm" || activeChannel.kind === "group_dm"
+                          ? "Star conversation"
+                          : "Star channel"
+                    }
+                    onClick={() => {
+                      void toggleStarChannel(activeChannel.id);
+                    }}
+                  >
+                    <Star size={14} fill={starredChannelIds.has(activeChannel.id) ? "currentColor" : "none"} />
+                  </button>
+                )}
+              </div>
+              {activeChannel?.topic && <div className="channel-topic">{activeChannel.topic}</div>}
+            </div>
           </div>
 
           {activeChannel && (
             <div className="header-actions">
+              {(() => {
+                const isDmCh = activeChannel.kind === "dm" || activeChannel.kind === "group_dm";
+                const memberList = isDmCh
+                  ? [
+                      ...(me ? [me] : []),
+                      ...getDmPeerIds(activeChannel, me?.id)
+                        .map((id) => actorsById[id])
+                        .filter((a): a is Actor => Boolean(a)),
+                    ]
+                  : actors.filter((a) => a.status !== "revoked");
+                const visibleStack = memberList.slice(0, 3);
+                const count = isDmCh ? Math.max(getDmParticipantCount(activeChannel), memberList.length) : memberList.length;
+                if (count === 0) return null;
+                return (
+                  <div className="header-member-group">
+                    <button
+                      type="button"
+                      className={`header-member-stack ${detailsTab === "members" && !joinedJam && !openThreadRoot ? "active" : ""}`}
+                      title={`View ${count} ${count === 1 ? "member" : "members"}`}
+                      onClick={() => toggleDetailsDrawer("members")}
+                    >
+                      <span className="header-avatar-pile">
+                        {visibleStack.map((m) => (
+                          <span
+                            key={m.id}
+                            className={`header-pile-av ${m.kind === "agent" ? "agent" : ""}`}
+                            style={m.kind === "agent" ? undefined : { background: avatarColorForName(m.display_name) }}
+                            title={m.display_name}
+                          >
+                            {m.kind === "agent" ? <Bot size={10} /> : formatInitials(m.display_name)}
+                          </span>
+                        ))}
+                      </span>
+                      <span className="header-member-count">{count}</span>
+                    </button>
+                    {(activeChannel.kind === "public" || activeChannel.kind === "private") && (
+                      <button
+                        type="button"
+                        className="icon-btn header-add-member-btn"
+                        title="Add member to channel"
+                        aria-label="Add member to channel"
+                        onClick={() => setShowAddMember(true)}
+                      >
+                        <UserPlus size={14} />
+                      </button>
+                    )}
+                  </div>
+                );
+              })()}
+              <span className="header-divider" aria-hidden="true" />
               <div className="notif-menu-anchor">
                 <button
                   type="button"
@@ -4500,7 +4588,7 @@ export function App() {
                   ) : !notifsEnabled ? (
                     <BellOff size={15} />
                   ) : (
-                    <Bell size={15} color="#86efac" />
+                    <Bell size={15} color="var(--green)" />
                   )}
                 </button>
                 {showNotifMenu && (
@@ -4529,31 +4617,29 @@ export function App() {
               {activePins.length > 0 && (
                 <button
                   type="button"
-                  className={`btn btn-sm ${detailsTab === "pins" && !joinedJam && !openThreadRoot ? "btn-active" : ""}`}
+                  className={`header-pill-btn ${detailsTab === "pins" && !joinedJam && !openThreadRoot ? "active" : ""}`}
                   title="Pinned messages"
                   onClick={() => toggleDetailsDrawer("pins")}
                 >
-                  <Pin size={13} /> {activePins.length}
-                </button>
-              )}
-              {(activeChannel.kind === "public" || activeChannel.kind === "private") && (
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  title="Add Member"
-                  onClick={() => setShowAddMember(true)}
-                >
-                  <UserPlus size={14} /> <span className="header-btn-label">Add Member</span>
+                  <Pin size={13} /> <span>{activePins.length}</span>
                 </button>
               )}
               <button
                 type="button"
-                className={`btn btn-sm ${activeJamInChannel ? "btn-green" : ""}`}
+                className={`header-sync-btn ${activeJamInChannel ? "live" : ""}`}
                 title={activeJamInChannel ? "Join Live Sync" : "Start Sync"}
                 onClick={() => void handleStartOrJoinJam()}
               >
-                <Radio size={14} />{" "}
-                <span className="header-btn-label">{activeJamInChannel ? "Join Live Sync" : "Start Sync"}</span>
+                {activeJamInChannel ? (
+                  <span className="sync-wave" aria-hidden="true">
+                    <span />
+                    <span />
+                    <span />
+                  </span>
+                ) : (
+                  <Radio size={14} />
+                )}
+                <span className="header-btn-label">{activeJamInChannel ? "Join Sync" : "Sync"}</span>
               </button>
               <button
                 type="button"
@@ -4579,6 +4665,7 @@ export function App() {
           </div>
         )}
 
+        <div className="messages-scroll-shell">
         <div className="messages-scroll" ref={messagesScrollRef} onScroll={handleMessagesScroll}>
           {activeChannelId && activeMessages.length > 0 && hasMoreByChannel[activeChannelId] && (
             <div className="load-older-bar">
@@ -4592,18 +4679,63 @@ export function App() {
               </button>
             </div>
           )}
-          {activeMessages.length === 0 &&
-          activeTimelineDrafts.length === 0 &&
-          activeTimelineSuggestions.length === 0 &&
-          activeTimelineAcceptedSuggestions.length === 0 ? (
-            <div className="empty-state">
-              <h3>Welcome to {activeChannel?.kind === "dm" ? activeChannel.name : `#${activeChannel?.name ?? "awen"}`}</h3>
-              <p>
-                Post a message (Markdown &amp; fenced code supported), drag/paste files, start a LiveKit Sync, or spawn an
-                AI agent via <code>awen mcp</code>.
+          {activeChannel && !hasMoreByChannel[activeChannel.id] && (
+            <div className="channel-intro">
+              <div
+                className={`channel-intro-badge ${activeChannel.kind === "dm" ? "dm" : ""}`}
+                style={
+                  activeChannel.kind === "dm"
+                    ? { background: avatarColorForName(activeChannel.name) }
+                    : undefined
+                }
+              >
+                {activeChannel.kind === "dm" ? (
+                  <span>{formatInitials(activeChannel.name)}</span>
+                ) : activeChannel.kind === "group_dm" ? (
+                  <Users size={24} />
+                ) : activeChannel.kind === "private" ? (
+                  <Lock size={22} />
+                ) : (
+                  <Hash size={24} />
+                )}
+              </div>
+              <h2 className="channel-intro-title">
+                {activeChannel.kind === "dm" || activeChannel.kind === "group_dm"
+                  ? activeChannel.name
+                  : `Welcome to #${activeChannel.name}`}
+              </h2>
+              <p className="channel-intro-desc">
+                {activeChannel.topic
+                  ? activeChannel.topic
+                  : activeChannel.kind === "dm"
+                    ? `This is the beginning of your direct conversation with ${activeChannel.name}.`
+                    : activeChannel.kind === "group_dm"
+                      ? `This is the beginning of your group conversation.`
+                      : `This is the beginning of the #${activeChannel.name} channel.`}
               </p>
+              {(activeChannel.kind === "public" || activeChannel.kind === "private") && (
+                <div className="channel-intro-actions">
+                  <button
+                    type="button"
+                    className="channel-intro-btn"
+                    onClick={() => setShowAddMember(true)}
+                  >
+                    <UserPlus size={14} />
+                    <span>Invite teammates</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="channel-intro-btn"
+                    onClick={() => toggleDetailsDrawer("members")}
+                  >
+                    <Info size={14} />
+                    <span>Channel details</span>
+                  </button>
+                </div>
+              )}
             </div>
-          ) : (
+          )}
+          {activeMessages.length > 0 &&
             activeMessages.map((msg, idx) => {
               const author = actorsById[msg.author_id];
               const isAgent = author?.kind === "agent";
@@ -4622,8 +4754,12 @@ export function App() {
               const isBookmarked = bookmarkedIds.has(msg.id);
               const isBroadcast = Boolean(msg.thread_root_id && msg.also_send_to_channel);
               const prevMsg = idx > 0 ? activeMessages[idx - 1] : null;
+              const showDateDivider = Boolean(
+                msg.created_at > 0 && (!prevMsg || !isSameLocalDay(prevMsg.created_at, msg.created_at)),
+              );
               const isGrouped = Boolean(
                 prevMsg &&
+                  !showDateDivider &&
                   prevMsg.author_id === msg.author_id &&
                   isSameLocalDay(prevMsg.created_at, msg.created_at) &&
                   msg.created_at - prevMsg.created_at >= 0 &&
@@ -4638,6 +4774,11 @@ export function App() {
 
               return (
                 <div key={msg.id} className={`message-row ${isGrouped ? "is-grouped" : ""}`}>
+                  {showDateDivider && (
+                    <div className="date-divider">
+                      <span>{formatDateDivider(msg.created_at, nowSec)}</span>
+                    </div>
+                  )}
                   {isUnreadDivider && (
                     <div className="unread-divider">
                       <span>New messages</span>
@@ -4656,15 +4797,16 @@ export function App() {
                         />
                       </div>
                     ) : (
-                      <div
-                        className={`avatar lg ${isAgent ? "agent avatar-clickable" : ""}`}
+                      <ActorAvatar
+                        name={author?.display_name ?? msg.author_id}
+                        isAgent={isAgent}
+                        size="lg"
+                        clickable={isAgent}
                         title={isAgent ? `Inspect ${author?.display_name ?? msg.author_id}` : undefined}
                         onClick={() => {
                           if (isAgent) setInspectingAgentId(msg.author_id);
                         }}
-                      >
-                        {isAgent ? <Bot size={16} /> : (author?.display_name ?? "?").slice(0, 1).toUpperCase()}
-                      </div>
+                      />
                     )}
                     <div className="message-content">
                       {isPinned && (
@@ -4886,9 +5028,10 @@ export function App() {
                                 <span
                                   key={pid}
                                   className={`thread-mini-av ${pAgent ? "agent" : ""}`}
+                                  style={pAgent ? undefined : { background: avatarColorForName(p?.display_name ?? pid) }}
                                   title={p?.display_name ?? pid}
                                 >
-                                  {pAgent ? <Bot size={10} /> : (p?.display_name ?? "?").slice(0, 1).toUpperCase()}
+                                  {pAgent ? <Bot size={10} /> : formatInitials(p?.display_name ?? pid)}
                                 </span>
                               );
                             })}
@@ -4948,8 +5091,7 @@ export function App() {
                   </div>
                 </div>
               );
-            })
-          )}
+            })}
           {activeTimelineDrafts.length > 0 && (
             <div className="drafts-stack">
               {activeTimelineDrafts.map((d) => (
@@ -5042,6 +5184,20 @@ export function App() {
           )}
           <div ref={messagesEndRef} />
         </div>
+        {showJumpLatest && (
+          <button
+            type="button"
+            className="jump-latest-btn"
+            onClick={() => {
+              messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+              setShowJumpLatest(false);
+            }}
+          >
+            <ArrowDown size={13} />
+            <span>Jump to latest</span>
+          </button>
+        )}
+        </div>
 
         <div className="composer-wrap">
           {slashNotice && (
@@ -5104,12 +5260,7 @@ export function App() {
                         >
                           <span style={{ display: "inline-flex", alignItems: "center", gap: 7, minWidth: 0 }}>
                             <span className="avatar-wrap">
-                              <span
-                                className={`avatar ${a.kind === "agent" ? "agent" : ""}`}
-                                style={{ width: 20, height: 20, fontSize: 10 }}
-                              >
-                                {a.kind === "agent" ? <Bot size={11} /> : a.display_name.slice(0, 1).toUpperCase()}
-                              </span>
+                              <ActorAvatar name={a.display_name} isAgent={a.kind === "agent"} size="xs" />
                               <span className={`presence-dot sm ${dotClass}`} />
                             </span>
                             <span style={{ fontWeight: 600, fontSize: 12.5 }}>{a.display_name}</span>
@@ -5233,9 +5384,7 @@ export function App() {
                 >
                   <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
                     {item.kind === "actor" ? (
-                      <span className={`avatar ${item.isAgent ? "agent" : ""}`} style={{ width: 20, height: 20, fontSize: 10 }}>
-                        {item.isAgent ? <Bot size={11} /> : item.label.slice(0, 1).toUpperCase()}
-                      </span>
+                      <ActorAvatar name={item.label} isAgent={item.isAgent} size="xs" />
                     ) : item.kind === "emoji" ? (
                       item.imageUrl ? (
                         <img src={item.imageUrl} alt={item.label} className="autocomplete-emoji-img" />
@@ -5291,8 +5440,15 @@ export function App() {
                   <span className="typing-bar-sep">·</span>
                 )}
                 {typingNames.length > 0 && (
-                  <span>
-                    {typingNames.join(", ")} {typingNames.length === 1 ? "is" : "are"} typing...
+                  <span className="typing-live">
+                    <span className="typing-dots" aria-hidden="true">
+                      <span />
+                      <span />
+                      <span />
+                    </span>
+                    <span>
+                      {typingNames.join(", ")} {typingNames.length === 1 ? "is" : "are"} typing
+                    </span>
                   </span>
                 )}
               </span>
@@ -5329,20 +5485,22 @@ export function App() {
               ))}
             </div>
           )}
-          {showFmtBar && (
-            <FormattingToolbar
-              textareaRef={composerInputRef}
-              value={draft}
-              disabled={!activeChannel}
-              onChange={(next, nextCaret) => {
-                setDraft(next);
-                setComposerCaret(nextCaret ?? next.length);
-                setSlashDismissed(false);
-                setTokenDismissed(false);
-              }}
-            />
-          )}
-          <div className="composer-box">
+          <div className="composer-card">
+            {showFmtBar && (
+              <div className="composer-fmt-row">
+                <FormattingToolbar
+                  textareaRef={composerInputRef}
+                  value={draft}
+                  disabled={!activeChannel}
+                  onChange={(next, nextCaret) => {
+                    setDraft(next);
+                    setComposerCaret(nextCaret ?? next.length);
+                    setSlashDismissed(false);
+                    setTokenDismissed(false);
+                  }}
+                />
+              </div>
+            )}
             <input
               ref={fileInputRef}
               type="file"
@@ -5353,45 +5511,13 @@ export function App() {
                 e.target.value = "";
               }}
             />
-            <button
-              type="button"
-              className="icon-btn"
-              title="Attach file or drag/paste image"
-              disabled={!activeChannel || uploading}
-              onClick={() => fileInputRef.current?.click()}
-            >
-              <Paperclip size={15} />
-            </button>
-            <button
-              type="button"
-              className="icon-btn"
-              title="Insert emoji"
-              disabled={!activeChannel}
-              onClick={() =>
-                setEmojiTarget((cur) => (cur?.kind === "composer" ? null : { kind: "composer" }))
-              }
-            >
-              <Smile size={15} />
-            </button>
-            <button
-              type="button"
-              className={`icon-btn fmt-toggle-btn ${showFmtBar ? "active" : ""}`}
-              title={showFmtBar ? "Hide formatting toolbar" : "Show formatting toolbar"}
-              aria-label="Toggle formatting toolbar"
-              aria-pressed={showFmtBar}
-              disabled={!activeChannel}
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={toggleFmtBar}
-            >
-              Aa
-            </button>
             <textarea
               ref={composerInputRef}
               className="composer-input"
-              rows={1}
+              rows={2}
               placeholder={
                 activeChannel
-                  ? `Message ${activeChannel.kind === "dm" ? activeChannel.name : `#${activeChannel.name}`} (/ commands, @ mention, # channel, : emoji)`
+                  ? `Message ${activeChannel.kind === "dm" || activeChannel.kind === "group_dm" ? activeChannel.name : `#${activeChannel.name}`}`
                   : "Select a channel"
               }
               value={draft}
@@ -5407,73 +5533,150 @@ export function App() {
               onPaste={handlePaste}
               disabled={!activeChannel}
             />
-            <ScheduledPopover
-              open={showScheduledPopover}
-              onToggle={() => {
-                setShowScheduledPopover((cur) => {
-                  const next = !cur;
-                  if (next && api && workspace) {
-                    void Promise.all([
-                      api.listReminders(workspace.id).catch(() => null),
-                      api.listScheduledMessages(workspace.id).catch(() => null),
-                    ]).then(([rRes, sRes]) => {
-                      if (rRes) setReminders(rRes.reminders ?? []);
-                      if (sRes) setScheduledMessages(sRes.scheduled_messages ?? []);
-                    });
+            <div className="composer-footer">
+              <div className="composer-tools">
+                <button
+                  type="button"
+                  className="icon-btn composer-tool-btn"
+                  title="Attach file or drag/paste image"
+                  aria-label="Attach file"
+                  disabled={!activeChannel || uploading}
+                  onClick={() => fileInputRef.current?.click()}
+                >
+                  <Paperclip size={16} />
+                </button>
+                <button
+                  type="button"
+                  className={`icon-btn composer-tool-btn fmt-toggle-btn ${showFmtBar ? "active" : ""}`}
+                  title={showFmtBar ? "Hide formatting toolbar" : "Show formatting toolbar"}
+                  aria-label="Toggle formatting toolbar"
+                  aria-pressed={showFmtBar}
+                  disabled={!activeChannel}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={toggleFmtBar}
+                >
+                  Aa
+                </button>
+                <button
+                  type="button"
+                  className={`icon-btn composer-tool-btn ${emojiTarget?.kind === "composer" ? "active" : ""}`}
+                  title="Insert emoji"
+                  aria-label="Insert emoji"
+                  disabled={!activeChannel}
+                  onClick={() =>
+                    setEmojiTarget((cur) => (cur?.kind === "composer" ? null : { kind: "composer" }))
                   }
-                  return next;
-                });
-              }}
-              onClose={() => setShowScheduledPopover(false)}
-              disabled={!activeChannel || sending || uploading}
-              hasDraft={Boolean(draft.trim())}
-              draftPreview={draft.trim()}
-              channelName={
-                activeChannel
-                  ? activeChannel.kind === "dm" || activeChannel.kind === "group_dm"
-                    ? activeChannel.name
-                    : `#${activeChannel.name}`
-                  : ""
-              }
-              scheduledMessages={scheduledMessages}
-              reminders={reminders}
-              channelsById={channelsById}
-              onScheduleMessage={async (sendAtUnix) => {
-                if (!api || !activeChannel) return;
-                const body = draft.trim();
-                if (!body) return;
-                const created = await api.scheduleMessage(activeChannel.id, {
-                  body,
-                  send_at: sendAtUnix,
-                });
-                setScheduledMessages((prev) =>
-                  [...prev.filter((sm) => sm.id !== created.id), created].sort((a, b) => a.send_at - b.send_at),
-                );
-                clearDraftForKey(channelDraftKey(activeChannel.id));
-                setSlashNotice({
-                  kind: "info",
-                  text: `Scheduled message for ${formatScheduleTime(created.send_at)}.`,
-                });
-              }}
-              onCancelScheduled={async (id) => {
-                if (!api || !workspace) return;
-                await api.cancelScheduledMessage(id, workspace.id);
-                setScheduledMessages((prev) => prev.filter((sm) => sm.id !== id));
-              }}
-              onCancelReminder={async (id) => {
-                if (!api || !workspace) return;
-                await api.deleteReminder(id, workspace.id);
-                setReminders((prev) => prev.filter((r) => r.id !== id));
-              }}
-            />
-            <button
-              type="button"
-              className="btn btn-primary btn-sm"
-              disabled={!activeChannel || sending || uploading || (!draft.trim() && pendingAttachments.length === 0)}
-              onClick={() => void sendMessage()}
-            >
-              <Send size={14} />
-            </button>
+                >
+                  <Smile size={16} />
+                </button>
+                <button
+                  type="button"
+                  className="icon-btn composer-tool-btn"
+                  title="Mention someone (@)"
+                  aria-label="Mention someone"
+                  disabled={!activeChannel}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => {
+                    const needsSpace = draft.length > 0 && !/\s$/.test(draft);
+                    const next = `${draft}${needsSpace ? " " : ""}@`;
+                    setDraft(next);
+                    setComposerCaret(next.length);
+                    setTokenDismissed(false);
+                    composerInputRef.current?.focus();
+                  }}
+                >
+                  <AtSign size={15} />
+                </button>
+                <button
+                  type="button"
+                  className="icon-btn composer-tool-btn"
+                  title="Slash commands (/)"
+                  aria-label="Slash commands"
+                  disabled={!activeChannel}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => {
+                    const next = draft.startsWith("/") ? draft : "/";
+                    setDraft(next);
+                    setComposerCaret(next.length);
+                    setSlashDismissed(false);
+                    composerInputRef.current?.focus();
+                  }}
+                >
+                  <Slash size={15} />
+                </button>
+              </div>
+              <div className="composer-send-group">
+                <ScheduledPopover
+                  open={showScheduledPopover}
+                  onToggle={() => {
+                    setShowScheduledPopover((cur) => {
+                      const next = !cur;
+                      if (next && api && workspace) {
+                        void Promise.all([
+                          api.listReminders(workspace.id).catch(() => null),
+                          api.listScheduledMessages(workspace.id).catch(() => null),
+                        ]).then(([rRes, sRes]) => {
+                          if (rRes) setReminders(rRes.reminders ?? []);
+                          if (sRes) setScheduledMessages(sRes.scheduled_messages ?? []);
+                        });
+                      }
+                      return next;
+                    });
+                  }}
+                  onClose={() => setShowScheduledPopover(false)}
+                  disabled={!activeChannel || sending || uploading}
+                  hasDraft={Boolean(draft.trim())}
+                  draftPreview={draft.trim()}
+                  channelName={
+                    activeChannel
+                      ? activeChannel.kind === "dm" || activeChannel.kind === "group_dm"
+                        ? activeChannel.name
+                        : `#${activeChannel.name}`
+                      : ""
+                  }
+                  scheduledMessages={scheduledMessages}
+                  reminders={reminders}
+                  channelsById={channelsById}
+                  onScheduleMessage={async (sendAtUnix) => {
+                    if (!api || !activeChannel) return;
+                    const body = draft.trim();
+                    if (!body) return;
+                    const created = await api.scheduleMessage(activeChannel.id, {
+                      body,
+                      send_at: sendAtUnix,
+                    });
+                    setScheduledMessages((prev) =>
+                      [...prev.filter((sm) => sm.id !== created.id), created].sort((a, b) => a.send_at - b.send_at),
+                    );
+                    clearDraftForKey(channelDraftKey(activeChannel.id));
+                    setSlashNotice({
+                      kind: "info",
+                      text: `Scheduled message for ${formatScheduleTime(created.send_at)}.`,
+                    });
+                  }}
+                  onCancelScheduled={async (id) => {
+                    if (!api || !workspace) return;
+                    await api.cancelScheduledMessage(id, workspace.id);
+                    setScheduledMessages((prev) => prev.filter((sm) => sm.id !== id));
+                  }}
+                  onCancelReminder={async (id) => {
+                    if (!api || !workspace) return;
+                    await api.deleteReminder(id, workspace.id);
+                    setReminders((prev) => prev.filter((r) => r.id !== id));
+                  }}
+                />
+                <button
+                  type="button"
+                  className={`composer-send-btn ${draft.trim() || pendingAttachments.length > 0 ? "ready" : ""}`}
+                  title="Send message (Enter)"
+                  aria-label="Send message"
+                  disabled={!activeChannel || sending || uploading || (!draft.trim() && pendingAttachments.length === 0)}
+                  onClick={() => void sendMessage()}
+                >
+                  <Send size={15} />
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       </main>

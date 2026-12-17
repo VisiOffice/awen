@@ -28,6 +28,7 @@ import type {
   Message,
   Reaction,
 } from "../lib/types";
+import { ActorAvatar } from "./Avatar";
 import { AgentDraftCard } from "./AgentDraftCard";
 import {
   AcceptedSuggestionBanner,
@@ -387,14 +388,15 @@ export function ThreadPanel({
             />
           </div>
         ) : (
-          <div
-            className={`avatar ${isAgent ? "agent" : ""} ${isAgent && onInspectAgent ? "avatar-clickable" : ""}`}
+          <ActorAvatar
+            name={author?.display_name ?? msg.author_id}
+            isAgent={isAgent}
+            size="md"
+            clickable={Boolean(isAgent && onInspectAgent)}
             onClick={() => {
               if (isAgent && onInspectAgent) onInspectAgent(msg.author_id);
             }}
-          >
-            {isAgent ? <Bot size={14} /> : (author?.display_name ?? "?").slice(0, 1).toUpperCase()}
-          </div>
+          />
         )}
         <div className="message-content">
           {!isGrouped && (

@@ -20,6 +20,22 @@ export function formatGutterTime(unixSec: number): string {
   return `${h}:${m}`;
 }
 
+export function formatDateDivider(unixSec: number, nowSec?: number): string {
+  if (!unixSec) return "";
+  const d = new Date(unixSec * 1000);
+  const now = new Date((nowSec ?? Math.floor(Date.now() / 1000)) * 1000);
+  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const yesterdayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1).getTime();
+  const msgDayStart = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+
+  if (msgDayStart === todayStart) return "Today";
+  if (msgDayStart === yesterdayStart) return "Yesterday";
+  if (d.getFullYear() === now.getFullYear()) {
+    return `${MONTHS[d.getMonth()]} ${d.getDate()}`;
+  }
+  return `${MONTHS[d.getMonth()]} ${d.getDate()}, ${d.getFullYear()}`;
+}
+
 export function formatDetailedTimestamp(unixSec: number, nowSec?: number): string {
   if (!unixSec) return "";
   const d = new Date(unixSec * 1000);
