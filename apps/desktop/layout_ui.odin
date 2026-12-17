@@ -178,8 +178,12 @@ snapshot_timeline :: proc(app: ^Desktop_App) -> (active_ch: protocol.Channel, ha
 	// Preferences Modal: honor Display names vs @handles
 	name_mode := prefs_name_display(app)
 	actor_names := make(map[string]string, len(app.client_state.actors) + 1, context.temp_allocator)
+	actor_is_agent := make(map[string]bool, len(app.client_state.actors) + 1, context.temp_allocator)
 	for a in app.client_state.actors {
 		actor_names[a.id] = format_actor_label_for_prefs(name_mode, a.display_name, a.handle, context.temp_allocator)
+		if a.kind == "agent" {
+			actor_is_agent[a.id] = true
+		}
 	}
 
 	pinned_set := make(map[string]bool, 16, context.temp_allocator)
@@ -255,12 +259,16 @@ snapshot_timeline :: proc(app: ^Desktop_App) -> (active_ch: protocol.Channel, ha
 			prev_author_id = m.author_id
 			prev_ts = m.created_at
 
+			appr_lbl := format_message_approval_suffix(m.approval, app.client_state.actors[:], name_mode, context.temp_allocator)
+
 			append(
 				&app.timeline_items,
 				Timeline_Item{
 					row_id              = rid,
 					msg                 = m,
 					author              = author,
+					is_agent            = actor_is_agent[m.author_id],
+					approval_label      = appr_lbl,
 					online              = app.client_state.online_actor_ids[m.author_id],
 					is_pinned           = is_pin,
 					is_saved            = app.client_state.bookmarked_message_ids[m.id],
@@ -569,6 +577,10 @@ build_right_panel :: proc(app: ^Desktop_App, c: ^Builder_Cursor, x, y, w, h: f32
 	// #34 Search, Schedule, Forward & Drafts
 	case .Scheduled:       title = "Scheduled Messages"
 	case .Forward:         title = "Forward Message"
+	// #59 Agents
+	case .Spawn_Agent:     title = "Spawn AI Agent"
+	case .Agent_Profile:   title = "Agent Profile"
+	case .Agent_Settings:  title = "Agent Settings"
 	}
 	title_s := fmt.bprintf(app.right_title_buf[:], "%s", title)
 	add_label(app, c, ID_RIGHT_TITLE, "panel.title", title_s, {x + 16, y + 13, w - 60, 32}, {
@@ -611,6 +623,19 @@ build_right_panel :: proc(app: ^Desktop_App, c: ^Builder_Cursor, x, y, w, h: f32
 	}
 	if app.right_panel == .Forward {
 		build_forward_panel(app, c, x, y, w, h)
+		return
+	}
+	// #59 Agents
+	if app.right_panel == .Spawn_Agent {
+		build_spawn_agent_panel(app, c, x, y, w, h)
+		return
+	}
+	if app.right_panel == .Agent_Profile {
+		build_agent_profile_panel(app, c, x, y, w, h)
+		return
+	}
+	if app.right_panel == .Agent_Settings {
+		build_agent_settings_panel(app, c, x, y, w, h)
 		return
 	}
 
@@ -660,8 +685,12 @@ build_right_panel :: proc(app: ^Desktop_App, c: ^Builder_Cursor, x, y, w, h: f32
 		}
 		name_mode := prefs_name_display(app)
 		actor_names := make(map[string]string, len(app.client_state.actors) + 1, context.temp_allocator)
+		actor_is_agent := make(map[string]bool, len(app.client_state.actors) + 1, context.temp_allocator)
 		for a in app.client_state.actors {
 			actor_names[a.id] = format_actor_label_for_prefs(name_mode, a.display_name, a.handle, context.temp_allocator)
+			if a.kind == "agent" {
+				actor_is_agent[a.id] = true
+			}
 		}
 
 		// Show parent root message context card at top of Thread panel.
@@ -719,6 +748,25 @@ build_right_panel :: proc(app: ^Desktop_App, c: ^Builder_Cursor, x, y, w, h: f32
 
 		th_lay := compute_thread_composer_layout(app, w)
 		comp_y := y + h - th_lay.total_h
+		// #59 Agents: reserve room for thread-scoped live agent status above thread composer.
+		th_status_txt := ""
+		if cid != "" && root_id != "" {
+			if stlist, has_st := app.client_state.agent_statuses_by_channel[cid]; has_st && len(stlist) > 0 {
+				now_ts := protocol.now_unix()
+				th_active := make([dynamic]protocol.Agent_Status, 0, len(stlist), context.temp_allocator)
+				for ast in stlist {
+					if ast.thread_root_id == root_id && ast.state != "" && ast.state != "idle" &&
+					   (ast.expires_at == 0 || ast.expires_at > now_ts) && !app.client_state.paused_agent_ids[ast.actor_id] {
+						append(&th_active, ast)
+					}
+				}
+				if len(th_active) > 0 {
+					th_status_txt = format_agent_statuses_line(app.agents.thread_status_buf[:], th_active[:], app.client_state.actors[:], name_mode)
+				}
+			}
+		}
+		th_status_h: f32 = len(th_status_txt) > 0 ? 22 : 0
+		th_list_limit_y := comp_y - th_status_h - 10
 		if tlist, ok := app.client_state.thread_messages_by_root[root_id]; ok {
 			for m in tlist {
 				if app.right_item_count >= MAX_RIGHT_ITEMS {
@@ -729,15 +777,17 @@ build_right_panel :: proc(app: ^Desktop_App, c: ^Builder_Cursor, x, y, w, h: f32
 				if aname == "" {
 					aname = m.author_id
 				}
+				ai_tag := "  [AI]" if actor_is_agent[m.author_id] else ""
+				appr_s := format_message_approval_suffix(m.approval, app.client_state.actors[:], name_mode, context.temp_allocator)
 				plain := strip_markdown_for_measure(m.body, context.temp_allocator)
 				rm := sdlhost.measure_text(plain, 13, max_width = w - 48)
 				rlines := max(math.ceil(rm.height / 16.0), 1)
 				vis_bh := clamp(max(math.ceil(rm.height) + 6, rlines * 19 + 4), 22, 110)
 				ch_h := 29 + vis_bh + 12
-				if cur_y + ch_h > comp_y - 10 {
+				if cur_y + ch_h > th_list_limit_y {
 					break
 				}
-				sub_s := fmt.bprintf(app.right_item_subs[idx][:], "%s", aname)
+				sub_s := fmt.bprintf(app.right_item_subs[idx][:], "%s%s%s", aname, ai_tag, appr_s)
 				lbl_s := fmt.bprintf(app.right_item_labels[idx][:], "%s", plain)
 				add_rect(app, c, ID_RIGHT_CARD_BASE + dagda.Object_Id(idx), "thread.reply_card", {x + 14, cur_y, w - 28, ch_h}, t.bg_surface, t.border_subtle, 1, 8)
 				add_label(app, c, ID_RIGHT_SUB_BASE + dagda.Object_Id(idx), "thread.reply_author", sub_s, {x + 24, cur_y + 6, w - 48, 21}, {
@@ -759,7 +809,21 @@ build_right_panel :: proc(app: ^Desktop_App, c: ^Builder_Cursor, x, y, w, h: f32
 				app.right_item_count += 1
 			}
 		}
+		th_cid_clone := strings.clone(cid, context.temp_allocator)
+		th_root_clone := strings.clone(root_id, context.temp_allocator)
 		sync.mutex_unlock(&app.client_state.mu)
+
+		// #59 Agents: thread-scoped draft/suggestion cards (if space permits) + live agent status indicator.
+		if th_cid_clone != "" && th_root_clone != "" && cur_y + 92 <= th_list_limit_y {
+			_ = build_channel_agent_cards(app, c, th_cid_clone, x, cur_y, w, th_list_limit_y - cur_y, thread_filter = th_root_clone, only_thread = true)
+		}
+		if len(th_status_txt) > 0 {
+			sy := comp_y - th_status_h
+			add_rect(app, c, ID_THREAD_AGENT_STATUS_DOT, "thread.agent_status_dot", {x + 16, sy + 7, 7, 7}, t.accent_hover, radius = 4)
+			add_label(app, c, ID_THREAD_AGENT_STATUS_LBL, "thread.agent_status", th_status_txt, {x + 28, sy + 1, w - 44, 19}, {
+				box = .None, color = t.accent_hover, font_size = 11, align = .Left, valign = .Middle, inset = 0,
+			})
+		}
 
 		// P2 Polish: Unified Rounded Thread Reply Composer Card matching #40.
 		build_unified_thread_composer(app, c, tip_n, x, comp_y, w, ch_name, ch_kind)
@@ -833,7 +897,7 @@ build_right_panel :: proc(app: ^Desktop_App, c: ^Builder_Cursor, x, y, w, h: f32
 			cur_y += 54
 			app.right_item_count += 1
 		}
-	case .None, .Thread, .Search, .Admin, .New_Channel, .New_DM, .Channel_Details, .Status, .Reminders, .Scheduled, .Forward:
+	case .None, .Thread, .Search, .Admin, .New_Channel, .New_DM, .Channel_Details, .Status, .Reminders, .Scheduled, .Forward, .Spawn_Agent, .Agent_Profile, .Agent_Settings:
 	}
 }
 
@@ -851,6 +915,13 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 	app.inline_target_n = 0
 	app.sidebar_ch_count = 0
 	app.att_click_count = 0
+	// #59 Agents: reset per-frame visible draft & suggestion card slot counts
+	app.agents.draft_count = 0
+	app.agents.sug_count = 0
+	app.agents.draft_edit_emitted = false
+	if app.right_panel != .Thread && app.agents.editing_draft_in_thread {
+		app.agents.editing_draft_in_thread = false
+	}
 	// Preferences Modal: reset per-frame mention handle string pool
 	app.prefs.mention_handle_n = 0
 
@@ -888,7 +959,11 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 	sync.mutex_lock(&app.job_mu)
 	signed_in := app.signed_in
 	banner := app.status_banner
+	agents_reset := app.agents.reset_pending
 	sync.mutex_unlock(&app.job_mu)
+	if agents_reset {
+		agents_ui_reset_for_workspace(app)
+	}
 
 	if !signed_in {
 		app.emoji_picker_open = false
@@ -1008,16 +1083,23 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 	active_ch, has_active, has_more, unread_div_row := snapshot_timeline(app)
 	is_starred := false
 	typing_txt := ""
+	agent_status_txt := ""
 	my_id := ""
 	if has_active {
-		typer_ids := client.state_active_typers(&app.client_state, active_ch.id, protocol.now_unix(), context.temp_allocator)
+		now_ts := protocol.now_unix()
+		typer_ids := client.state_active_typers(&app.client_state, active_ch.id, now_ts, context.temp_allocator)
+		// #59 Agents: active channel-level agent statuses ("Scout is searching…")
+		active_ag_statuses := client.state_active_agent_statuses(&app.client_state, active_ch.id, "", true, now_ts, context.temp_allocator)
 		sync.mutex_lock(&app.client_state.mu)
 		is_starred = app.client_state.starred_channel_ids[active_ch.id]
 		if app.client_state.has_me && app.client_state.me.id != "" {
 			my_id = strings.clone(app.client_state.me.id, context.temp_allocator)
 		}
+		name_mode := prefs_name_display(app)
+		if len(active_ag_statuses) > 0 {
+			agent_status_txt = format_agent_statuses_line(app.agents.status_buf[:], active_ag_statuses, app.client_state.actors[:], name_mode)
+		}
 		if len(typer_ids) > 0 {
-			name_mode := prefs_name_display(app)
 			names := make([dynamic]string, 0, len(typer_ids), context.temp_allocator)
 			for tid in typer_ids {
 				tname := tid
@@ -1086,22 +1168,38 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 	}
 
 	// 3. Variable-Height Virtualized Message Timeline (#340, #339, #341, #342).
-	typing_h: f32 = len(typing_txt) > 0 ? 22 : 0
+	has_activity_strip := len(typing_txt) > 0 || len(agent_status_txt) > 0
+	typing_h: f32 = has_activity_strip ? 22 : 0
 	is_editing := app.editing_msg_id != ""
 	edit_bar_h: f32 = is_editing ? EDIT_BANNER_H : 0
 	active_cid := has_active ? active_ch.id : ""
+	// #59 Agents: clear inline draft edit state whenever the active channel changes.
+	if active_cid != app.agents.last_channel_id {
+		app.agents.editing_draft_id = ""
+		app.agents.editing_draft_in_thread = false
+		app.agents.draft_edit_text = ""
+		n := min(len(active_cid), len(app.agents.last_channel_buf))
+		if n > 0 {
+			copy(app.agents.last_channel_buf[:n], active_cid[:n])
+		}
+		app.agents.last_channel_id = string(app.agents.last_channel_buf[:n])
+	}
 	pending_n := pending_attachments_count_for_channel(app, active_cid)
 	pending_h := pending_n > 0 ? PENDING_BAR_H : f32(0)
 
 	// #40 Unified Composer: dynamic auto-growing composer height
 	comp_h := compute_composer_total_height(app, main_w)
 
+	// #59 Agents: reserve space for pending Draft & Suggestion cards above typing/composer.
+	avail_before_cards := win.height - comp_h - edit_bar_h - pending_h - typing_h - tl_top - 10
+	agent_cards_h := compute_channel_agent_cards_height(app, active_cid, main_w, max(avail_before_cards - 140, 0))
+
 	// Hover Pill: full-width timeline viewport so hovered row highlights span edge-to-edge.
 	tl_vp := dagda.Rect{
 		x      = main_x,
 		y      = tl_top + 4,
 		width  = main_w,
-		height = max(win.height - comp_h - edit_bar_h - pending_h - typing_h - tl_top - 10, 120),
+		height = max(avail_before_cards - agent_cards_h, 120),
 	}
 
 	is_compact_density := prefs_density(app) == .Compact
@@ -1424,8 +1522,20 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 			pin_s := " · 📌 Pinned" if item.is_pinned else ""
 			bcast_s := " · also in thread" if item.msg.also_send_to_channel else ""
 			saved_s := " · Saved" if item.is_saved else ""
-			meta_s := fmt.bprintf(rb.meta_buf[:], "%s%s%s%s%s", ts_str, edited_s, pin_s, bcast_s, saved_s)
+			meta_s := fmt.bprintf(rb.meta_buf[:], "%s%s%s%s%s%s", ts_str, item.approval_label, edited_s, pin_s, bcast_s, saved_s)
 			meta_x := content_x + author_w + 2
+			// #59 Agents: crisp AI badge pill right next to agent author names.
+			if item.is_agent && meta_x + 30 <= header_right {
+				ai_bg_id := ID_MSG_AI_BADGE_BG_BASE + dagda.Object_Id(i)
+				ai_txt_id := ID_MSG_AI_BADGE_TXT_BASE + dagda.Object_Id(i)
+				add_rect(app, &c, ai_bg_id, "message.ai_badge_bg", {meta_x, msg_y + 11, 24, 16}, t.accent_soft, t.accent, 1, 5)
+				append_scroll_child(app, &child_n, ai_bg_id)
+				add_label(app, &c, ai_txt_id, "message.ai_badge", "AI", {meta_x, msg_y + 10, 24, 17}, {
+					box = .None, color = t.accent_hover, font_size = 10, align = .Center, valign = .Middle, inset = 0,
+				})
+				append_scroll_child(app, &child_n, ai_txt_id)
+				meta_x += 30
+			}
 			meta_w := max(header_right - meta_x, 0)
 			if meta_w >= 28 {
 				// #41/#42 Header & Responsive: calibrated 12px timestamp/meta label (tight bounds so detailed timestamp tooltip triggers on text)
@@ -1458,7 +1568,7 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 			row_anchor_canvas = {
 				x      = tl_vp.x + av_x - scroll_off.x,
 				y      = tl_vp.y + msg_y + 7 - scroll_off.y,
-				width  = (content_x + author_w) - av_x,
+				width  = (content_x + author_w) - av_x + (f32(30) if item.is_agent else f32(0)),
 				height = 38,
 			}
 		}
@@ -1593,12 +1703,35 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 		above_comp_y -= PENDING_BAR_H
 		_ = build_pending_attachments_bar(app, &c, active_cid, main_x, above_comp_y, main_w)
 	}
-	if len(typing_txt) > 0 {
+	if has_activity_strip {
 		above_comp_y -= typing_h
-		// #41/#42 Header & Responsive: calibrated 12px meta label
-		add_label(app, &c, ID_TYPING_LABEL, "composer.typing", typing_txt, {main_x + 18, above_comp_y, main_w - 36, 20}, {
-			box = .None, color = t.text_muted, font_size = 12, align = .Left, valign = .Middle, inset = 0,
-		})
+		// #59 Agents: render live agent status ("Scout is searching…") alongside human typing indicator.
+		if len(agent_status_txt) > 0 && len(typing_txt) > 0 {
+			ag_w := clamp(math.ceil(sdlhost.measure_text(agent_status_txt, 12).width) + 20, 120, (main_w - 48) * 0.55)
+			add_rect(app, &c, ID_AGENT_STATUS_DOT, "composer.agent_status_dot", {main_x + 18, above_comp_y + 6, 8, 8}, t.accent_hover, radius = 4)
+			add_label(app, &c, ID_AGENT_STATUS_LABEL, "composer.agent_status", agent_status_txt, {main_x + 30, above_comp_y, ag_w, 20}, {
+				box = .None, color = t.accent_hover, font_size = 12, align = .Left, valign = .Middle, inset = 0,
+			})
+			ty_x := main_x + 30 + ag_w + 12
+			ty_w := max(main_x + main_w - 18 - ty_x, 60)
+			add_label(app, &c, ID_TYPING_LABEL, "composer.typing", typing_txt, {ty_x, above_comp_y, ty_w, 20}, {
+				box = .None, color = t.text_muted, font_size = 12, align = .Left, valign = .Middle, inset = 0,
+			})
+		} else if len(agent_status_txt) > 0 {
+			add_rect(app, &c, ID_AGENT_STATUS_DOT, "composer.agent_status_dot", {main_x + 18, above_comp_y + 6, 8, 8}, t.accent_hover, radius = 4)
+			add_label(app, &c, ID_AGENT_STATUS_LABEL, "composer.agent_status", agent_status_txt, {main_x + 30, above_comp_y, main_w - 48, 20}, {
+				box = .None, color = t.accent_hover, font_size = 12, align = .Left, valign = .Middle, inset = 0,
+			})
+		} else {
+			// #41/#42 Header & Responsive: calibrated 12px meta label
+			add_label(app, &c, ID_TYPING_LABEL, "composer.typing", typing_txt, {main_x + 18, above_comp_y, main_w - 36, 20}, {
+				box = .None, color = t.text_muted, font_size = 12, align = .Left, valign = .Middle, inset = 0,
+			})
+		}
+	}
+	if agent_cards_h > 0 {
+		above_comp_y -= agent_cards_h
+		_ = build_channel_agent_cards(app, &c, active_cid, main_x, above_comp_y, main_w, agent_cards_h)
 	}
 	// Update dynamic Slack-style composer placeholder ("Message #general" or "Message <DM>").
 	if has_active {
