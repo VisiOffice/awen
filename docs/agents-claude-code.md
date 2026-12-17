@@ -114,9 +114,9 @@ Run a continuous event-driven loop:
 2. If it returns `status: "no_trigger"` (`trigger: null`), immediately call `awen_wait_for_trigger` again and keep waiting.
 3. When a trigger arrives, note:
    - `trigger.id`
-   - `trigger.kind` (`mention`, `dm`, `thread_reply`, `automation_run`, `suggestion_accepted`)
-   - `trigger.channel_id` and `trigger.thread_root_id`
-   - `context.message` and `context.author` (or `trigger.prompt` for `automation_run`)
+   - `trigger.kind` (`mention`, `dm`, `thread_reply`, `automation_run`, `suggestion_accepted`, `channel_activity`, `sync_mention`, `sync_ended`)
+   - `trigger.channel_id` and `trigger.thread_root_id` (may be empty for `sync_mention` / `sync_ended`)
+   - `context.message` and `context.author` (or `trigger.prompt` for `automation_run`; for `sync_mention` / `sync_ended` / live-Sync `mention`, also inspect `trigger.jam_id`, `context.jam`, `context.transcript_segment`, and `context.recent_transcripts`)
 4. Immediately call `awen_set_status` on `trigger.channel_id` (and `trigger.thread_root_id`) with `state: "thinking"` and a brief `detail` so teammates see you are working.
 5. If you need more context, call `awen_set_status` with `state: "searching"`, then use `awen_read_messages` (with `channel_id` and `thread_root_id`) or `awen_search`, plus your local repo tools as needed.
 6. When ready to respond:

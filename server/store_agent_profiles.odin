@@ -14,8 +14,9 @@ import "awen:protocol"
 // Opt-in capabilities (e.g. post_message, start_jam, create_automation) are intentionally excluded.
 // Keep in sync with the hosted runtime's DEFAULT_ALLOWED_TOOLS
 // (workers/agent-runtime/agent_runtime/tools.py) and the web/iOS copies.
-DEFAULT_AGENT_ALLOWED_TOOLS :: [9]string{
+DEFAULT_AGENT_ALLOWED_TOOLS :: [10]string{
 	"read_messages",
+	"read_sync_transcript",
 	"search",
 	"reply_in_thread",
 	"react",
@@ -983,6 +984,7 @@ handle_agent_profile_route :: proc(
 			if ferr != "" {
 				return json_error(400, ferr)
 			}
+			prev_prof, prev_ok := agent_profile_get(&srv.store, target_id)
 			prof, evt, serr := store_update_agent_profile(&srv.store, actor, target_id, patch)
 			if serr != "" {
 				status := 400
@@ -995,6 +997,9 @@ handle_agent_profile_route :: proc(
 			}
 			hub_broadcast_event(&srv.hub, evt)
 			write_token_cache_invalidate_agent(&srv.write_tokens, prof.actor_id)
+			if patch.has_enabled && (!prev_ok || prev_prof.enabled != prof.enabled) {
+				server_broadcast_agent_sync_listening_updates(srv, prof.actor_id)
+			}
 			if prof.enabled {
 				trigger_notifier_wake(&srv.trigger_notifier)
 			}

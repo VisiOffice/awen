@@ -17,6 +17,7 @@ export interface AgentToolOption {
 
 export const DEFAULT_AGENT_ALLOWED_TOOLS: readonly string[] = [
   "read_messages",
+  "read_sync_transcript",
   "search",
   "reply_in_thread",
   "react",
@@ -32,6 +33,12 @@ export const AGENT_TOOL_OPTIONS: readonly AgentToolOption[] = [
     id: "read_messages",
     label: "Read messages",
     description: "Read channel history and threads where the agent is a member",
+    defaultSafe: true,
+  },
+  {
+    id: "read_sync_transcript",
+    label: "Read Sync transcripts",
+    description: "Read spoken transcripts from Syncs in channels where the agent is a member",
     defaultSafe: true,
   },
   {

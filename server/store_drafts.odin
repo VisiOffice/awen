@@ -96,7 +96,7 @@ store_create_draft :: proc(
 	}
 
 	now := protocol.now_unix()
-	is_proactive, pro_err := check_proactive_post_allowed_locked(s, actor, ch.id, explicit_proactive, now)
+	is_proactive, pro_err := check_proactive_post_allowed_locked(s, actor, ch.id, explicit_proactive, now, for_draft = true)
 	if pro_err != "" {
 		return {}, {}, pro_err
 	}
@@ -264,6 +264,7 @@ store_send_draft :: proc(
 		reply_count    = 0,
 		created_at     = now,
 		approval       = approval,
+		proactive      = proactive_draft_locked(s, draft.id),
 	}
 	s.messages[msg.id] = msg
 	append(&s.message_order, msg.id)
