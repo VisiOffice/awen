@@ -209,7 +209,13 @@ fun ChannelDetailsSheet(
                                             PresenceAvatar(actor, actor.displayName, isOnline, size = 32.dp)
                                             Column(modifier = Modifier.weight(1f)) {
                                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                                    Text(actor.displayName, fontWeight = FontWeight.Medium)
+                                                    Text(
+                                                        actor.displayName,
+                                                        fontWeight = FontWeight.Medium,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        modifier = Modifier.weight(1f, fill = false),
+                                                    )
                                                     if (!actor.statusEmoji.isNullOrBlank()) {
                                                         Text(actor.statusEmoji!!, fontSize = 13.sp)
                                                     }
@@ -270,7 +276,13 @@ fun ChannelDetailsSheet(
                                                     verticalAlignment = Alignment.CenterVertically,
                                                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                                                 ) {
-                                                    Text(actor.displayName, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                    Text(
+                                                        actor.displayName,
+                                                        fontWeight = FontWeight.Medium,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        modifier = Modifier.weight(1f, fill = false),
+                                                    )
                                                     AgentAIBadge()
                                                     if (isPaused) AgentPausedBadge()
                                                     else if (isWorking) AgentWorkingBadge()
@@ -969,7 +981,14 @@ fun ThreadSheet(
                     PresenceAvatar(rootAuthor, root.authorId, root.authorId in onlineActorIds, size = 30.dp)
                     Column(modifier = Modifier.weight(1f)) {
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text(rootAuthor?.displayName ?: root.authorId, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.labelLarge)
+                            Text(
+                                rootAuthor?.displayName ?: root.authorId,
+                                fontWeight = FontWeight.SemiBold,
+                                style = MaterialTheme.typography.labelLarge,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
                             if (rootAuthor?.isAgent == true) AgentAIBadge()
                             if (root.proactive) ProactiveMessageBadge()
                         }
@@ -1001,14 +1020,18 @@ fun ThreadSheet(
                                     author?.displayName ?: r.authorId,
                                     fontWeight = FontWeight.SemiBold,
                                     style = MaterialTheme.typography.labelMedium,
-                                    modifier = Modifier.clickable(enabled = author?.isAgent == true) {
-                                        if (author != null && author.isAgent) onInspectAgent(author)
-                                    },
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier
+                                        .weight(1f, fill = false)
+                                        .clickable(enabled = author?.isAgent == true) {
+                                            if (author != null && author.isAgent) onInspectAgent(author)
+                                        },
                                 )
                                 if (author?.isAgent == true) AgentAIBadge()
                                 if (r.proactive) ProactiveMessageBadge()
                                 if (r.alsoSendToChannel) {
-                                    Text("broadcast", style = MaterialTheme.typography.labelSmall, color = AwenAccent)
+                                    Text("broadcast", style = MaterialTheme.typography.labelSmall, color = AwenAccent, maxLines = 1)
                                 }
                             }
                             r.approval?.let { approval ->

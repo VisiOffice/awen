@@ -184,9 +184,11 @@ fun MessageCard(
                         fontSize = 14.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.clickable(enabled = author?.isAgent == true && onInspectAgent != null) {
-                            if (author != null && author.isAgent) onInspectAgent?.invoke(author)
-                        },
+                        modifier = Modifier
+                            .weight(1f, fill = false)
+                            .clickable(enabled = author?.isAgent == true && onInspectAgent != null) {
+                                if (author != null && author.isAgent) onInspectAgent?.invoke(author)
+                            },
                     )
                     if (!author?.statusEmoji.isNullOrBlank()) {
                         Text(author!!.statusEmoji!!, fontSize = 13.sp)
@@ -202,6 +204,7 @@ fun MessageCard(
                             formatShortTime(msg.createdAt),
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f),
+                            maxLines = 1,
                         )
                     }
                     if (msg.editedAt != null && msg.editedAt > 0L) {
@@ -210,6 +213,7 @@ fun MessageCard(
                             style = MaterialTheme.typography.labelSmall,
                             fontStyle = FontStyle.Italic,
                             color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f),
+                            maxLines = 1,
                         )
                     }
                 }

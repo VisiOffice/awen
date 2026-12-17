@@ -23,6 +23,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -31,6 +32,7 @@ import app.visioffice.awen.ui.theme.AwenAccent
 import app.visioffice.awen.ui.theme.AwenAgentCyan
 import app.visioffice.awen.ui.theme.AwenBgSurface
 import app.visioffice.awen.ui.theme.AwenGreen
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import java.util.TimeZone
 
@@ -308,13 +310,17 @@ fun AgentProfileSheet(
                     OutlinedButton(
                         enabled = !busyPause && !busyRevoke,
                         onClick = {
+                            if (busyPause || busyRevoke) return@OutlinedButton
                             busyPause = true
                             loadError = null
                             scope.launch {
-                                onTogglePause(latestActor.id, !isPaused).onFailure { err ->
-                                    loadError = err.message ?: "Failed to update pause state"
+                                try {
+                                    onTogglePause(latestActor.id, !isPaused).onFailure { err ->
+                                        loadError = err.message ?: "Failed to update pause state"
+                                    }
+                                } finally {
+                                    busyPause = false
                                 }
-                                busyPause = false
                             }
                         },
                         modifier = Modifier.weight(1f),
@@ -329,7 +335,10 @@ fun AgentProfileSheet(
                     }
                     OutlinedButton(
                         enabled = !busyPause && !busyRevoke,
-                        onClick = { showRevokeConfirm = true },
+                        onClick = {
+                            if (busyPause || busyRevoke) return@OutlinedButton
+                            showRevokeConfirm = true
+                        },
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
                         modifier = Modifier.weight(1f),
                     ) {
@@ -354,24 +363,28 @@ fun AgentProfileSheet(
                     enabled = !busyRevoke,
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
                     onClick = {
+                        if (busyRevoke) return@Button
                         busyRevoke = true
                         scope.launch {
-                            onRevoke(latestActor.id)
-                                .onSuccess {
-                                    showRevokeConfirm = false
-                                    onDismiss()
-                                }
-                                .onFailure { err ->
-                                    loadError = err.message ?: "Revoke failed"
-                                    showRevokeConfirm = false
-                                }
-                            busyRevoke = false
+                            try {
+                                onRevoke(latestActor.id)
+                                    .onSuccess {
+                                        showRevokeConfirm = false
+                                        onDismiss()
+                                    }
+                                    .onFailure { err ->
+                                        loadError = err.message ?: "Revoke failed"
+                                        showRevokeConfirm = false
+                                    }
+                            } finally {
+                                busyRevoke = false
+                            }
                         }
                     },
                 ) { Text("Revoke") }
             },
             dismissButton = {
-                TextButton(enabled = !busyRevoke, onClick = { showRevokeConfirm = false }) { Text("Cancel") }
+                TextButton(enabled = !busyRevoke, onClick = { if (!busyRevoke) showRevokeConfirm = false }) { Text("Cancel") }
             },
         )
     }
@@ -386,12 +399,13 @@ private fun ProfileInfoRow(
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
     ) {
         Text(
             text = label,
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
-            modifier = Modifier.weight(1f),
+            maxLines = 1,
         )
         Text(
             text = value,
@@ -400,6 +414,10 @@ private fun ProfileInfoRow(
             color = valueColor,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.End,
+            modifier = Modifier
+                .weight(1f, fill = false)
+                .padding(start = 12.dp),
         )
     }
 }
@@ -434,7 +452,7 @@ fun CreateAgentDialog(
     var copiedToken by remember { mutableStateOf(false) }
 
     AlertDialog(
-        onDismissRequest = { if (!busy) onDismiss() },
+        onDismissRequest = { if (!busy && outcome == null) onDismiss() },
         title = {
             Text(if (outcome == null) "Create AI Agent" else "Agent Created")
         },
@@ -605,21 +623,27 @@ fun CreateAgentDialog(
                 Button(
                     enabled = !busy && handle.trim().isNotEmpty(),
                     onClick = {
+                        if (busy) return@Button
+                        val cleanHandle = handle.trim()
+                        if (cleanHandle.isEmpty()) return@Button
                         busy = true
                         error = null
                         scope.launch {
-                            val req = AgentCreateRequest(
-                                handle = handle.trim(),
-                                displayName = displayName.trim().ifEmpty { handle.trim() },
-                                instructions = instructions.trim(),
-                                autonomy = autonomy,
-                                sendMode = sendMode,
-                                runtime = runtime,
-                            )
-                            onCreateAgent(req, selectedChannelIds.toList())
-                                .onSuccess { outcome = it }
-                                .onFailure { err -> error = err.message ?: "Failed to create agent" }
-                            busy = false
+                            try {
+                                val req = AgentCreateRequest(
+                                    handle = cleanHandle,
+                                    displayName = displayName.trim().ifEmpty { cleanHandle },
+                                    instructions = instructions.trim(),
+                                    autonomy = autonomy,
+                                    sendMode = sendMode,
+                                    runtime = runtime,
+                                )
+                                onCreateAgent(req, selectedChannelIds.toList())
+                                    .onSuccess { outcome = it }
+                                    .onFailure { err -> error = err.message ?: "Failed to create agent" }
+                            } finally {
+                                busy = false
+                            }
                         }
                     },
                 ) {
@@ -633,7 +657,7 @@ fun CreateAgentDialog(
         },
         dismissButton = {
             if (outcome == null) {
-                TextButton(enabled = !busy, onClick = onDismiss) { Text("Cancel") }
+                TextButton(enabled = !busy, onClick = { if (!busy) onDismiss() }) { Text("Cancel") }
             }
         },
     )
@@ -665,12 +689,15 @@ fun AgentSettingsSheet(
     val isPaused = state.agentState.isAgentPaused(agent.id)
     val nonDmChannels = remember(state.channels) { state.channels.filter { !it.isDM } }
 
-    var tab by remember { mutableIntStateOf(0) }
-    var bannerError by remember { mutableStateOf<String?>(null) }
-    var bannerNotice by remember { mutableStateOf<String?>(null) }
+    var tab by remember(agent.id) { mutableIntStateOf(0) }
+    var bannerError by remember(agent.id) { mutableStateOf<String?>(null) }
+    var bannerNotice by remember(agent.id) { mutableStateOf<String?>(null) }
 
     // Profile form state
     var initializedProfile by remember(agent.id) { mutableStateOf(false) }
+    var loadingProfile by remember(agent.id) { mutableStateOf(existingProfile == null) }
+    var profileLoadError by remember(agent.id) { mutableStateOf<String?>(null) }
+    var profileDirty by remember(agent.id) { mutableStateOf(false) }
     var instructions by remember(agent.id) { mutableStateOf(existingProfile?.instructions.orEmpty()) }
     var model by remember(agent.id) { mutableStateOf(existingProfile?.normalizedModel.orEmpty()) }
     var autonomy by remember(agent.id) { mutableStateOf(existingProfile?.autonomy ?: AgentAutonomy.ON_REQUEST.wireValue) }
@@ -686,39 +713,77 @@ fun AgentSettingsSheet(
     // Per-channel autonomy state
     var channelOverrides by remember(agent.id) { mutableStateOf<Map<String, String>>(emptyMap()) }
     var loadingAutonomy by remember(agent.id) { mutableStateOf(false) }
-    var busyChannelId by remember(agent.id) { mutableStateOf<String?>(null) }
+    var busyChannelIds by remember(agent.id) { mutableStateOf<Set<String>>(emptySet()) }
 
     // Automations state
     var automations by remember(agent.id) { mutableStateOf<List<AgentAutomation>>(emptyList()) }
     var loadingAutomations by remember(agent.id) { mutableStateOf(false) }
     var editingAutomation by remember(agent.id) { mutableStateOf<AgentAutomation?>(null) }
     var showAutomationForm by remember(agent.id) { mutableStateOf(false) }
-    var busyAutomationId by remember(agent.id) { mutableStateOf<String?>(null) }
+    var busyAutomationIds by remember(agent.id) { mutableStateOf<Set<String>>(emptySet()) }
+
+    val profileLoaded = existingProfile != null || initializedProfile
+
+    suspend fun fetchProfile() {
+        loadingProfile = true
+        profileLoadError = null
+        try {
+            onLoadProfile(agent.id)
+                .onSuccess { p ->
+                    profileLoadError = null
+                    if (!profileDirty) {
+                        instructions = p.instructions
+                        model = p.normalizedModel.orEmpty()
+                        autonomy = p.autonomy
+                        sendMode = p.sendMode
+                        runtime = p.runtime
+                        dailyBudgetText = p.dailyTurnBudget?.toString().orEmpty()
+                        selectedTools = p.effectiveAllowedTools.toSet()
+                    }
+                    initializedProfile = true
+                }
+                .onFailure { err ->
+                    val msg = err.message ?: "Failed to load agent profile"
+                    profileLoadError = msg
+                    bannerError = msg
+                }
+        } finally {
+            loadingProfile = false
+        }
+    }
 
     LaunchedEffect(agent.id) {
-        onLoadProfile(agent.id).onSuccess { p ->
-            if (!initializedProfile) {
-                instructions = p.instructions
-                model = p.normalizedModel.orEmpty()
-                autonomy = p.autonomy
-                sendMode = p.sendMode
-                runtime = p.runtime
-                dailyBudgetText = p.dailyTurnBudget?.toString().orEmpty()
-                selectedTools = p.effectiveAllowedTools.toSet()
-                initializedProfile = true
+        loadingAutonomy = true
+        loadingAutomations = true
+        coroutineScope {
+            launch { fetchProfile() }
+            launch {
+                try {
+                    onLoadAutonomy(agent.id)
+                        .onSuccess { res ->
+                            channelOverrides = res.overrides.associate { it.channelId to it.autonomy }
+                        }
+                        .onFailure { err ->
+                            bannerError = err.message ?: "Failed to load channel autonomy"
+                        }
+                } finally {
+                    loadingAutonomy = false
+                }
+            }
+            launch {
+                try {
+                    onLoadAutomations(agent.id)
+                        .onSuccess { list ->
+                            automations = list
+                        }
+                        .onFailure { err ->
+                            bannerError = err.message ?: "Failed to load automations"
+                        }
+                } finally {
+                    loadingAutomations = false
+                }
             }
         }
-        loadingAutonomy = true
-        onLoadAutonomy(agent.id).onSuccess { res ->
-            channelOverrides = res.overrides.associate { it.channelId to it.autonomy }
-        }
-        loadingAutonomy = false
-
-        loadingAutomations = true
-        onLoadAutomations(agent.id).onSuccess { list ->
-            automations = list
-        }
-        loadingAutomations = false
     }
 
     ModalBottomSheet(onDismissRequest = onDismiss) {
@@ -758,222 +823,339 @@ fun AgentSettingsSheet(
 
             when (tab) {
                 0 -> {
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        OutlinedTextField(
-                            value = instructions,
-                            onValueChange = { instructions = it },
-                            label = { Text("Role & instructions") },
-                            minLines = 3,
-                            maxLines = 8,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-
-                        OutlinedTextField(
-                            value = model,
-                            onValueChange = { model = it },
-                            label = { Text("Model (blank = workspace default)") },
-                            placeholder = { Text("anthropic/claude-opus-5-5") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            AssistChip(
-                                onClick = { model = "" },
-                                label = { Text("Workspace default", fontSize = 11.sp) },
+                    if (loadingProfile && !profileLoaded) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                                .padding(24.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            CircularProgressIndicator()
+                        }
+                    } else if (profileLoadError != null && !profileLoaded) {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                                .padding(24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text(
+                                profileLoadError ?: "Failed to load agent profile",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
                             )
-                            AgentDefaults.MODEL_SUGGESTIONS.forEach { m ->
-                                AssistChip(
-                                    onClick = { model = m },
-                                    label = { Text(m.substringAfter("/"), fontSize = 11.sp) },
-                                )
-                            }
-                        }
-
-                        Text("Default Autonomy", style = MaterialTheme.typography.labelMedium)
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            AgentAutonomy.entries.forEach { opt ->
-                                FilterChip(
-                                    selected = autonomy == opt.wireValue,
-                                    onClick = { autonomy = opt.wireValue },
-                                    label = { Text(opt.displayName, fontSize = 12.sp) },
-                                )
-                            }
-                        }
-
-                        Text("Send Mode", style = MaterialTheme.typography.labelMedium)
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            AgentSendMode.entries.forEach { opt ->
-                                FilterChip(
-                                    selected = sendMode == opt.wireValue,
-                                    onClick = { sendMode = opt.wireValue },
-                                    label = { Text(opt.displayName, fontSize = 12.sp) },
-                                )
-                            }
-                        }
-
-                        Text("Runtime", style = MaterialTheme.typography.labelMedium)
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            AgentRuntime.entries.forEach { opt ->
-                                FilterChip(
-                                    selected = runtime == opt.wireValue,
-                                    onClick = { runtime = opt.wireValue },
-                                    label = { Text(opt.displayName, fontSize = 12.sp) },
-                                )
-                            }
-                        }
-
-                        OutlinedTextField(
-                            value = dailyBudgetText,
-                            onValueChange = { v -> dailyBudgetText = v.filter { it.isDigit() } },
-                            label = { Text("Daily turn budget (blank = unlimited)") },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-
-                        // Allowed Tools
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text("Allowed Tools", style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
-                            TextButton(
-                                onClick = { selectedTools = AgentDefaults.DEFAULT_ALLOWED_TOOLS.toSet() },
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            OutlinedButton(
+                                enabled = !loadingProfile,
+                                onClick = {
+                                    if (loadingProfile) return@OutlinedButton
+                                    bannerError = null
+                                    scope.launch { fetchProfile() }
+                                },
                             ) {
-                                Text("Reset safe defaults", fontSize = 11.sp)
+                                Text("Retry")
                             }
                         }
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = AwenBgSurface,
-                            modifier = Modifier.fillMaxWidth(),
+                    } else {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                AgentDefaults.TOOL_OPTIONS.forEach { opt ->
-                                    val checked = opt.id in selectedTools
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(6.dp))
-                                            .clickable {
-                                                selectedTools = if (checked) selectedTools - opt.id else selectedTools + opt.id
-                                            }
-                                            .padding(vertical = 4.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
+                            if (profileLoadError != null) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Text(
+                                        "Couldn't refresh latest settings. Retry before saving.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.error,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    OutlinedButton(
+                                        enabled = !loadingProfile,
+                                        onClick = {
+                                            if (loadingProfile) return@OutlinedButton
+                                            bannerError = null
+                                            scope.launch { fetchProfile() }
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                                     ) {
-                                        Checkbox(
-                                            checked = checked,
-                                            onCheckedChange = { isChecked ->
-                                                selectedTools = if (isChecked) selectedTools + opt.id else selectedTools - opt.id
-                                            },
-                                        )
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                            ) {
-                                                Text(opt.label, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
-                                                if (!opt.defaultSafe) {
-                                                    Text(
-                                                        "opt-in",
-                                                        fontSize = 9.sp,
-                                                        color = AwenAmber,
-                                                        modifier = Modifier
-                                                            .background(AwenAmber.copy(alpha = 0.16f), RoundedCornerShape(4.dp))
-                                                            .padding(horizontal = 4.dp, vertical = 1.dp),
-                                                    )
+                                        Text("Retry", fontSize = 11.sp)
+                                    }
+                                }
+                            }
+                            OutlinedTextField(
+                                value = instructions,
+                                onValueChange = {
+                                    instructions = it
+                                    profileDirty = true
+                                },
+                                label = { Text("Role & instructions") },
+                                minLines = 3,
+                                maxLines = 8,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+
+                            OutlinedTextField(
+                                value = model,
+                                onValueChange = {
+                                    model = it
+                                    profileDirty = true
+                                },
+                                label = { Text("Model (blank = workspace default)") },
+                                placeholder = { Text("anthropic/claude-opus-5-5") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                AssistChip(
+                                    onClick = {
+                                        model = ""
+                                        profileDirty = true
+                                    },
+                                    label = { Text("Workspace default", fontSize = 11.sp) },
+                                )
+                                AgentDefaults.MODEL_SUGGESTIONS.forEach { m ->
+                                    AssistChip(
+                                        onClick = {
+                                            model = m
+                                            profileDirty = true
+                                        },
+                                        label = { Text(m.substringAfter("/"), fontSize = 11.sp) },
+                                    )
+                                }
+                            }
+
+                            Text("Default Autonomy", style = MaterialTheme.typography.labelMedium)
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                AgentAutonomy.entries.forEach { opt ->
+                                    FilterChip(
+                                        selected = autonomy == opt.wireValue,
+                                        onClick = {
+                                            autonomy = opt.wireValue
+                                            profileDirty = true
+                                        },
+                                        label = { Text(opt.displayName, fontSize = 12.sp) },
+                                    )
+                                }
+                            }
+
+                            Text("Send Mode", style = MaterialTheme.typography.labelMedium)
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                AgentSendMode.entries.forEach { opt ->
+                                    FilterChip(
+                                        selected = sendMode == opt.wireValue,
+                                        onClick = {
+                                            sendMode = opt.wireValue
+                                            profileDirty = true
+                                        },
+                                        label = { Text(opt.displayName, fontSize = 12.sp) },
+                                    )
+                                }
+                            }
+
+                            Text("Runtime", style = MaterialTheme.typography.labelMedium)
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                AgentRuntime.entries.forEach { opt ->
+                                    FilterChip(
+                                        selected = runtime == opt.wireValue,
+                                        onClick = {
+                                            runtime = opt.wireValue
+                                            profileDirty = true
+                                        },
+                                        label = { Text(opt.displayName, fontSize = 12.sp) },
+                                    )
+                                }
+                            }
+
+                            OutlinedTextField(
+                                value = dailyBudgetText,
+                                onValueChange = { v ->
+                                    dailyBudgetText = v.filter { it.isDigit() }
+                                    profileDirty = true
+                                },
+                                label = { Text("Daily turn budget (blank = unlimited)") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+
+                            // Allowed Tools
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text("Allowed Tools", style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
+                                TextButton(
+                                    onClick = {
+                                        selectedTools = AgentDefaults.DEFAULT_ALLOWED_TOOLS.toSet()
+                                        profileDirty = true
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                ) {
+                                    Text("Reset safe defaults", fontSize = 11.sp)
+                                }
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = AwenBgSurface,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    AgentDefaults.TOOL_OPTIONS.forEach { opt ->
+                                        val checked = opt.id in selectedTools
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .clickable {
+                                                    selectedTools = if (checked) selectedTools - opt.id else selectedTools + opt.id
+                                                    profileDirty = true
                                                 }
-                                            }
-                                            Text(
-                                                opt.description,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
+                                                .padding(vertical = 4.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Checkbox(
+                                                checked = checked,
+                                                onCheckedChange = { isChecked ->
+                                                    selectedTools = if (isChecked) selectedTools + opt.id else selectedTools - opt.id
+                                                    profileDirty = true
+                                                },
                                             )
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                ) {
+                                                    Text(opt.label, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
+                                                    if (!opt.defaultSafe) {
+                                                        Text(
+                                                            "opt-in",
+                                                            fontSize = 9.sp,
+                                                            color = AwenAmber,
+                                                            modifier = Modifier
+                                                                .background(AwenAmber.copy(alpha = 0.16f), RoundedCornerShape(4.dp))
+                                                                .padding(horizontal = 4.dp, vertical = 1.dp),
+                                                        )
+                                                    }
+                                                }
+                                                Text(
+                                                    opt.description,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
+                                                )
+                                            }
                                         }
                                     }
                                 }
                             }
-                        }
 
-                        // Save button
-                        Button(
-                            enabled = !savingProfile,
-                            modifier = Modifier.fillMaxWidth(),
-                            onClick = {
-                                savingProfile = true
-                                bannerError = null
-                                bannerNotice = null
-                                scope.launch {
-                                    val cleanModel = model.trim()
-                                    val budgetInt = dailyBudgetText.trim().toIntOrNull()
-                                    val toolsField = if (AgentDefaults.isUsingDefaultAllowedTools(selectedTools)) {
+                            // Save button
+                            Button(
+                                enabled = !savingProfile && profileLoaded && profileLoadError == null,
+                                modifier = Modifier.fillMaxWidth(),
+                                onClick = {
+                                    if (savingProfile || !profileLoaded || profileLoadError != null) return@Button
+                                    val trimmedBudget = dailyBudgetText.trim()
+                                    val budgetField: PatchField<Int> = if (trimmedBudget.isEmpty()) {
                                         PatchField.Clear
                                     } else {
-                                        PatchField.Set(selectedTools.toList().sorted())
+                                        val budgetInt = trimmedBudget.toIntOrNull()
+                                        if (budgetInt == null || budgetInt < 0) {
+                                            bannerError = "Daily turn budget must be a valid non-negative number or left blank for unlimited."
+                                            bannerNotice = null
+                                            return@Button
+                                        }
+                                        PatchField.Set(budgetInt)
                                     }
-                                    val patch = AgentProfilePatch(
-                                        instructions = instructions,
-                                        model = if (cleanModel.isEmpty()) PatchField.Clear else PatchField.Set(cleanModel),
-                                        autonomy = autonomy,
-                                        sendMode = sendMode,
-                                        runtime = runtime,
-                                        dailyTurnBudget = if (budgetInt == null) PatchField.Clear else PatchField.Set(budgetInt),
-                                        allowedTools = toolsField,
-                                    )
-                                    onSaveProfile(latestActor.id, patch)
-                                        .onSuccess { bannerNotice = "Saved profile settings." }
-                                        .onFailure { err -> bannerError = err.message ?: "Save failed" }
-                                    savingProfile = false
-                                }
-                            },
-                        ) {
-                            if (savingProfile) {
-                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.White)
-                            } else {
-                                Text("Save Changes")
-                            }
-                        }
-
-                        HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                            OutlinedButton(
-                                enabled = !savingProfile,
-                                onClick = {
                                     savingProfile = true
                                     bannerError = null
                                     bannerNotice = null
                                     scope.launch {
-                                        onTogglePause(latestActor.id, !isPaused)
-                                            .onSuccess { bannerNotice = if (!isPaused) "Agent paused." else "Agent resumed." }
-                                            .onFailure { err -> bannerError = err.message ?: "Action failed" }
-                                        savingProfile = false
+                                        try {
+                                            val cleanModel = model.trim()
+                                            val toolsField = if (AgentDefaults.isUsingDefaultAllowedTools(selectedTools)) {
+                                                PatchField.Clear
+                                            } else {
+                                                PatchField.Set(selectedTools.toList().sorted())
+                                            }
+                                            val patch = AgentProfilePatch(
+                                                instructions = instructions,
+                                                model = if (cleanModel.isEmpty()) PatchField.Clear else PatchField.Set(cleanModel),
+                                                autonomy = autonomy,
+                                                sendMode = sendMode,
+                                                runtime = runtime,
+                                                dailyTurnBudget = budgetField,
+                                                allowedTools = toolsField,
+                                            )
+                                            onSaveProfile(latestActor.id, patch)
+                                                .onSuccess {
+                                                    profileDirty = false
+                                                    bannerNotice = "Saved profile settings."
+                                                }
+                                                .onFailure { err -> bannerError = err.message ?: "Save failed" }
+                                        } finally {
+                                            savingProfile = false
+                                        }
                                     }
                                 },
-                                modifier = Modifier.weight(1f),
                             ) {
-                                Icon(
-                                    if (isPaused) Icons.Default.PlayArrow else Icons.Default.Pause,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                                Spacer(Modifier.width(4.dp))
-                                Text(if (isPaused) "Resume Agent" else "Pause Agent")
+                                if (savingProfile) {
+                                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.White)
+                                } else {
+                                    Text("Save Changes")
+                                }
                             }
-                            OutlinedButton(
-                                enabled = !savingProfile,
-                                colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
-                                onClick = { showRevokeConfirm = true },
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Icon(Icons.Default.Block, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Revoke Agent")
+
+                            HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                OutlinedButton(
+                                    enabled = !savingProfile,
+                                    onClick = {
+                                        if (savingProfile) return@OutlinedButton
+                                        savingProfile = true
+                                        bannerError = null
+                                        bannerNotice = null
+                                        val nextPaused = !isPaused
+                                        scope.launch {
+                                            try {
+                                                onTogglePause(latestActor.id, nextPaused)
+                                                    .onSuccess { bannerNotice = if (nextPaused) "Agent paused." else "Agent resumed." }
+                                                    .onFailure { err -> bannerError = err.message ?: "Action failed" }
+                                            } finally {
+                                                savingProfile = false
+                                            }
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Icon(
+                                        if (isPaused) Icons.Default.PlayArrow else Icons.Default.Pause,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(if (isPaused) "Resume Agent" else "Pause Agent")
+                                }
+                                OutlinedButton(
+                                    enabled = !savingProfile,
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                                    onClick = {
+                                        if (savingProfile) return@OutlinedButton
+                                        showRevokeConfirm = true
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Icon(Icons.Default.Block, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Revoke Agent")
+                                }
                             }
                         }
                     }
@@ -997,14 +1179,14 @@ fun AgentSettingsSheet(
                         ) {
                             item {
                                 Text(
-                                    "Override this agent's default autonomy (${AgentAutonomy.displayName(autonomy)}) per channel.",
+                                    "Override this agent's default autonomy (${AgentAutonomy.displayName(existingProfile?.autonomy ?: autonomy)}) per channel.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
                                 )
                             }
                             items(nonDmChannels, key = { it.id }) { ch ->
                                 val overrideVal = channelOverrides[ch.id]
-                                val isBusy = busyChannelId == ch.id
+                                val isBusy = ch.id in busyChannelIds
                                 Surface(
                                     shape = RoundedCornerShape(10.dp),
                                     color = AwenBgSurface,
@@ -1025,13 +1207,17 @@ fun AgentSettingsSheet(
                                                 selected = overrideVal == null,
                                                 enabled = !isBusy,
                                                 onClick = {
-                                                    busyChannelId = ch.id
+                                                    if (ch.id in busyChannelIds) return@FilterChip
+                                                    busyChannelIds = busyChannelIds + ch.id
                                                     bannerError = null
                                                     scope.launch {
-                                                        onSetChannelAutonomy(latestActor.id, ch.id, null)
-                                                            .onSuccess { channelOverrides = channelOverrides - ch.id }
-                                                            .onFailure { err -> bannerError = err.message }
-                                                        busyChannelId = null
+                                                        try {
+                                                            onSetChannelAutonomy(latestActor.id, ch.id, null)
+                                                                .onSuccess { channelOverrides = channelOverrides - ch.id }
+                                                                .onFailure { err -> bannerError = err.message ?: "Failed to update channel autonomy" }
+                                                        } finally {
+                                                            busyChannelIds = busyChannelIds - ch.id
+                                                        }
                                                     }
                                                 },
                                                 label = { Text("Default", fontSize = 11.sp) },
@@ -1041,20 +1227,24 @@ fun AgentSettingsSheet(
                                                     selected = overrideVal == opt.wireValue,
                                                     enabled = !isBusy,
                                                     onClick = {
-                                                        busyChannelId = ch.id
+                                                        if (ch.id in busyChannelIds) return@FilterChip
+                                                        busyChannelIds = busyChannelIds + ch.id
                                                         bannerError = null
                                                         scope.launch {
-                                                            onSetChannelAutonomy(latestActor.id, ch.id, opt.wireValue)
-                                                                .onSuccess { res ->
-                                                                    val ov = res.override
-                                                                    channelOverrides = if (ov != null) {
-                                                                        channelOverrides + (ch.id to ov)
-                                                                    } else {
-                                                                        channelOverrides - ch.id
+                                                            try {
+                                                                onSetChannelAutonomy(latestActor.id, ch.id, opt.wireValue)
+                                                                    .onSuccess { res ->
+                                                                        val ov = res.override
+                                                                        channelOverrides = if (ov != null) {
+                                                                            channelOverrides + (ch.id to ov)
+                                                                        } else {
+                                                                            channelOverrides - ch.id
+                                                                        }
                                                                     }
-                                                                }
-                                                                .onFailure { err -> bannerError = err.message }
-                                                            busyChannelId = null
+                                                                    .onFailure { err -> bannerError = err.message ?: "Failed to update channel autonomy" }
+                                                            } finally {
+                                                                busyChannelIds = busyChannelIds - ch.id
+                                                            }
                                                         }
                                                     },
                                                     label = { Text(opt.displayName, fontSize = 11.sp) },
@@ -1103,7 +1293,7 @@ fun AgentSettingsSheet(
                             LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 items(automations, key = { it.id }) { auto ->
                                     val chName = channelsById[auto.channelId]?.name ?: auto.channelId
-                                    val isBusy = busyAutomationId == auto.id
+                                    val isBusy = auto.id in busyAutomationIds
                                     Surface(
                                         shape = RoundedCornerShape(10.dp),
                                         color = AwenBgSurface,
@@ -1132,15 +1322,19 @@ fun AgentSettingsSheet(
                                                     checked = auto.enabled,
                                                     enabled = !isBusy,
                                                     onCheckedChange = { nextEnabled ->
-                                                        busyAutomationId = auto.id
+                                                        if (auto.id in busyAutomationIds) return@Switch
+                                                        busyAutomationIds = busyAutomationIds + auto.id
                                                         bannerError = null
                                                         scope.launch {
-                                                            onUpdateAutomation(auto.id, AgentAutomationPatch(enabled = nextEnabled))
-                                                                .onSuccess { updated ->
-                                                                    automations = automations.map { if (it.id == updated.id) updated else it }
-                                                                }
-                                                                .onFailure { err -> bannerError = err.message }
-                                                            busyAutomationId = null
+                                                            try {
+                                                                onUpdateAutomation(auto.id, AgentAutomationPatch(enabled = nextEnabled))
+                                                                    .onSuccess { updated ->
+                                                                        automations = automations.map { if (it.id == updated.id) updated else it }
+                                                                    }
+                                                                    .onFailure { err -> bannerError = err.message ?: "Failed to update automation" }
+                                                            } finally {
+                                                                busyAutomationIds = busyAutomationIds - auto.id
+                                                            }
                                                         }
                                                     },
                                                 )
@@ -1157,17 +1351,21 @@ fun AgentSettingsSheet(
                                                 OutlinedButton(
                                                     enabled = !isBusy && !isPaused,
                                                     onClick = {
-                                                        busyAutomationId = auto.id
+                                                        if (auto.id in busyAutomationIds || isPaused) return@OutlinedButton
+                                                        busyAutomationIds = busyAutomationIds + auto.id
                                                         bannerError = null
                                                         bannerNotice = null
                                                         scope.launch {
-                                                            onRunAutomationNow(auto.id)
-                                                                .onSuccess { res ->
-                                                                    automations = automations.map { if (it.id == res.automation.id) res.automation else it }
-                                                                    bannerNotice = "Automation triggered."
-                                                                }
-                                                                .onFailure { err -> bannerError = err.message }
-                                                            busyAutomationId = null
+                                                            try {
+                                                                onRunAutomationNow(auto.id)
+                                                                    .onSuccess { res ->
+                                                                        automations = automations.map { if (it.id == res.automation.id) res.automation else it }
+                                                                        bannerNotice = "Automation triggered."
+                                                                    }
+                                                                    .onFailure { err -> bannerError = err.message ?: "Failed to trigger automation" }
+                                                            } finally {
+                                                                busyAutomationIds = busyAutomationIds - auto.id
+                                                            }
                                                         }
                                                     },
                                                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
@@ -1179,6 +1377,7 @@ fun AgentSettingsSheet(
                                                 OutlinedButton(
                                                     enabled = !isBusy,
                                                     onClick = {
+                                                        if (auto.id in busyAutomationIds) return@OutlinedButton
                                                         editingAutomation = auto
                                                         showAutomationForm = true
                                                     },
@@ -1189,13 +1388,17 @@ fun AgentSettingsSheet(
                                                 TextButton(
                                                     enabled = !isBusy,
                                                     onClick = {
-                                                        busyAutomationId = auto.id
+                                                        if (auto.id in busyAutomationIds) return@TextButton
+                                                        busyAutomationIds = busyAutomationIds + auto.id
                                                         bannerError = null
                                                         scope.launch {
-                                                            onDeleteAutomation(auto.id)
-                                                                .onSuccess { automations = automations.filterNot { it.id == auto.id } }
-                                                                .onFailure { err -> bannerError = err.message }
-                                                            busyAutomationId = null
+                                                            try {
+                                                                onDeleteAutomation(auto.id)
+                                                                    .onSuccess { automations = automations.filterNot { it.id == auto.id } }
+                                                                    .onFailure { err -> bannerError = err.message ?: "Failed to delete automation" }
+                                                            } finally {
+                                                                busyAutomationIds = busyAutomationIds - auto.id
+                                                            }
                                                         }
                                                     },
                                                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
@@ -1262,24 +1465,28 @@ fun AgentSettingsSheet(
                     enabled = !savingProfile,
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
                     onClick = {
+                        if (savingProfile) return@Button
                         savingProfile = true
                         scope.launch {
-                            onRevoke(latestActor.id)
-                                .onSuccess {
-                                    showRevokeConfirm = false
-                                    onDismiss()
-                                }
-                                .onFailure { err ->
-                                    bannerError = err.message ?: "Revoke failed"
-                                    showRevokeConfirm = false
-                                }
-                            savingProfile = false
+                            try {
+                                onRevoke(latestActor.id)
+                                    .onSuccess {
+                                        showRevokeConfirm = false
+                                        onDismiss()
+                                    }
+                                    .onFailure { err ->
+                                        bannerError = err.message ?: "Revoke failed"
+                                        showRevokeConfirm = false
+                                    }
+                            } finally {
+                                savingProfile = false
+                            }
                         }
                     },
                 ) { Text("Revoke") }
             },
             dismissButton = {
-                TextButton(enabled = !savingProfile, onClick = { showRevokeConfirm = false }) { Text("Cancel") }
+                TextButton(enabled = !savingProfile, onClick = { if (!savingProfile) showRevokeConfirm = false }) { Text("Cancel") }
             },
         )
     }
@@ -1373,13 +1580,17 @@ private fun AutomationEditorDialog(
             Button(
                 enabled = !busy && schedule.isNotBlank() && channelId.isNotBlank() && prompt.isNotBlank(),
                 onClick = {
+                    if (busy) return@Button
                     busy = true
                     error = null
                     scope.launch {
-                        onSave(schedule.trim(), timezone.trim().ifBlank { "UTC" }, channelId, prompt.trim(), enabled)
-                            .onSuccess { onDismiss() }
-                            .onFailure { err -> error = err.message ?: "Save failed" }
-                        busy = false
+                        try {
+                            onSave(schedule.trim(), timezone.trim().ifBlank { "UTC" }, channelId, prompt.trim(), enabled)
+                                .onSuccess { onDismiss() }
+                                .onFailure { err -> error = err.message ?: "Save failed" }
+                        } finally {
+                            busy = false
+                        }
                     }
                 },
             ) {
@@ -1391,7 +1602,7 @@ private fun AutomationEditorDialog(
             }
         },
         dismissButton = {
-            TextButton(enabled = !busy, onClick = onDismiss) { Text("Cancel") }
+            TextButton(enabled = !busy, onClick = { if (!busy) onDismiss() }) { Text("Cancel") }
         },
     )
 }

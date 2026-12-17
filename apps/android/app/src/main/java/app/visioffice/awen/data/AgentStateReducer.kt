@@ -13,6 +13,7 @@ data class AgentWorkspaceState(
     val draftsByChannel: Map<String, List<AgentDraft>> = emptyMap(),
     val suggestionsByChannel: Map<String, List<AgentSuggestion>> = emptyMap(),
     val acceptedSuggestions: List<AcceptedSuggestionNotice> = emptyList(),
+    val seenAcceptedSuggestionIds: Set<String> = emptySet(),
 ) {
     fun isAgentPaused(actorId: String): Boolean =
         actorId in pausedAgentIds || profilesById[actorId]?.enabled == false
@@ -67,8 +68,10 @@ data class AgentWorkspaceState(
 }
 
 object AgentStateReducer {
+    private const val MAX_SEEN_ACCEPTED_SUGGESTIONS = 500
+
     fun canManageAgent(agent: Actor, me: Actor?, workspace: Workspace?): Boolean {
-        if (!agent.isAgent || agent.isRevoked || me == null) return false
+        if (!agent.isAgent || agent.isRevoked || me == null || me.isAgent || me.isRevoked) return false
         if (agent.ownerActorId == me.id) return true
         val role = workspace?.role?.lowercase()
         return role == "owner" || role == "admin"
@@ -194,6 +197,17 @@ object AgentStateReducer {
         return if (next.size == state.statusesByKey.size) state else state.copy(statusesByKey = next)
     }
 
+    fun clearRevokedActors(state: AgentWorkspaceState, actorIds: Collection<String>): AgentWorkspaceState {
+        val revoked = actorIds.toSet()
+        if (revoked.isEmpty()) return state
+        return state.copy(
+            statusesByKey = state.statusesByKey.filterValues { it.actorId !in revoked },
+            pausedAgentIds = state.pausedAgentIds - revoked,
+            agentClientsById = state.agentClientsById.filterKeys { it !in revoked },
+            acceptedSuggestions = state.acceptedSuggestions.filterNot { it.agentActorId in revoked },
+        )
+    }
+
     fun replaceChannelDrafts(
         state: AgentWorkspaceState,
         channelId: String,
@@ -257,22 +271,33 @@ object AgentStateReducer {
         } else {
             state.suggestionsByChannel
         }
-        val nextAccepted = if (suggestion.state == "accepted") {
-            val notice = AcceptedSuggestionNotice(
-                suggestionId = suggestion.id,
-                channelId = suggestion.channelId,
-                threadRootId = suggestion.normalizedThreadRootId,
-                agentActorId = suggestion.agentActorId,
-                summary = suggestion.summary,
-                acceptedAt = nowUnix,
-            )
-            state.acceptedSuggestions.filterNot { it.suggestionId == suggestion.id } + notice
+        val isAccepted = suggestion.state == "accepted"
+        val nextSeen = if (isAccepted) {
+            recordSeenAcceptedSuggestion(state.seenAcceptedSuggestionIds, suggestion.id)
+        } else {
+            state.seenAcceptedSuggestionIds
+        }
+        val nextAccepted = if (isAccepted) {
+            if (suggestion.id in state.seenAcceptedSuggestionIds) {
+                state.acceptedSuggestions
+            } else {
+                val notice = AcceptedSuggestionNotice(
+                    suggestionId = suggestion.id,
+                    channelId = suggestion.channelId,
+                    threadRootId = suggestion.normalizedThreadRootId,
+                    agentActorId = suggestion.agentActorId,
+                    summary = suggestion.summary,
+                    acceptedAt = nowUnix,
+                )
+                state.acceptedSuggestions.filterNot { it.suggestionId == suggestion.id } + notice
+            }
         } else {
             state.acceptedSuggestions.filterNot { it.suggestionId == suggestion.id }
         }
         return state.copy(
             suggestionsByChannel = nextMap,
             acceptedSuggestions = nextAccepted,
+            seenAcceptedSuggestionIds = nextSeen,
         )
     }
 
@@ -302,10 +327,29 @@ object AgentStateReducer {
         channelId: String,
         agentActorId: String,
         threadRootId: String?,
-    ): List<AcceptedSuggestionNotice> =
-        notices.filterNot { n ->
+    ): List<AcceptedSuggestionNotice> {
+        val normRoot = threadRootId?.takeIf { it.isNotBlank() }
+        return notices.filterNot { n ->
             n.channelId == channelId &&
                 n.agentActorId == agentActorId &&
-                (n.threadRootId == null || n.threadRootId == threadRootId)
+                n.threadRootId?.takeIf { it.isNotBlank() } == normRoot
         }
+    }
+
+    private fun recordSeenAcceptedSuggestion(seen: Set<String>, suggestionId: String): Set<String> {
+        if (suggestionId in seen) return seen
+        val next = LinkedHashSet<String>(seen.size + 1)
+        next.addAll(seen)
+        next.add(suggestionId)
+        while (next.size > MAX_SEEN_ACCEPTED_SUGGESTIONS) {
+            val it = next.iterator()
+            if (it.hasNext()) {
+                it.next()
+                it.remove()
+            } else {
+                break
+            }
+        }
+        return next
+    }
 }

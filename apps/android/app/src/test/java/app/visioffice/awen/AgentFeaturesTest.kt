@@ -509,8 +509,185 @@ class AgentFeaturesTest {
         assertFalse(AgentStateReducer.canManageAgent(revokedAgent, owner, wsAdmin))
         assertFalse(AgentStateReducer.canManageAgent(member, admin, wsAdmin))
 
+        // Reject when caller (`me`) is an agent or revoked human (matches server enforcement)
+        val otherAgent = actor("agt_other", kind = "agent")
+        val agentOwnedByAgent = actor("agt_sub", kind = "agent", ownerActorId = "agt_other")
+        val revokedOwner = owner.copy(status = "revoked")
+        assertFalse(AgentStateReducer.canManageAgent(agent, otherAgent, wsAdmin))
+        assertFalse(AgentStateReducer.canManageAgent(agentOwnedByAgent, otherAgent, wsAdmin))
+        assertFalse(AgentStateReducer.canManageAgent(agent, revokedOwner, wsAdmin))
+        assertFalse(AgentStateReducer.canManageAgent(agent, revokedOwner, wsMember))
+
         assertTrue(AgentStateReducer.canResolveDrafts(member))
         assertFalse(AgentStateReducer.canResolveDrafts(agent))
         assertFalse(AgentStateReducer.canResolveDrafts(null))
+    }
+
+    @Test
+    fun acceptedSuggestionNoticesMatchThreadScopeStrictly() {
+        var st = AgentWorkspaceState()
+        val channelSug = AgentSuggestion(
+            id = "sug_chan",
+            channelId = "ch_1",
+            threadRootId = null,
+            agentActorId = "agt_1",
+            summary = "Post channel update",
+            state = "accepted",
+            createdAt = 1000L,
+        )
+        val threadSug = AgentSuggestion(
+            id = "sug_thread",
+            channelId = "ch_1",
+            threadRootId = "msg_root",
+            agentActorId = "agt_1",
+            summary = "Reply in thread",
+            state = "accepted",
+            createdAt = 1005L,
+        )
+        st = AgentStateReducer.resolveSuggestion(st, channelSug, nowUnix = 1010L)
+        st = AgentStateReducer.resolveSuggestion(st, threadSug, nowUnix = 1011L)
+        assertEquals(1, st.acceptedSuggestionsFor("ch_1", null).size)
+        assertEquals(1, st.acceptedSuggestionsFor("ch_1", "msg_root").size)
+
+        // Thread reply must clear only the thread notice, NOT the channel-level notice
+        st = AgentStateReducer.clearAcceptedSuggestionsForMessage(
+            st,
+            channelId = "ch_1",
+            authorId = "agt_1",
+            threadRootId = "msg_root",
+        )
+        assertTrue(st.acceptedSuggestionsFor("ch_1", "msg_root").isEmpty())
+        assertEquals(1, st.acceptedSuggestionsFor("ch_1", null).size)
+        assertEquals("sug_chan", st.acceptedSuggestionsFor("ch_1", null).first().suggestionId)
+
+        // Top-level message must clear only the channel-level notice, NOT a thread-scoped notice
+        val threadSug2 = threadSug.copy(id = "sug_thread_2")
+        st = AgentStateReducer.resolveSuggestion(st, threadSug2, nowUnix = 1020L)
+        st = AgentStateReducer.clearAcceptedSuggestionsForMessage(
+            st,
+            channelId = "ch_1",
+            authorId = "agt_1",
+            threadRootId = null,
+        )
+        assertTrue(st.acceptedSuggestionsFor("ch_1", null).isEmpty())
+        assertEquals(1, st.acceptedSuggestionsFor("ch_1", "msg_root").size)
+        assertEquals("sug_thread_2", st.acceptedSuggestionsFor("ch_1", "msg_root").first().suggestionId)
+
+        // Thread draft must not clear a channel-level notice (and channel draft must not clear thread notice)
+        val channelSug2 = channelSug.copy(id = "sug_chan_2")
+        st = AgentStateReducer.resolveSuggestion(st, channelSug2, nowUnix = 1030L)
+        val threadDraft = AgentDraft(
+            id = "drf_thread",
+            channelId = "ch_1",
+            threadRootId = "msg_root",
+            agentActorId = "agt_1",
+            body = "Thread draft",
+            state = "pending",
+            createdAt = 1035L,
+        )
+        st = AgentStateReducer.upsertDraft(st, threadDraft)
+        assertTrue(st.acceptedSuggestionsFor("ch_1", "msg_root").isEmpty())
+        assertEquals(1, st.acceptedSuggestionsFor("ch_1", null).size)
+    }
+
+    @Test
+    fun duplicateAcceptedSuggestionResolutionDoesNotResurrectClearedNoticeAndIsBounded() {
+        var st = AgentWorkspaceState()
+        val sug = AgentSuggestion(
+            id = "sug_fast",
+            channelId = "ch_1",
+            agentActorId = "agt_1",
+            summary = "Summarize deploy",
+            state = "pending",
+            createdAt = 2000L,
+        )
+        st = AgentStateReducer.upsertSuggestion(st, sug)
+
+        // 1. HTTP accept resolves the suggestion and displays the notice
+        val accepted = sug.copy(state = "accepted")
+        st = AgentStateReducer.resolveSuggestion(st, accepted, nowUnix = 2010L)
+        assertEquals(1, st.acceptedSuggestionsFor("ch_1", null).size)
+        assertTrue("sug_fast" in st.seenAcceptedSuggestionIds)
+
+        // 2. Fast agent reply arrives and clears the notice before WS event lands
+        st = AgentStateReducer.clearAcceptedSuggestionsForMessage(
+            st,
+            channelId = "ch_1",
+            authorId = "agt_1",
+            threadRootId = null,
+        )
+        assertTrue(st.acceptedSuggestionsFor("ch_1", null).isEmpty())
+
+        // 3. WS agent.suggestion_resolved arrives for the same suggestion -> must NOT resurrect notice
+        st = AgentStateReducer.resolveSuggestion(st, accepted, nowUnix = 2012L)
+        assertTrue(st.acceptedSuggestionsFor("ch_1", null).isEmpty())
+        assertTrue("sug_fast" in st.seenAcceptedSuggestionIds)
+
+        // Bounded seenAcceptedSuggestionIds cap (500 entries max, oldest evicted)
+        var bounded = AgentWorkspaceState()
+        for (i in 0 until 520) {
+            bounded = AgentStateReducer.resolveSuggestion(
+                bounded,
+                sug.copy(id = "sug_$i", state = "accepted"),
+                nowUnix = 3000L + i,
+            )
+        }
+        assertEquals(500, bounded.seenAcceptedSuggestionIds.size)
+        assertFalse("sug_0" in bounded.seenAcceptedSuggestionIds)
+        assertFalse("sug_19" in bounded.seenAcceptedSuggestionIds)
+        assertTrue("sug_20" in bounded.seenAcceptedSuggestionIds)
+        assertTrue("sug_519" in bounded.seenAcceptedSuggestionIds)
+    }
+
+    @Test
+    fun clearRevokedActorsRemovesStatusesPausedClientsAndAcceptedNotices() {
+        var st = AgentWorkspaceState()
+        st = AgentStateReducer.applyAgentStatus(
+            st,
+            AgentStatus(actorId = "agt_1", channelId = "ch_1", state = "working", updatedAt = 100L, expiresAt = 200L),
+            nowUnix = 110L,
+        )
+        st = AgentStateReducer.applyAgentStatus(
+            st,
+            AgentStatus(actorId = "agt_2", channelId = "ch_1", state = "thinking", updatedAt = 105L, expiresAt = 205L),
+            nowUnix = 110L,
+        )
+        st = AgentStateReducer.applyPresence(
+            st,
+            pausedAgentIds = listOf("agt_1", "agt_2"),
+            agentClients = mapOf("agt_1" to "Claude Code", "agt_2" to "Codex"),
+        )
+        // Re-apply statuses after presence cleared paused statuses so we also test status cleanup
+        st = AgentStateReducer.applyAgentStatus(
+            st,
+            AgentStatus(actorId = "agt_1", channelId = "ch_1", state = "working", updatedAt = 120L, expiresAt = 220L),
+            nowUnix = 125L,
+        )
+        st = AgentStateReducer.applyAgentStatus(
+            st,
+            AgentStatus(actorId = "agt_2", channelId = "ch_1", state = "thinking", updatedAt = 120L, expiresAt = 220L),
+            nowUnix = 125L,
+        )
+        st = AgentStateReducer.resolveSuggestion(
+            st,
+            AgentSuggestion(id = "sug_a1", channelId = "ch_1", agentActorId = "agt_1", summary = "Task 1", state = "accepted"),
+            nowUnix = 130L,
+        )
+        st = AgentStateReducer.resolveSuggestion(
+            st,
+            AgentSuggestion(id = "sug_a2", channelId = "ch_1", agentActorId = "agt_2", summary = "Task 2", state = "accepted"),
+            nowUnix = 130L,
+        )
+
+        st = AgentStateReducer.clearRevokedActors(st, listOf("agt_1"))
+
+        assertFalse(st.isAgentWorking("agt_1", nowUnix = 130L))
+        assertTrue(st.isAgentWorking("agt_2", nowUnix = 130L))
+        assertFalse("agt_1" in st.pausedAgentIds)
+        assertTrue("agt_2" in st.pausedAgentIds)
+        assertNull(st.clientNameFor("agt_1"))
+        assertEquals("Codex", st.clientNameFor("agt_2"))
+        assertEquals(1, st.acceptedSuggestions.size)
+        assertEquals("agt_2", st.acceptedSuggestions.first().agentActorId)
     }
 }

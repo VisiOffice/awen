@@ -134,9 +134,6 @@ class AwenViewModel(app: Application) : AndroidViewModel(app) {
 
     fun inspectAgent(actor: Actor?) {
         _state.update { it.copy(inspectedAgent = actor) }
-        if (actor != null && actor.isAgent) {
-            viewModelScope.launch { loadAgentProfile(actor.id) }
-        }
     }
 
     fun showStatusNotice(message: String) {
@@ -316,8 +313,13 @@ class AwenViewModel(app: Application) : AndroidViewModel(app) {
                 val statuses = statusesDef.await()
                 val nowUnix = System.currentTimeMillis() / 1000L
 
+                var applied = false
                 _state.update { st ->
-                    if (st.activeChannelId != channelId) return@update st
+                    if (st.activeChannelId != channelId) {
+                        applied = false
+                        return@update st
+                    }
+                    applied = true
                     val nextRx = st.reactionsByMessage.toMutableMap()
                     msgs.forEach { m -> if (m.reactions.isNotEmpty()) nextRx[m.id] = m.reactions }
                     val nextJams = st.activeJamByChannel.toMutableMap()
@@ -335,9 +337,11 @@ class AwenViewModel(app: Application) : AndroidViewModel(app) {
                         agentState = nextAgents,
                     )
                 }
-                scheduleStatusTimersForChannel(channelId, statuses)
-                msgs.lastOrNull()?.seq?.takeIf { it > 0 }?.let { seq ->
-                    runCatching { client.markRead(channelId, seq) }
+                if (applied) {
+                    scheduleStatusTimersForChannel(channelId, statuses)
+                    msgs.lastOrNull()?.seq?.takeIf { it > 0 }?.let { seq ->
+                        runCatching { client.markRead(channelId, seq) }
+                    }
                 }
             }
         }
@@ -397,7 +401,13 @@ class AwenViewModel(app: Application) : AndroidViewModel(app) {
                 val suggestions = runCatching { client.listChannelSuggestions(channelId) }.getOrDefault(emptyList())
                 val statuses = runCatching { client.listChannelAgentStatuses(channelId) }.getOrDefault(emptyList())
                 val nowUnix = System.currentTimeMillis() / 1000L
+                var applied = false
                 _state.update { st ->
+                    if (st.activeChannelId != channelId) {
+                        applied = false
+                        return@update st
+                    }
+                    applied = true
                     val nextRx = st.reactionsByMessage.toMutableMap()
                     msgs.forEach { m -> if (m.reactions.isNotEmpty()) nextRx[m.id] = m.reactions }
                     val nextJams = st.activeJamByChannel.toMutableMap()
@@ -416,7 +426,9 @@ class AwenViewModel(app: Application) : AndroidViewModel(app) {
                         agentState = nextAgents,
                     )
                 }
-                scheduleStatusTimersForChannel(channelId, statuses)
+                if (applied) {
+                    scheduleStatusTimersForChannel(channelId, statuses)
+                }
                 delay(4_000L)
                 _state.update { st ->
                     if (st.highlightedMessageId == messageId) st.copy(highlightedMessageId = null) else st
@@ -1059,38 +1071,51 @@ class AwenViewModel(app: Application) : AndroidViewModel(app) {
         val client = api ?: return Result.failure(IllegalStateException("Not signed in"))
         val wsId = _state.value.activeWorkspace?.id
         return runCatching { client.getAgentProfile(actorId, wsId) }.onSuccess { profile ->
-            _state.update { st -> st.copy(agentState = AgentStateReducer.applyProfile(st.agentState, profile)) }
+            _state.update { st ->
+                if (st.activeWorkspace?.id != wsId) st
+                else st.copy(agentState = AgentStateReducer.applyProfile(st.agentState, profile))
+            }
         }
     }
 
     suspend fun updateAgentProfile(actorId: String, patch: AgentProfilePatch): Result<AgentProfile> {
         val client = api ?: return Result.failure(IllegalStateException("Not signed in"))
         val wsId = _state.value.activeWorkspace?.id
-        return runCatching { client.updateAgentProfile(actorId, patch, wsId) }.onSuccess { profile ->
-            if (!profile.enabled) cancelStatusTimersForActor(actorId)
-            _state.update { st ->
-                st.copy(
-                    agentState = AgentStateReducer.applyProfile(st.agentState, profile),
-                    statusMessage = "Agent settings saved",
-                )
+        return viewModelScope.async {
+            runCatching { client.updateAgentProfile(actorId, patch, wsId) }.onSuccess { profile ->
+                if (!profile.enabled && _state.value.activeWorkspace?.id == wsId) {
+                    cancelStatusTimersForActor(actorId)
+                }
+                _state.update { st ->
+                    if (st.activeWorkspace?.id != wsId) st
+                    else st.copy(
+                        agentState = AgentStateReducer.applyProfile(st.agentState, profile),
+                        statusMessage = "Agent settings saved",
+                    )
+                }
             }
-        }
+        }.await()
     }
 
     suspend fun setAgentPaused(actorId: String, paused: Boolean): Result<AgentProfile> {
         val client = api ?: return Result.failure(IllegalStateException("Not signed in"))
         val wsId = _state.value.activeWorkspace?.id
-        return runCatching {
-            client.updateAgentProfile(actorId, AgentProfilePatch(enabled = !paused), wsId)
-        }.onSuccess { profile ->
-            if (!profile.enabled) cancelStatusTimersForActor(actorId)
-            _state.update { st ->
-                st.copy(
-                    agentState = AgentStateReducer.applyProfile(st.agentState, profile),
-                    statusMessage = if (paused) "Agent paused" else "Agent resumed",
-                )
+        return viewModelScope.async {
+            runCatching {
+                client.updateAgentProfile(actorId, AgentProfilePatch(enabled = !paused), wsId)
+            }.onSuccess { profile ->
+                if (!profile.enabled && _state.value.activeWorkspace?.id == wsId) {
+                    cancelStatusTimersForActor(actorId)
+                }
+                _state.update { st ->
+                    if (st.activeWorkspace?.id != wsId) st
+                    else st.copy(
+                        agentState = AgentStateReducer.applyProfile(st.agentState, profile),
+                        statusMessage = if (paused) "Agent paused" else "Agent resumed",
+                    )
+                }
             }
-        }
+        }.await()
     }
 
     suspend fun createAgent(
@@ -1099,72 +1124,91 @@ class AwenViewModel(app: Application) : AndroidViewModel(app) {
     ): Result<AgentCreationOutcome> {
         val client = api ?: return Result.failure(IllegalStateException("Not signed in"))
         val wsId = _state.value.activeWorkspace?.id ?: return Result.failure(IllegalStateException("No active workspace"))
-        return runCatching {
-            val res = client.createAgent(wsId, request)
-            val addedNames = mutableListOf<String>()
-            val warnings = mutableListOf<String>()
-            val channelsById = _state.value.channels.associateBy { it.id }
-            channelIds.distinct().forEach { cid ->
-                val ch = channelsById[cid]
-                runCatching { client.addChannelMember(cid, res.actor.id, "member") }
-                    .onSuccess { if (ch != null) addedNames.add("#${ch.name}") }
-                    .onFailure { err ->
-                        warnings.add("#${ch?.name ?: cid}: ${err.message ?: "failed to add"}")
+        return viewModelScope.async {
+            runCatching {
+                val res = client.createAgent(wsId, request)
+                val addedNames = mutableListOf<String>()
+                val warnings = mutableListOf<String>()
+                val channelsById = _state.value.channels.associateBy { it.id }
+                channelIds.distinct().forEach { cid ->
+                    val ch = channelsById[cid]
+                    runCatching { client.addChannelMember(cid, res.actor.id, "member") }
+                        .onSuccess { if (ch != null) addedNames.add("#${ch.name}") }
+                        .onFailure { err ->
+                            warnings.add("#${ch?.name ?: cid}: ${err.message ?: "failed to add"}")
+                        }
+                }
+                _state.update { st ->
+                    if (st.activeWorkspace?.id != wsId) st
+                    else {
+                        val nextActors = if (st.actors.any { it.id == res.actor.id }) st.actors else st.actors + res.actor
+                        val nextAgents = res.profile?.let { AgentStateReducer.applyProfile(st.agentState, it) } ?: st.agentState
+                        st.copy(
+                            actors = nextActors,
+                            agentState = nextAgents,
+                            statusMessage = "Created @${res.actor.handle}",
+                        )
                     }
+                }
+                AgentCreationOutcome(res, addedNames, warnings)
             }
-            _state.update { st ->
-                val nextActors = if (st.actors.any { it.id == res.actor.id }) st.actors else st.actors + res.actor
-                val nextAgents = res.profile?.let { AgentStateReducer.applyProfile(st.agentState, it) } ?: st.agentState
-                st.copy(
-                    actors = nextActors,
-                    agentState = nextAgents,
-                    statusMessage = "Created @${res.actor.handle}",
-                )
-            }
-            AgentCreationOutcome(res, addedNames, warnings)
-        }
+        }.await()
     }
 
     suspend fun revokeAgent(actorId: String): Result<Unit> {
         val client = api ?: return Result.failure(IllegalStateException("Not signed in"))
         val wsId = _state.value.activeWorkspace?.id ?: return Result.failure(IllegalStateException("No active workspace"))
-        return runCatching {
-            val res = client.revokeActor(wsId, actorId)
-            val revokedSet = (res.revokedActorIds + actorId).toSet()
-            revokedSet.forEach { cancelStatusTimersForActor(it) }
-            _state.update { st ->
-                var nextAgents = st.agentState
-                revokedSet.forEach { id -> nextAgents = AgentStateReducer.clearStatusesForActor(nextAgents, id) }
-                st.copy(
-                    actors = st.actors.map { a -> if (a.id in revokedSet) a.copy(status = "revoked") else a },
-                    agentState = nextAgents,
-                    inspectedAgent = if (st.inspectedAgent?.id in revokedSet) null else st.inspectedAgent,
-                    statusMessage = "Agent revoked",
-                )
+        return viewModelScope.async {
+            runCatching {
+                val res = client.revokeActor(wsId, actorId)
+                val revokedSet = (res.revokedActorIds + actorId).toSet()
+                if (_state.value.activeWorkspace?.id == wsId) {
+                    revokedSet.forEach { cancelStatusTimersForActor(it) }
+                }
+                _state.update { st ->
+                    if (st.activeWorkspace?.id != wsId) st
+                    else st.copy(
+                        actors = st.actors.map { a -> if (a.id in revokedSet) a.copy(status = "revoked") else a },
+                        onlineActorIds = st.onlineActorIds - revokedSet,
+                        agentState = AgentStateReducer.clearRevokedActors(st.agentState, revokedSet),
+                        inspectedAgent = if (st.inspectedAgent?.id in revokedSet) null else st.inspectedAgent,
+                        statusMessage = "Agent revoked",
+                    )
+                }
             }
-        }
+        }.await()
     }
 
     suspend fun sendDraft(draftId: String, channelId: String, editedBody: String? = null): Result<DraftSendResponse> {
         val client = api ?: return Result.failure(IllegalStateException("Not signed in"))
-        return runCatching { client.sendDraft(draftId, editedBody) }.onSuccess { res ->
-            if (res.message.threadRootId.isNullOrEmpty() || res.message.alsoSendToChannel) {
-                appendMessage(res.message)
+        val wsId = _state.value.activeWorkspace?.id
+        return viewModelScope.async {
+            runCatching { client.sendDraft(draftId, editedBody) }.onSuccess { res ->
+                if (_state.value.activeWorkspace?.id == wsId) {
+                    if (res.message.threadRootId.isNullOrEmpty() || res.message.alsoSendToChannel) {
+                        appendMessage(res.message)
+                    }
+                    _state.update { st ->
+                        if (st.activeWorkspace?.id != wsId) st
+                        else st.copy(agentState = AgentStateReducer.removeDraft(st.agentState, channelId, draftId))
+                    }
+                }
             }
-            _state.update { st ->
-                st.copy(agentState = AgentStateReducer.removeDraft(st.agentState, channelId, draftId))
-            }
-        }
+        }.await()
     }
 
     suspend fun discardDraft(draftId: String, channelId: String): Result<Unit> {
         val client = api ?: return Result.failure(IllegalStateException("Not signed in"))
-        return runCatching {
-            client.discardDraft(draftId)
-            _state.update { st ->
-                st.copy(agentState = AgentStateReducer.removeDraft(st.agentState, channelId, draftId))
+        val wsId = _state.value.activeWorkspace?.id
+        return viewModelScope.async {
+            runCatching {
+                client.discardDraft(draftId)
+                _state.update { st ->
+                    if (st.activeWorkspace?.id != wsId) st
+                    else st.copy(agentState = AgentStateReducer.removeDraft(st.agentState, channelId, draftId))
+                }
             }
-        }
+        }.await()
     }
 
     fun removeStaleDraft(channelId: String, draftId: String) {
@@ -1173,22 +1217,30 @@ class AwenViewModel(app: Application) : AndroidViewModel(app) {
 
     suspend fun acceptSuggestion(suggestion: AgentSuggestion): Result<SuggestionAcceptResponse> {
         val client = api ?: return Result.failure(IllegalStateException("Not signed in"))
-        return runCatching { client.acceptSuggestion(suggestion.id) }.onSuccess { res ->
-            val nowUnix = System.currentTimeMillis() / 1000L
-            _state.update { st ->
-                st.copy(agentState = AgentStateReducer.resolveSuggestion(st.agentState, res.suggestion, nowUnix))
+        val wsId = _state.value.activeWorkspace?.id
+        return viewModelScope.async {
+            runCatching { client.acceptSuggestion(suggestion.id) }.onSuccess { res ->
+                val nowUnix = System.currentTimeMillis() / 1000L
+                _state.update { st ->
+                    if (st.activeWorkspace?.id != wsId) st
+                    else st.copy(agentState = AgentStateReducer.resolveSuggestion(st.agentState, res.suggestion, nowUnix))
+                }
             }
-        }
+        }.await()
     }
 
     suspend fun dismissSuggestion(suggestion: AgentSuggestion): Result<Unit> {
         val client = api ?: return Result.failure(IllegalStateException("Not signed in"))
-        return runCatching {
-            val resolved = client.dismissSuggestion(suggestion.id)
-            _state.update { st ->
-                st.copy(agentState = AgentStateReducer.resolveSuggestion(st.agentState, resolved))
+        val wsId = _state.value.activeWorkspace?.id
+        return viewModelScope.async {
+            runCatching {
+                val resolved = client.dismissSuggestion(suggestion.id)
+                _state.update { st ->
+                    if (st.activeWorkspace?.id != wsId) st
+                    else st.copy(agentState = AgentStateReducer.resolveSuggestion(st.agentState, resolved))
+                }
             }
-        }
+        }.await()
     }
 
     fun removeStaleSuggestion(channelId: String, suggestionId: String) {
@@ -1210,13 +1262,15 @@ class AwenViewModel(app: Application) : AndroidViewModel(app) {
     ): Result<ChannelAutonomyResponse> {
         val client = api ?: return Result.failure(IllegalStateException("Not signed in"))
         val wsId = _state.value.activeWorkspace?.id
-        return runCatching {
-            if (autonomy == null) {
-                client.clearAgentChannelAutonomy(actorId, channelId, wsId)
-            } else {
-                client.setAgentChannelAutonomy(actorId, channelId, autonomy, wsId)
+        return viewModelScope.async {
+            runCatching {
+                if (autonomy == null) {
+                    client.clearAgentChannelAutonomy(actorId, channelId, wsId)
+                } else {
+                    client.setAgentChannelAutonomy(actorId, channelId, autonomy, wsId)
+                }
             }
-        }
+        }.await()
     }
 
     suspend fun listAutomations(agentActorId: String): Result<List<AgentAutomation>> {
@@ -1228,22 +1282,30 @@ class AwenViewModel(app: Application) : AndroidViewModel(app) {
     suspend fun createAutomation(payload: AgentAutomationCreate): Result<AgentAutomation> {
         val client = api ?: return Result.failure(IllegalStateException("Not signed in"))
         val wsId = _state.value.activeWorkspace?.id ?: return Result.failure(IllegalStateException("No active workspace"))
-        return runCatching { client.createAutomation(wsId, payload) }
+        return viewModelScope.async {
+            runCatching { client.createAutomation(wsId, payload) }
+        }.await()
     }
 
     suspend fun updateAutomation(automationId: String, patch: AgentAutomationPatch): Result<AgentAutomation> {
         val client = api ?: return Result.failure(IllegalStateException("Not signed in"))
-        return runCatching { client.updateAutomation(automationId, patch) }
+        return viewModelScope.async {
+            runCatching { client.updateAutomation(automationId, patch) }
+        }.await()
     }
 
     suspend fun deleteAutomation(automationId: String): Result<Unit> {
         val client = api ?: return Result.failure(IllegalStateException("Not signed in"))
-        return runCatching { client.deleteAutomation(automationId) }
+        return viewModelScope.async {
+            runCatching { client.deleteAutomation(automationId) }
+        }.await()
     }
 
     suspend fun runAutomationNow(automationId: String): Result<AutomationRunResponse> {
         val client = api ?: return Result.failure(IllegalStateException("Not signed in"))
-        return runCatching { client.runAutomationNow(automationId) }
+        return viewModelScope.async {
+            runCatching { client.runAutomationNow(automationId) }
+        }.await()
     }
 
     fun signOut() {

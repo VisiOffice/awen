@@ -4,8 +4,10 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.*
@@ -238,12 +240,17 @@ fun AgentDraftCard(
 
     fun handleDraftError(err: Throwable) {
         if (err is AwenApiException) {
+            val lower = err.message.orEmpty().lowercase()
             if (err.status == 409 || err.status == 404) {
                 onStaleDraft("That draft was already handled.")
                 return
             }
             if (err.status == 403) {
-                actionError = "You don't have permission to resolve this draft."
+                actionError = if ("no longer a member" in lower) {
+                    "This agent is no longer a member of this channel."
+                } else {
+                    "You don't have permission to resolve this draft."
+                }
                 return
             }
         }
@@ -370,16 +377,20 @@ fun AgentDraftCard(
                     Button(
                         enabled = busyAction == null && editedBody.isNotBlank(),
                         onClick = {
+                            if (busyAction != null) return@Button
                             val trimmed = editedBody.trim()
                             if (trimmed.isEmpty()) return@Button
                             busyAction = "send"
                             actionError = null
                             scope.launch {
-                                val overrideBody = if (trimmed == draft.body) null else trimmed
-                                onSendDraft(overrideBody)
-                                    .onSuccess { isEditing = false }
-                                    .onFailure { handleDraftError(it) }
-                                busyAction = null
+                                try {
+                                    val overrideBody = if (trimmed == draft.body) null else trimmed
+                                    onSendDraft(overrideBody)
+                                        .onSuccess { isEditing = false }
+                                        .onFailure { handleDraftError(it) }
+                                } finally {
+                                    busyAction = null
+                                }
                             }
                         },
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
@@ -395,6 +406,7 @@ fun AgentDraftCard(
                     OutlinedButton(
                         enabled = busyAction == null,
                         onClick = {
+                            if (busyAction != null) return@OutlinedButton
                             isEditing = false
                             editedBody = draft.body
                             actionError = null
@@ -414,11 +426,15 @@ fun AgentDraftCard(
                         Button(
                             enabled = busyAction == null,
                             onClick = {
+                                if (busyAction != null) return@Button
                                 busyAction = "send"
                                 actionError = null
                                 scope.launch {
-                                    onSendDraft(null).onFailure { handleDraftError(it) }
-                                    busyAction = null
+                                    try {
+                                        onSendDraft(null).onFailure { handleDraftError(it) }
+                                    } finally {
+                                        busyAction = null
+                                    }
                                 }
                             },
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
@@ -434,6 +450,7 @@ fun AgentDraftCard(
                         OutlinedButton(
                             enabled = busyAction == null,
                             onClick = {
+                                if (busyAction != null) return@OutlinedButton
                                 editedBody = draft.body
                                 isEditing = true
                                 actionError = null
@@ -447,11 +464,15 @@ fun AgentDraftCard(
                         TextButton(
                             enabled = busyAction == null,
                             onClick = {
+                                if (busyAction != null) return@TextButton
                                 busyAction = "discard"
                                 actionError = null
                                 scope.launch {
-                                    onDiscardDraft().onFailure { handleDraftError(it) }
-                                    busyAction = null
+                                    try {
+                                        onDiscardDraft().onFailure { handleDraftError(it) }
+                                    } finally {
+                                        busyAction = null
+                                    }
                                 }
                             },
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
@@ -669,11 +690,15 @@ fun AgentSuggestionCard(
                         enabled = busyAction == null,
                         colors = ButtonDefaults.buttonColors(containerColor = AwenGreen, contentColor = Color.Black),
                         onClick = {
+                            if (busyAction != null) return@Button
                             busyAction = "accept"
                             actionError = null
                             scope.launch {
-                                onAcceptSuggestion().onFailure { handleSuggestionError(it) }
-                                busyAction = null
+                                try {
+                                    onAcceptSuggestion().onFailure { handleSuggestionError(it) }
+                                } finally {
+                                    busyAction = null
+                                }
                             }
                         },
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
@@ -689,11 +714,15 @@ fun AgentSuggestionCard(
                     OutlinedButton(
                         enabled = busyAction == null,
                         onClick = {
+                            if (busyAction != null) return@OutlinedButton
                             busyAction = "dismiss"
                             actionError = null
                             scope.launch {
-                                onDismissSuggestion().onFailure { handleSuggestionError(it) }
-                                busyAction = null
+                                try {
+                                    onDismissSuggestion().onFailure { handleSuggestionError(it) }
+                                } finally {
+                                    busyAction = null
+                                }
                             }
                         },
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
@@ -768,7 +797,12 @@ fun MentionAutocompleteBar(
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f)),
         tonalElevation = 4.dp,
     ) {
-        Column(modifier = Modifier.padding(vertical = 4.dp)) {
+        Column(
+            modifier = Modifier
+                .heightIn(max = 200.dp)
+                .verticalScroll(rememberScrollState())
+                .padding(vertical = 4.dp),
+        ) {
             candidates.forEach { actor ->
                 val roleLine = if (actor.isAgent) getAgentRoleSummary(profilesById[actor.id]) else ""
                 val isPaused = actor.isAgent && (actor.id in pausedAgentIds || profilesById[actor.id]?.enabled == false)
@@ -798,12 +832,14 @@ fun MentionAutocompleteBar(
                                 fontWeight = FontWeight.Medium,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
                             )
                             Text(
                                 text = "@${actor.handle}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f),
                                 maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                             if (actor.isAgent) {
                                 AgentAIBadge()
