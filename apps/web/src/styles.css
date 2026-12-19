@@ -7456,3 +7456,64 @@ button {
     animation: none !important;
   }
 }
+
+/* Header tooltip with a title and a line of explanation (e.g. what a Sync is).
+   Opens below the button, right-aligned so it stays inside the window. */
+.header-tip-wrap {
+  position: relative;
+  display: inline-flex;
+}
+
+.header-tip {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  width: 240px;
+  padding: 8px 11px;
+  border-radius: 8px;
+  background: #1a1d24;
+  border: 1px solid var(--border-strong);
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.4;
+  white-space: normal;
+  text-align: left;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  transform: translateY(-2px);
+  transition: opacity 0.1s ease 0.25s, transform 0.1s ease 0.25s, visibility 0s linear 0.35s;
+}
+
+.header-tip strong {
+  color: var(--text-primary);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.header-tip::before {
+  content: "";
+  position: absolute;
+  bottom: 100%;
+  right: 22px;
+  width: 8px;
+  height: 8px;
+  background: #1a1d24;
+  border-left: 1px solid var(--border-strong);
+  border-top: 1px solid var(--border-strong);
+  transform: translateY(4px) rotate(45deg);
+}
+
+.header-tip-wrap:hover .header-tip,
+.header-tip-wrap:focus-within .header-tip {
+  opacity: 1;
+  visibility: visible;
+  transform: translateY(0);
+  transition-delay: 0.25s, 0.25s, 0s;
+}

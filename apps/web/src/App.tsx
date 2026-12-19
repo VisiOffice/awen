@@ -4879,10 +4879,12 @@ export function App() {
                   <Pin size={13} /> <span>{activePins.length}</span>
                 </button>
               )}
+              <span className="header-tip-wrap">
               <button
                 type="button"
                 className={`header-sync-btn ${activeJamInChannel ? "live" : ""}`}
-                title={activeJamInChannel ? "Join Live Sync" : "Start Sync"}
+                aria-label={activeJamInChannel ? "Join the Sync in this channel" : "Start a Sync in this channel"}
+                aria-describedby="sync-tooltip"
                 onClick={() => void handleStartOrJoinJam()}
               >
                 {activeJamInChannel ? (
@@ -4896,6 +4898,13 @@ export function App() {
                 )}
                 <span className="header-btn-label">{activeJamInChannel ? "Join Sync" : "Sync"}</span>
               </button>
+              <span id="sync-tooltip" role="tooltip" className="header-tip">
+                <strong>{activeJamInChannel ? "A Sync is live" : "Start a Sync"}</strong>
+                {activeJamInChannel
+                  ? "Join the live call in this channel. Voice, video and screen sharing."
+                  : "A live call with this channel: voice, video and screen sharing. It doesn't refresh messages."}
+              </span>
+              </span>
               <button
                 type="button"
                 className={`icon-btn ${detailsTab && !joinedJam && !openThreadRoot ? "active" : ""}`}
