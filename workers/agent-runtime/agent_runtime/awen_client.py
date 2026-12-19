@@ -347,3 +347,55 @@ class AwenClient:
             act_as=agent_id,
             json_body={"trigger_id": trigger_id, "scope": scope},
         )
+
+    async def get_nightly_summary_config(self, workspace_id: str) -> dict[str, Any]:
+        return await self._request("GET", f"/v1/runtime/workspaces/{workspace_id}/nightly-summary")
+
+    async def get_public_activity(
+        self,
+        workspace_id: str,
+        *,
+        agent_id: str = "",
+        since: int = 0,
+        limit: int = 200,
+    ) -> dict[str, Any]:
+        params: dict[str, Any] = {"since": max(0, int(since)), "limit": max(1, min(500, int(limit)))}
+        if agent_id:
+            params["agent_id"] = agent_id
+        return await self._request(
+            "GET",
+            f"/v1/runtime/workspaces/{workspace_id}/public-activity",
+            params=params,
+        )
+
+    async def create_nightly_summary_run(
+        self,
+        workspace_id: str,
+        *,
+        agent_actor_id: str,
+        trigger_id: str,
+        cutoff_from: int,
+        cutoff_to: int,
+    ) -> dict[str, Any]:
+        return await self._request(
+            "POST",
+            f"/v1/runtime/workspaces/{workspace_id}/nightly-summary/runs",
+            json_body={
+                "agent_actor_id": agent_actor_id,
+                "trigger_id": trigger_id,
+                "cutoff_from": int(cutoff_from),
+                "cutoff_to": int(cutoff_to),
+            },
+        )
+
+    async def update_nightly_summary_run(
+        self,
+        workspace_id: str,
+        run_id: str,
+        payload: dict[str, Any],
+    ) -> dict[str, Any]:
+        return await self._request(
+            "PATCH",
+            f"/v1/runtime/workspaces/{workspace_id}/nightly-summary/runs/{run_id}",
+            json_body=payload,
+        )

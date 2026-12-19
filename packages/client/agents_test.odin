@@ -37,19 +37,21 @@ test_agent_formatting_and_tools_helpers :: proc(t: ^testing.T) {
 	testing.expect(t, strings.has_suffix(short, "…"))
 	testing.expect(t, len(short) <= 23)
 
-	// Default allowed tools match server DEFAULT_AGENT_ALLOWED_TOOLS (10 safe tools)
-	testing.expect_value(t, len(DEFAULT_AGENT_ALLOWED_TOOLS), 10)
+	// Default allowed tools match server DEFAULT_AGENT_ALLOWED_TOOLS (11 safe tools)
+	testing.expect_value(t, len(DEFAULT_AGENT_ALLOWED_TOOLS), 11)
 	testing.expect(t, is_default_allowed_tool("read_messages"))
 	testing.expect(t, is_default_allowed_tool("create_draft"))
 	testing.expect(t, is_default_allowed_tool("create_suggestion"))
 	testing.expect(t, is_default_allowed_tool("read_sync_transcript"))
+	testing.expect(t, is_default_allowed_tool("search_glossary"))
 	testing.expect(t, !is_default_allowed_tool("post_message"))
 	testing.expect(t, !is_default_allowed_tool("edit_page"))
+	testing.expect(t, !is_default_allowed_tool("save_glossary_term"))
 
 	// nil allowed_tools resolves to safe default set; explicit slice preserves custom set
 	def_prof := protocol.Agent_Profile{actor_id = "ag1", allowed_tools = nil}
 	eff_def := effective_agent_allowed_tools(def_prof)
-	testing.expect_value(t, len(eff_def), 10)
+	testing.expect_value(t, len(eff_def), 11)
 
 	custom_tools := []string{"read_messages", "post_message"}
 	custom_prof := protocol.Agent_Profile{actor_id = "ag1", allowed_tools = custom_tools}

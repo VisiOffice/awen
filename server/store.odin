@@ -110,6 +110,8 @@ Store :: struct {
 	sync_mention_windows:     map[string]Sync_Mention_Window, // key: "<agent_actor_id>:<jam_id>"
 	sync_mention_dedupe_secs: i64,
 	sync_mention_fold_secs:   i64,
+	nightly_summary_configs:  map[string]protocol.Nightly_Summary_Config, // key: workspace_id
+	nightly_summary_runs:     [dynamic]protocol.Nightly_Summary_Run,
 	events:                   [dynamic]protocol.Event,
 }
 
@@ -155,6 +157,7 @@ store_init :: proc(s: ^Store, database_url := "") -> (err_msg: string) {
 	s.trigger_max_hops = DEFAULT_TRIGGER_MAX_HOPS
 	init_proactive_store(s)
 	init_sync_agents_store(s)
+	init_nightly_summary_store(s)
 	s.events = make([dynamic]protocol.Event)
 
 	if database_url != "" {
@@ -224,6 +227,7 @@ store_destroy :: proc(s: ^Store) {
 	delete(s.agent_trigger_dedup)
 	destroy_proactive_store(s)
 	destroy_sync_agents_store(s)
+	destroy_nightly_summary_store(s)
 	delete(s.events)
 }
 

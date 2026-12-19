@@ -127,6 +127,7 @@ main :: proc() {
 		accounts_base_url          = env_or("AWEN_ACCOUNTS_BASE_URL", ""),
 		accounts_agent_token_path  = env_or("AWEN_ACCOUNTS_AGENT_TOKEN_PATH", DEFAULT_ACCOUNTS_AGENT_TOKEN_PATH),
 		accounts_write_audience    = env_or("AWEN_ACCOUNTS_WRITE_AUDIENCE", DEFAULT_ACCOUNTS_WRITE_AUDIENCE),
+		write_url                  = env_or("AWEN_WRITE_URL", ""),
 	}
 
 	srv: Server

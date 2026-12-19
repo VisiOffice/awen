@@ -85,6 +85,48 @@ Agent_Profile :: struct {
 	updated_at:        i64             `json:"updated_at"`,
 	client_name:       string          `json:"client_name,omitempty"`, // runtime client reported by external agents
 	accounts_agent_id: Maybe(string)   `json:"accounts_agent_id"`, // nil = not linked to an Accounts agent
+	index_page_ids:    []string        `json:"index_page_ids,omitempty"`, // #77 VisiWrite index pages loaded into cached prompt
+	playbook_page_ids: []string        `json:"playbook_page_ids,omitempty"`, // #77 VisiWrite playbook pages read on demand
+	daily_log_enabled: bool            `json:"daily_log_enabled"`, // #77 append checkpoint to Daily · YYYY-MM-DD after turns
+}
+
+Nightly_Summary_Config :: struct {
+	workspace_id:           string `json:"workspace_id"`,
+	enabled:                bool   `json:"enabled"`,
+	agent_actor_id:         string `json:"agent_actor_id,omitempty"`,
+	automation_id:          string `json:"automation_id,omitempty"`,
+	cron_expr:              string `json:"cron_expr"`,
+	timezone:               string `json:"timezone"`,
+	max_tokens_per_run:     i32    `json:"max_tokens_per_run"`,
+	max_tokens_per_channel: i32    `json:"max_tokens_per_channel"`,
+	last_run_at:            i64    `json:"last_run_at"`,
+	last_message_cutoff_at: i64    `json:"last_message_cutoff_at"`,
+	updated_at:             i64    `json:"updated_at"`,
+}
+
+Nightly_Summary_Change :: struct {
+	document_id: string `json:"document_id"`,
+	title:       string `json:"title"`,
+	url:         string `json:"url,omitempty"`,
+	kind:        string `json:"kind"`, // "channel_note" | "workspace_page" | "working_on" | "glossary"
+	status:      string `json:"status"`, // "created" | "updated" | "suggested" | "skipped_human_edited" | "unchanged"
+}
+
+Nightly_Summary_Run :: struct {
+	id:               string                   `json:"id"`,
+	workspace_id:     string                   `json:"workspace_id"`,
+	agent_actor_id:   string                   `json:"agent_actor_id,omitempty"`,
+	trigger_id:       string                   `json:"trigger_id,omitempty"`,
+	status:           string                   `json:"status"`, // "running" | "completed" | "partial" | "failed"
+	started_at:       i64                      `json:"started_at"`,
+	finished_at:      i64                      `json:"finished_at"`,
+	cutoff_from:      i64                      `json:"cutoff_from"`,
+	cutoff_to:        i64                      `json:"cutoff_to"`,
+	channels_scanned: i32                      `json:"channels_scanned"`,
+	channels_skipped: i32                      `json:"channels_skipped"`,
+	tokens_used:      i32                      `json:"tokens_used"`,
+	changes:          []Nightly_Summary_Change `json:"changes"`,
+	errors:           []string                 `json:"errors"`,
 }
 
 Channel_Notif_Pref :: struct {

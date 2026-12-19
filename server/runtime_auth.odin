@@ -253,6 +253,10 @@ handle_runtime_route :: proc(srv: ^Server, req: Http_Request, segs: []string) ->
 		return handle_runtime_jams_route(srv, req, segs)
 	}
 
+	if len(segs) >= 3 && segs[2] == "workspaces" {
+		return handle_runtime_workspaces_route(srv, req, segs)
+	}
+
 	return json_error(404, "not found")
 }
 

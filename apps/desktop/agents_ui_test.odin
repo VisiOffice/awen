@@ -540,7 +540,7 @@ test_spawn_agent_extended_form_and_settings_panel :: proc(t: ^testing.T) {
 	canvas_tl := build_canvas(app)
 	ag_check_unique_ids(t, canvas_tl.elements, "agent_settings_tools")
 	testing.expect(t, app.agents.set_use_def_tools)
-	testing.expect(t, on_handle(app, ID_AG_SET_TOOL_BTN_BASE + 10, .Activate)) // post_message
+	testing.expect(t, on_handle(app, ID_AG_SET_TOOL_BTN_BASE + 11, .Activate)) // post_message
 	testing.expect(t, !app.agents.set_use_def_tools)
 	jobs_n = len(app.jobs)
 	testing.expect(t, on_handle(app, ID_AG_SET_TOOLS_SAVE_BTN, .Activate))
@@ -782,7 +782,7 @@ test_long_instructions_preserved_utf8_safe_unknown_tools_and_reset :: proc(t: ^t
 
 	// 2. Saving allowed tools preserves unknown future tools alongside toggled known tools
 	testing.expect(t, on_handle(app, ID_AG_SET_TAB_TOOLS, .Activate))
-	testing.expect(t, on_handle(app, ID_AG_SET_TOOL_BTN_BASE + 10, .Activate)) // toggle post_message on
+	testing.expect(t, on_handle(app, ID_AG_SET_TOOL_BTN_BASE + 11, .Activate)) // toggle post_message on
 	jobs_n = len(app.jobs)
 	testing.expect(t, on_handle(app, ID_AG_SET_TOOLS_SAVE_BTN, .Activate))
 	testing.expect(t, strings.contains(app.jobs[jobs_n].str2, "read_messages"))

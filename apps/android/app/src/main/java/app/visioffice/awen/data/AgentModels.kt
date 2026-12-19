@@ -143,6 +143,7 @@ object AgentDefaults {
         "create_suggestion",
         "search_pages",
         "read_page",
+        "search_glossary",
     )
 
     val TOOL_OPTIONS: List<AgentToolOption> = listOf(
@@ -204,6 +205,12 @@ object AgentDefaults {
             id = "read_page",
             label = "Read pages",
             description = "Read a VisiWrite page the agent and the person asking can both read",
+            defaultSafe = true,
+        ),
+        AgentToolOption(
+            id = "search_glossary",
+            label = "Search glossary",
+            description = "Look up team glossary terms in VisiWrite",
             defaultSafe = true,
         ),
         AgentToolOption(

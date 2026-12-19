@@ -26,6 +26,7 @@ export const DEFAULT_AGENT_ALLOWED_TOOLS: readonly string[] = [
   "create_suggestion",
   "search_pages",
   "read_page",
+  "search_glossary",
 ];
 
 export const AGENT_TOOL_OPTIONS: readonly AgentToolOption[] = [
@@ -90,6 +91,12 @@ export const AGENT_TOOL_OPTIONS: readonly AgentToolOption[] = [
     defaultSafe: true,
   },
   {
+    id: "search_glossary",
+    label: "Search glossary",
+    description: "Look up team glossary terms in VisiWrite",
+    defaultSafe: true,
+  },
+  {
     id: "post_message",
     label: "Post messages",
     description: "Post top-level messages directly to channels without approval",
@@ -129,6 +136,18 @@ export const AGENT_TOOL_OPTIONS: readonly AgentToolOption[] = [
     id: "undo_page_change",
     label: "Undo own page edits",
     description: "Undo the agent's own changes to a VisiWrite page",
+    defaultSafe: false,
+  },
+  {
+    id: "save_glossary_term",
+    label: "Save glossary terms",
+    description: "Add or update sourced glossary terms in VisiWrite",
+    defaultSafe: false,
+  },
+  {
+    id: "delete_glossary_term",
+    label: "Delete glossary terms",
+    description: "Remove incorrect glossary terms when a person asks",
     defaultSafe: false,
   },
 ];

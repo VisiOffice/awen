@@ -26,6 +26,7 @@ MIGRATION_0017_SQL :: #load("../schema/migrations/0017_agent_triggers.sql", stri
 MIGRATION_0018_SQL :: #load("../schema/migrations/0018_agent_suggestions.sql", string)
 MIGRATION_0019_SQL :: #load("../schema/migrations/0019_accounts_agent_link.sql", string)
 MIGRATION_0020_SQL :: #load("../schema/migrations/0020_sync_agent_triggers.sql", string)
+MIGRATION_0021_SQL :: #load("../schema/migrations/0021_agent_team_memory.sql", string)
 
 pg_run_migrations :: proc(conn: ^pq.PGconn) -> string {
 	if err := pq.exec_sql(conn, INITIAL_MIGRATION_SQL); err != "" {
@@ -85,7 +86,10 @@ pg_run_migrations :: proc(conn: ^pq.PGconn) -> string {
 	if err := pq.exec_sql(conn, MIGRATION_0019_SQL); err != "" {
 		return err
 	}
-	return pq.exec_sql(conn, MIGRATION_0020_SQL)
+	if err := pq.exec_sql(conn, MIGRATION_0020_SQL); err != "" {
+		return err
+	}
+	return pq.exec_sql(conn, MIGRATION_0021_SQL)
 }
 
 pg_exec_checked :: proc(conn: ^pq.PGconn, sql: string, params: []pq.Param) -> string {
@@ -883,6 +887,11 @@ store_hydrate_from_pg :: proc(s: ^Store) -> string {
 
 	// 10k. Agent suggestions, per-channel autonomy overrides, and proactive posts
 	if err := hydrate_agent_suggestions_from_pg(s); err != "" {
+		return err
+	}
+
+	// 10l. Nightly summary configs and run logs
+	if err := hydrate_nightly_summary_from_pg(s); err != "" {
 		return err
 	}
 

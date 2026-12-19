@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import {
+  BookOpen,
   Bot,
   CalendarClock,
   Check,
+  ExternalLink,
   Hash,
   Lock,
   PauseCircle,
@@ -12,6 +14,7 @@ import {
   Plus,
   RefreshCw,
   RotateCcw,
+  Search,
   Settings,
   SlidersHorizontal,
   Trash2,
@@ -42,6 +45,7 @@ import type {
   AgentRuntime,
   AgentSendMode,
   Channel,
+  WritePageSearchHit,
 } from "../lib/types";
 
 type SettingsTab = "profile" | "channels" | "automations";
@@ -120,6 +124,18 @@ export function AgentSettingsModal({
   );
   const [customToolInput, setCustomToolInput] = useState("");
 
+  // Team Memory (VisiWrite index pages, playbooks & daily logs — #77)
+  const [indexPageIds, setIndexPageIds] = useState<string[]>(cachedProfile?.index_page_ids ?? []);
+  const [playbookPageIds, setPlaybookPageIds] = useState<string[]>(cachedProfile?.playbook_page_ids ?? []);
+  const [dailyLogEnabled, setDailyLogEnabled] = useState<boolean>(Boolean(cachedProfile?.daily_log_enabled));
+  const [writeBaseUrl, setWriteBaseUrl] = useState<string>("");
+  const [writeSearchQuery, setWriteSearchQuery] = useState("");
+  const [writeSearchResults, setWriteSearchResults] = useState<WritePageSearchHit[]>([]);
+  const [writeSearchConfigured, setWriteSearchConfigured] = useState<boolean | null>(null);
+  const [writeSearching, setWriteSearching] = useState(false);
+  const [manualPageId, setManualPageId] = useState("");
+  const [pageMetaById, setPageMetaById] = useState<Record<string, { title: string; url?: string }>>({});
+
   // Pause / Revoke state
   const [togglingPause, setTogglingPause] = useState(false);
   const [confirmRevoke, setConfirmRevoke] = useState(false);
@@ -178,6 +194,9 @@ export function AgentSettingsModal({
     );
     setUseDefaultTools(prof.allowed_tools === null || prof.allowed_tools === undefined);
     setSelectedTools(effectiveAllowedTools(prof));
+    setIndexPageIds(prof.index_page_ids ?? []);
+    setPlaybookPageIds(prof.playbook_page_ids ?? []);
+    setDailyLogEnabled(Boolean(prof.daily_log_enabled));
   }
 
   useEffect(() => {
@@ -382,6 +401,63 @@ export function AgentSettingsModal({
     setCustomToolInput("");
   }
 
+  function addMemoryPage(target: "index" | "playbook", pageId: string, title?: string, url?: string) {
+    const clean = pageId.trim();
+    if (!clean) return;
+    dirtyRef.current = true;
+    if (title || url) {
+      setPageMetaById((prev) => ({
+        ...prev,
+        [clean]: { title: title || prev[clean]?.title || clean, url: url || prev[clean]?.url },
+      }));
+    }
+    if (target === "index") {
+      setIndexPageIds((prev) => (prev.includes(clean) ? prev : [...prev, clean]));
+    } else {
+      setPlaybookPageIds((prev) => (prev.includes(clean) ? prev : [...prev, clean]));
+    }
+  }
+
+  function removeMemoryPage(target: "index" | "playbook", pageId: string) {
+    dirtyRef.current = true;
+    if (target === "index") {
+      setIndexPageIds((prev) => prev.filter((id) => id !== pageId));
+    } else {
+      setPlaybookPageIds((prev) => prev.filter((id) => id !== pageId));
+    }
+  }
+
+  function writePageHref(pageId: string): string {
+    const meta = pageMetaById[pageId];
+    if (meta?.url) return meta.url;
+    if (writeBaseUrl) return `${writeBaseUrl.replace(/\/+$/, "")}/docs/${encodeURIComponent(pageId)}`;
+    return "";
+  }
+
+  async function handleSearchWritePages() {
+    setWriteSearching(true);
+    try {
+      const res = await api.searchAgentWritePages(agent.id, writeSearchQuery.trim());
+      setWriteSearchConfigured(Boolean(res.configured));
+      if (res.write_url) setWriteBaseUrl(res.write_url);
+      const hits = res.results ?? [];
+      setWriteSearchResults(hits);
+      if (hits.length > 0) {
+        setPageMetaById((prev) => {
+          const next = { ...prev };
+          for (const h of hits) {
+            if (h.id) next[h.id] = { title: h.title || h.id, url: h.url };
+          }
+          return next;
+        });
+      }
+    } catch {
+      setWriteSearchResults([]);
+    } finally {
+      setWriteSearching(false);
+    }
+  }
+
   async function handleSaveProfile(e: FormEvent) {
     e.preventDefault();
     setProfileError("");
@@ -406,6 +482,9 @@ export function AgentSettingsModal({
       runtime,
       daily_turn_budget: parsedBudget,
       allowed_tools: useDefaultTools ? null : selectedTools,
+      index_page_ids: indexPageIds,
+      playbook_page_ids: playbookPageIds,
+      daily_log_enabled: dailyLogEnabled,
     };
 
     setSavingProfile(true);
@@ -1001,6 +1080,234 @@ export function AgentSettingsModal({
                         <Plus size={12} /> Add
                       </button>
                     </div>
+                  )}
+                </div>
+
+                {/* Team Memory (VisiWrite index pages, playbooks & daily logs — #77) */}
+                <div className="field" style={{ marginTop: 14, paddingTop: 14, borderTop: "1px solid var(--border)" }}>
+                  <label style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                    <BookOpen size={14} />
+                    <span>Team Memory (VisiWrite)</span>
+                  </label>
+                  <div style={{ fontSize: 12, color: "var(--text-muted)", marginBottom: 8 }}>
+                    Attach VisiWrite index pages (loaded into the agent&apos;s cached prompt map) and playbooks (read on demand). Pages are edited in VisiWrite.
+                  </div>
+
+                  <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5, marginBottom: 10, cursor: "pointer" }}>
+                    <input
+                      type="checkbox"
+                      checked={dailyLogEnabled}
+                      disabled={isRevoked}
+                      onChange={(e) => {
+                        dirtyRef.current = true;
+                        setDailyLogEnabled(e.target.checked);
+                      }}
+                    />
+                    <span>Append checkpoint entry to Daily Log (<code>Agent Notes/{agent.handle}/Daily · YYYY-MM-DD</code>) after each turn</span>
+                  </label>
+
+                  <div style={{ marginBottom: 8 }}>
+                    <div className="tools-group-label">Index pages ({indexPageIds.length})</div>
+                    {indexPageIds.length === 0 ? (
+                      <div style={{ fontSize: 12, color: "var(--text-muted)" }}>No index pages attached.</div>
+                    ) : (
+                      <div className="agent-tools-chips" style={{ marginTop: 4 }}>
+                        {indexPageIds.map((pid) => {
+                          const href = writePageHref(pid);
+                          const label = pageMetaById[pid]?.title || pid;
+                          return (
+                            <span key={pid} className="agent-tool-chip removable">
+                              <span>{label}</span>
+                              {href && (
+                                <a
+                                  href={href}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  title="Open in VisiWrite"
+                                  style={{ color: "var(--accent)", display: "inline-flex", alignItems: "center" }}
+                                >
+                                  <ExternalLink size={11} />
+                                </a>
+                              )}
+                              {!isRevoked && (
+                                <button
+                                  type="button"
+                                  className="icon-btn"
+                                  style={{ width: 16, height: 16 }}
+                                  onClick={() => removeMemoryPage("index", pid)}
+                                  title={`Remove ${pid}`}
+                                >
+                                  <X size={10} />
+                                </button>
+                              )}
+                            </span>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+
+                  <div style={{ marginBottom: 10 }}>
+                    <div className="tools-group-label">Playbooks ({playbookPageIds.length})</div>
+                    {playbookPageIds.length === 0 ? (
+                      <div style={{ fontSize: 12, color: "var(--text-muted)" }}>No playbooks attached.</div>
+                    ) : (
+                      <div className="agent-tools-chips" style={{ marginTop: 4 }}>
+                        {playbookPageIds.map((pid) => {
+                          const href = writePageHref(pid);
+                          const label = pageMetaById[pid]?.title || pid;
+                          return (
+                            <span key={pid} className="agent-tool-chip removable">
+                              <span>{label}</span>
+                              {href && (
+                                <a
+                                  href={href}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  title="Open in VisiWrite"
+                                  style={{ color: "var(--accent)", display: "inline-flex", alignItems: "center" }}
+                                >
+                                  <ExternalLink size={11} />
+                                </a>
+                              )}
+                              {!isRevoked && (
+                                <button
+                                  type="button"
+                                  className="icon-btn"
+                                  style={{ width: 16, height: 16 }}
+                                  onClick={() => removeMemoryPage("playbook", pid)}
+                                  title={`Remove ${pid}`}
+                                >
+                                  <X size={10} />
+                                </button>
+                              )}
+                            </span>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+
+                  {!isRevoked && (
+                    <>
+                      <div style={{ display: "flex", gap: 6, marginBottom: 6 }}>
+                        <input
+                          className="input"
+                          placeholder="Search VisiWrite pages..."
+                          value={writeSearchQuery}
+                          onChange={(e) => setWriteSearchQuery(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") {
+                              e.preventDefault();
+                              void handleSearchWritePages();
+                            }
+                          }}
+                        />
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          disabled={writeSearching}
+                          onClick={() => void handleSearchWritePages()}
+                        >
+                          <Search size={12} /> {writeSearching ? "Searching..." : "Search Write"}
+                        </button>
+                      </div>
+
+                      {writeSearchConfigured === false && (
+                        <div style={{ fontSize: 11.5, color: "var(--text-muted)", marginBottom: 6 }}>
+                          VisiWrite search isn&apos;t linked for this agent yet — you can still attach VisiWrite page IDs directly below.
+                        </div>
+                      )}
+
+                      {writeSearchResults.length > 0 && (
+                        <div style={{ display: "flex", flexDirection: "column", gap: 4, marginBottom: 8, maxHeight: 160, overflowY: "auto" }}>
+                          {writeSearchResults.map((hit) => (
+                            <div
+                              key={hit.id}
+                              style={{
+                                display: "flex",
+                                alignItems: "center",
+                                justifyContent: "space-between",
+                                gap: 8,
+                                padding: "6px 8px",
+                                borderRadius: 6,
+                                background: "var(--bg-subtle)",
+                                fontSize: 12,
+                              }}
+                            >
+                              <div style={{ minWidth: 0 }}>
+                                <div style={{ fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                                  {hit.title || hit.id}
+                                </div>
+                                {hit.summary && (
+                                  <div style={{ fontSize: 11, color: "var(--text-muted)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                                    {hit.summary}
+                                  </div>
+                                )}
+                              </div>
+                              <div style={{ display: "flex", gap: 4, flexShrink: 0 }}>
+                                {hit.url && (
+                                  <a
+                                    href={hit.url}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    className="btn btn-sm"
+                                    title="Open in VisiWrite"
+                                  >
+                                    <ExternalLink size={11} />
+                                  </a>
+                                )}
+                                <button
+                                  type="button"
+                                  className="btn btn-sm"
+                                  onClick={() => addMemoryPage("index", hit.id, hit.title, hit.url)}
+                                >
+                                  + Index
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn btn-sm"
+                                  onClick={() => addMemoryPage("playbook", hit.id, hit.title, hit.url)}
+                                >
+                                  + Playbook
+                                </button>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
+                      <div style={{ display: "flex", gap: 6 }}>
+                        <input
+                          className="input"
+                          placeholder="Or paste a VisiWrite page ID..."
+                          value={manualPageId}
+                          onChange={(e) => setManualPageId(e.target.value)}
+                        />
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          disabled={!manualPageId.trim()}
+                          onClick={() => {
+                            addMemoryPage("index", manualPageId);
+                            setManualPageId("");
+                          }}
+                        >
+                          + Index
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          disabled={!manualPageId.trim()}
+                          onClick={() => {
+                            addMemoryPage("playbook", manualPageId);
+                            setManualPageId("");
+                          }}
+                        >
+                          + Playbook
+                        </button>
+                      </div>
+                    </>
                   )}
                 </div>
 

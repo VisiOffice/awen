@@ -2,11 +2,14 @@ import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react
 import {
   Archive,
   ArchiveRestore,
+  BookOpen,
   Bot,
   Check,
+  ExternalLink,
   Hash,
   Lock,
   PauseCircle,
+  Play,
   Plus,
   RefreshCw,
   ScrollText,
@@ -18,9 +21,17 @@ import {
 } from "lucide-react";
 import type { AwenApi } from "../lib/api";
 import { formatAutonomy, formatSendMode } from "../lib/agents";
-import type { Actor, AgentProfile, AuditLogEntry, Channel, Workspace } from "../lib/types";
+import type {
+  Actor,
+  AgentProfile,
+  AuditLogEntry,
+  Channel,
+  NightlySummaryConfig,
+  NightlySummaryRun,
+  Workspace,
+} from "../lib/types";
 
-type AdminTab = "agents" | "archived" | "audit" | "settings";
+type AdminTab = "agents" | "memory" | "archived" | "audit" | "settings";
 
 function formatTimestamp(unixSec: number): string {
   if (!unixSec) return "";
@@ -111,6 +122,22 @@ export function AdminModal({
   const [savingSettings, setSavingSettings] = useState(false);
   const [savedSettings, setSavedSettings] = useState(false);
 
+  // Nightly summary (Team Memory — #79) state
+  const [nsConfig, setNsConfig] = useState<NightlySummaryConfig | null>(null);
+  const [nsRuns, setNsRuns] = useState<NightlySummaryRun[]>([]);
+  const [nsWriteUrl, setNsWriteUrl] = useState("");
+  const [loadingNs, setLoadingNs] = useState(false);
+  const [nsEnabled, setNsEnabled] = useState(false);
+  const [nsAgentId, setNsAgentId] = useState("");
+  const [nsCron, setNsCron] = useState("0 2 * * *");
+  const [nsTimezone, setNsTimezone] = useState("UTC");
+  const [nsMaxRunTokens, setNsMaxRunTokens] = useState("40000");
+  const [nsMaxChTokens, setNsMaxChTokens] = useState("8000");
+  const [savingNs, setSavingNs] = useState(false);
+  const [savedNs, setSavedNs] = useState(false);
+  const [runningNs, setRunningNs] = useState(false);
+  const [ranNsNotice, setRanNsNotice] = useState("");
+
   useEffect(() => {
     setWsName(workspace.name);
   }, [workspace.id, workspace.name]);
@@ -129,6 +156,72 @@ export function AdminModal({
     () => agents.filter((a) => a.status === "active").length,
     [agents],
   );
+
+  const loadNightlySummary = useCallback(async () => {
+    setLoadingNs(true);
+    setError("");
+    try {
+      const res = await api.getNightlySummary(workspace.id);
+      setNsConfig(res.config);
+      setNsRuns(res.runs ?? []);
+      setNsWriteUrl(res.write_url ?? "");
+      setNsEnabled(Boolean(res.config.enabled));
+      setNsAgentId(res.config.agent_actor_id ?? "");
+      setNsCron(res.config.cron_expr || "0 2 * * *");
+      setNsTimezone(res.config.timezone || "UTC");
+      setNsMaxRunTokens(String(res.config.max_tokens_per_run || 40000));
+      setNsMaxChTokens(String(res.config.max_tokens_per_channel || 8000));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to load nightly summary settings");
+    } finally {
+      setLoadingNs(false);
+    }
+  }, [api, workspace.id]);
+
+  useEffect(() => {
+    if (tab === "memory" && isAdmin) {
+      void loadNightlySummary();
+    }
+  }, [tab, isAdmin, loadNightlySummary]);
+
+  async function handleSaveNightlySummary(e: FormEvent) {
+    e.preventDefault();
+    setSavingNs(true);
+    setSavedNs(false);
+    setError("");
+    try {
+      const updated = await api.updateNightlySummary(workspace.id, {
+        enabled: nsEnabled,
+        agent_actor_id: nsAgentId.trim() || null,
+        cron_expr: nsCron.trim() || "0 2 * * *",
+        timezone: nsTimezone.trim() || "UTC",
+        max_tokens_per_run: Number(nsMaxRunTokens) || 40000,
+        max_tokens_per_channel: Number(nsMaxChTokens) || 8000,
+      });
+      setNsConfig(updated);
+      setSavedNs(true);
+      window.setTimeout(() => setSavedNs(false), 2000);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to save nightly summary settings");
+    } finally {
+      setSavingNs(false);
+    }
+  }
+
+  async function handleRunNightlyNow() {
+    setRunningNs(true);
+    setRanNsNotice("");
+    setError("");
+    try {
+      await api.runNightlySummaryNow(workspace.id);
+      setRanNsNotice("Nightly summary run dispatched.");
+      void loadNightlySummary();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to trigger nightly summary");
+    } finally {
+      setRunningNs(false);
+    }
+  }
 
   const loadArchivedChannels = useCallback(async () => {
     setLoadingArchived(true);
@@ -254,6 +347,19 @@ export function AdminModal({
             <Bot size={14} />
             <span>AI Agents</span>
             <span className="admin-tab-count">{activeAgentCount}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === "memory"}
+            className={`admin-tab ${tab === "memory" ? "active" : ""}`}
+            onClick={() => {
+              setError("");
+              setTab("memory");
+            }}
+          >
+            <BookOpen size={14} />
+            <span>Nightly Memory</span>
           </button>
           <button
             type="button"
@@ -530,6 +636,203 @@ export function AdminModal({
                 })
               )}
             </div>
+          </div>
+        )}
+
+        {tab === "memory" && (
+          <div className="admin-pane">
+            <div className="admin-pane-header">
+              <div>
+                <div className="admin-pane-title">Nightly Team Memory Summary</div>
+                <div className="admin-pane-sub">
+                  Reads public, non-archived channels only and updates VisiWrite channel notes, cross-channel topics, people&apos;s &ldquo;Working on&rdquo; sections, and Glossary terms. Human edits are never overwritten.
+                </div>
+              </div>
+              <div style={{ display: "flex", gap: 6 }}>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={!isAdmin || loadingNs}
+                  onClick={() => void loadNightlySummary()}
+                >
+                  <RefreshCw size={12} /> Refresh
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  disabled={!isAdmin || runningNs || !nsConfig?.automation_id}
+                  onClick={() => void handleRunNightlyNow()}
+                >
+                  <Play size={12} /> {runningNs ? "Running..." : "Run now"}
+                </button>
+              </div>
+            </div>
+
+            {!isAdmin ? (
+              <div style={{ fontSize: 12.5, color: "var(--text-muted)", padding: "12px 0" }}>
+                Only workspace owners and admins can configure Nightly Summary runs.
+              </div>
+            ) : (
+              <>
+                {ranNsNotice && (
+                  <div style={{ fontSize: 12, color: "var(--accent)", marginBottom: 8 }}>{ranNsNotice}</div>
+                )}
+                <form onSubmit={handleSaveNightlySummary} className="admin-settings-form" style={{ marginBottom: 14 }}>
+                  <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13, marginBottom: 10, cursor: "pointer" }}>
+                    <input
+                      type="checkbox"
+                      checked={nsEnabled}
+                      onChange={(e) => setNsEnabled(e.target.checked)}
+                    />
+                    <span>Enable nightly summary schedule</span>
+                  </label>
+
+                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, marginBottom: 10 }}>
+                    <div className="field" style={{ margin: 0 }}>
+                      <label>Runner Agent</label>
+                      <select
+                        className="input"
+                        value={nsAgentId}
+                        onChange={(e) => setNsAgentId(e.target.value)}
+                      >
+                        <option value="">Select an active agent...</option>
+                        {agents
+                          .filter((a) => a.status === "active")
+                          .map((a) => (
+                            <option key={a.id} value={a.id}>
+                              @{a.handle} ({a.display_name})
+                            </option>
+                          ))}
+                      </select>
+                    </div>
+                    <div className="field" style={{ margin: 0 }}>
+                      <label>Cron Schedule (5-field)</label>
+                      <input
+                        className="input"
+                        value={nsCron}
+                        onChange={(e) => setNsCron(e.target.value)}
+                        placeholder="0 2 * * *"
+                      />
+                    </div>
+                    <div className="field" style={{ margin: 0 }}>
+                      <label>Timezone</label>
+                      <input
+                        className="input"
+                        value={nsTimezone}
+                        onChange={(e) => setNsTimezone(e.target.value)}
+                        placeholder="UTC"
+                      />
+                    </div>
+                    <div className="field" style={{ margin: 0 }}>
+                      <label>Token Caps (Run / Channel)</label>
+                      <div style={{ display: "flex", gap: 6 }}>
+                        <input
+                          className="input"
+                          type="number"
+                          min={1000}
+                          value={nsMaxRunTokens}
+                          onChange={(e) => setNsMaxRunTokens(e.target.value)}
+                          title="Max tokens per run"
+                        />
+                        <input
+                          className="input"
+                          type="number"
+                          min={500}
+                          value={nsMaxChTokens}
+                          onChange={(e) => setNsMaxChTokens(e.target.value)}
+                          title="Max tokens per channel"
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                    <div style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
+                      {nsConfig?.last_run_at
+                        ? `Last run: ${formatTimestamp(nsConfig.last_run_at)}`
+                        : "No runs recorded yet."}
+                    </div>
+                    <button type="submit" className="btn btn-primary btn-sm" disabled={savingNs}>
+                      {savedNs ? (
+                        <>
+                          <Check size={13} /> Saved
+                        </>
+                      ) : (
+                        <span>{savingNs ? "Saving..." : "Save Schedule"}</span>
+                      )}
+                    </button>
+                  </div>
+                </form>
+
+                <div className="tools-group-label" style={{ marginBottom: 6 }}>Recent Runs ({nsRuns.length})</div>
+                {nsRuns.length === 0 ? (
+                  <div style={{ fontSize: 12, color: "var(--text-muted)", padding: "8px 0" }}>
+                    No nightly summary runs yet. Configure an agent above and click <strong>Run now</strong> to test.
+                  </div>
+                ) : (
+                  <div style={{ display: "flex", flexDirection: "column", gap: 8, maxHeight: 240, overflowY: "auto" }}>
+                    {nsRuns.map((run) => (
+                      <div
+                        key={run.id}
+                        style={{
+                          padding: "8px 10px",
+                          borderRadius: 8,
+                          background: "var(--bg-subtle)",
+                          border: "1px solid var(--border)",
+                          fontSize: 12,
+                        }}
+                      >
+                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 4 }}>
+                          <span style={{ fontWeight: 600 }}>
+                            {formatTimestamp(run.started_at)} · <code style={{ fontSize: 11 }}>{run.status}</code>
+                          </span>
+                          <span style={{ color: "var(--text-muted)", fontSize: 11 }}>
+                            {run.channels_scanned} scanned · {run.channels_skipped} skipped · {run.tokens_used.toLocaleString()} tokens
+                          </span>
+                        </div>
+
+                        {run.changes && run.changes.length > 0 && (
+                          <div style={{ display: "flex", flexDirection: "column", gap: 3, marginTop: 4 }}>
+                            {run.changes.map((chg, idx) => {
+                              const href =
+                                chg.url ||
+                                (nsWriteUrl && chg.document_id
+                                  ? `${nsWriteUrl.replace(/\/+$/, "")}/docs/${encodeURIComponent(chg.document_id)}`
+                                  : "");
+                              return (
+                                <div key={`${chg.document_id}-${idx}`} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                                  <span>
+                                    {href ? (
+                                      <a href={href} target="_blank" rel="noreferrer" style={{ color: "var(--accent)", display: "inline-flex", alignItems: "center", gap: 4 }}>
+                                        <span>{chg.title || chg.document_id}</span>
+                                        <ExternalLink size={11} />
+                                      </a>
+                                    ) : (
+                                      <span>{chg.title || chg.document_id}</span>
+                                    )}
+                                  </span>
+                                  <code style={{ fontSize: 10.5, color: "var(--text-muted)" }}>
+                                    {chg.kind} · {chg.status}
+                                  </code>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+
+                        {run.errors && run.errors.length > 0 && (
+                          <div style={{ marginTop: 6, color: "var(--danger, #f87171)", fontSize: 11.5 }}>
+                            {run.errors.map((err, i) => (
+                              <div key={i}>• {err}</div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </>
+            )}
           </div>
         )}
 

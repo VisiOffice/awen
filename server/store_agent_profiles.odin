@@ -14,7 +14,7 @@ import "awen:protocol"
 // Opt-in capabilities (e.g. post_message, start_jam, create_automation) are intentionally excluded.
 // Keep in sync with the hosted runtime's DEFAULT_ALLOWED_TOOLS
 // (workers/agent-runtime/agent_runtime/tools.py) and the web/iOS copies.
-DEFAULT_AGENT_ALLOWED_TOOLS :: [10]string{
+DEFAULT_AGENT_ALLOWED_TOOLS :: [11]string{
 	"read_messages",
 	"read_sync_transcript",
 	"search",
@@ -25,6 +25,7 @@ DEFAULT_AGENT_ALLOWED_TOOLS :: [10]string{
 	"create_suggestion",
 	"search_pages",
 	"read_page",
+	"search_glossary",
 }
 
 MAX_AGENT_INSTRUCTIONS_BYTES :: 32 * 1024
@@ -32,6 +33,8 @@ MAX_AGENT_MODEL_BYTES :: 256
 MAX_AGENT_ALLOWED_TOOLS :: 128
 MAX_AGENT_TOOL_NAME_BYTES :: 64
 MAX_ACCOUNTS_AGENT_ID_BYTES :: 128
+MAX_AGENT_MEMORY_PAGES :: 32
+MAX_WRITE_PAGE_ID_BYTES :: 128
 
 Agent_Profile_Patch :: struct {
 	has_instructions:      bool,
@@ -52,6 +55,12 @@ Agent_Profile_Patch :: struct {
 	allowed_tools:         Maybe([]string), // nil resets to safe default set
 	has_accounts_agent_id: bool,
 	accounts_agent_id:     Maybe(string), // nil unlinks from Accounts agent
+	has_index_page_ids:    bool,
+	index_page_ids:        []string,
+	has_playbook_page_ids: bool,
+	playbook_page_ids:     []string,
+	has_daily_log_enabled: bool,
+	daily_log_enabled:     bool,
 }
 
 // Returns the default profile for an agent actor.
@@ -108,15 +117,25 @@ agent_profile_clone :: proc(
 	if aid, has_aid := p.accounts_agent_id.?; has_aid {
 		out.accounts_agent_id = strings.clone(aid, allocator)
 	}
+	if len(p.index_page_ids) > 0 {
+		cloned := make([]string, len(p.index_page_ids), allocator)
+		for id, i in p.index_page_ids {
+			cloned[i] = strings.clone(id, allocator)
+		}
+		out.index_page_ids = cloned
+	}
+	if len(p.playbook_page_ids) > 0 {
+		cloned := make([]string, len(p.playbook_page_ids), allocator)
+		for id, i in p.playbook_page_ids {
+			cloned[i] = strings.clone(id, allocator)
+		}
+		out.playbook_page_ids = cloned
+	}
+	out.daily_log_enabled = p.daily_log_enabled
 	return out
 }
 
 destroy_agent_profiles :: proc(s: ^Store) {
-	for _, p in s.agent_profiles {
-		if tools, has := p.allowed_tools.?; has {
-			delete(tools)
-		}
-	}
 	delete(s.agent_profiles)
 }
 
@@ -290,6 +309,44 @@ validate_accounts_agent_id :: proc(raw: string) -> (clean: Maybe(string), err_ms
 }
 
 @(private)
+validate_write_page_id :: proc(raw: string) -> (clean: string, ok: bool) {
+	clean = strings.trim_space(raw)
+	if len(clean) == 0 || len(clean) > MAX_WRITE_PAGE_ID_BYTES || clean == "." || clean == ".." {
+		return "", false
+	}
+	for i := 0; i < len(clean); i += 1 {
+		ch := clean[i]
+		if ch <= 0x20 || ch >= 0x7f || ch == '/' || ch == '\\' || ch == '?' || ch == '#' || ch == '%' {
+			return "", false
+		}
+	}
+	return clean, true
+}
+
+@(private)
+validate_write_page_id_list :: proc(raw: []string, field_name: string, allocator := context.temp_allocator) -> ([]string, string) {
+	if len(raw) > MAX_AGENT_MEMORY_PAGES {
+		return nil, fmt.tprintf("%s exceeds maximum count (%d)", field_name, MAX_AGENT_MEMORY_PAGES)
+	}
+	if len(raw) == 0 {
+		return nil, ""
+	}
+	dedup := make([dynamic]string, 0, len(raw), allocator)
+	seen := make(map[string]bool, len(raw), context.temp_allocator)
+	for item in raw {
+		clean, ok := validate_write_page_id(item)
+		if !ok {
+			return nil, fmt.tprintf("%s contains an invalid page id", field_name)
+		}
+		if !(clean in seen) {
+			seen[clean] = true
+			append(&dedup, strings.clone(clean, allocator))
+		}
+	}
+	return dedup[:], ""
+}
+
+@(private)
 validate_agent_profile_patch :: proc(
 	patch: Agent_Profile_Patch,
 	allocator := context.temp_allocator,
@@ -366,6 +423,20 @@ validate_agent_profile_patch :: proc(
 		} else {
 			clean.accounts_agent_id = nil
 		}
+	}
+	if patch.has_index_page_ids {
+		list, lerr := validate_write_page_id_list(patch.index_page_ids, "index_page_ids", allocator)
+		if lerr != "" {
+			return {}, lerr
+		}
+		clean.index_page_ids = list
+	}
+	if patch.has_playbook_page_ids {
+		list, lerr := validate_write_page_id_list(patch.playbook_page_ids, "playbook_page_ids", allocator)
+		if lerr != "" {
+			return {}, lerr
+		}
+		clean.playbook_page_ids = list
 	}
 	return clean, ""
 }
@@ -500,6 +571,58 @@ parse_agent_profile_patch :: proc(
 		}
 	}
 
+	if v, ok := obj["index_page_ids"]; ok {
+		has_any = true
+		patch.has_index_page_ids = true
+		switch x in v {
+		case json.Null:
+			patch.index_page_ids = nil
+		case json.Array:
+			items := make([]string, len(x), allocator)
+			for elem, i in x {
+				es, esok := elem.(json.String)
+				if !esok {
+					return {}, false, "index_page_ids must be an array of strings"
+				}
+				items[i] = es
+			}
+			patch.index_page_ids = items
+		case json.Integer, json.Float, json.Boolean, json.String, json.Object:
+			return {}, false, "index_page_ids must be an array of strings"
+		}
+	}
+
+	if v, ok := obj["playbook_page_ids"]; ok {
+		has_any = true
+		patch.has_playbook_page_ids = true
+		switch x in v {
+		case json.Null:
+			patch.playbook_page_ids = nil
+		case json.Array:
+			items := make([]string, len(x), allocator)
+			for elem, i in x {
+				es, esok := elem.(json.String)
+				if !esok {
+					return {}, false, "playbook_page_ids must be an array of strings"
+				}
+				items[i] = es
+			}
+			patch.playbook_page_ids = items
+		case json.Integer, json.Float, json.Boolean, json.String, json.Object:
+			return {}, false, "playbook_page_ids must be an array of strings"
+		}
+	}
+
+	if v, ok := obj["daily_log_enabled"]; ok {
+		has_any = true
+		patch.has_daily_log_enabled = true
+		b, bok := v.(json.Boolean)
+		if !bok {
+			return {}, false, "daily_log_enabled must be a boolean"
+		}
+		patch.daily_log_enabled = b
+	}
+
 	return patch, has_any, ""
 }
 
@@ -541,6 +664,18 @@ merge_agent_profile_patch :: proc(base, override: Agent_Profile_Patch) -> Agent_
 	if override.has_accounts_agent_id {
 		out.has_accounts_agent_id = true
 		out.accounts_agent_id = override.accounts_agent_id
+	}
+	if override.has_index_page_ids {
+		out.has_index_page_ids = true
+		out.index_page_ids = override.index_page_ids
+	}
+	if override.has_playbook_page_ids {
+		out.has_playbook_page_ids = true
+		out.playbook_page_ids = override.playbook_page_ids
+	}
+	if override.has_daily_log_enabled {
+		out.has_daily_log_enabled = true
+		out.daily_log_enabled = override.daily_log_enabled
 	}
 	return out
 }
@@ -592,6 +727,31 @@ apply_agent_profile_patch :: proc(
 			updated.accounts_agent_id = nil
 		}
 	}
+	if patch.has_index_page_ids {
+		if len(patch.index_page_ids) > 0 {
+			cloned := make([]string, len(patch.index_page_ids), allocator)
+			for id, i in patch.index_page_ids {
+				cloned[i] = strings.clone(id, allocator)
+			}
+			updated.index_page_ids = cloned
+		} else {
+			updated.index_page_ids = nil
+		}
+	}
+	if patch.has_playbook_page_ids {
+		if len(patch.playbook_page_ids) > 0 {
+			cloned := make([]string, len(patch.playbook_page_ids), allocator)
+			for id, i in patch.playbook_page_ids {
+				cloned[i] = strings.clone(id, allocator)
+			}
+			updated.playbook_page_ids = cloned
+		} else {
+			updated.playbook_page_ids = nil
+		}
+	}
+	if patch.has_daily_log_enabled {
+		updated.daily_log_enabled = patch.daily_log_enabled
+	}
 	updated.updated_at = now
 	return updated
 }
@@ -617,12 +777,25 @@ pg_upsert_agent_profile_locked :: proc(s: ^Store, p: protocol.Agent_Profile) -> 
 	if aid, has_aid := p.accounts_agent_id.?; has_aid && aid != "" {
 		accounts_agent_param = aid
 	}
+	idx_json := "[]"
+	if len(p.index_page_ids) > 0 {
+		if b, merr := json.marshal(p.index_page_ids, allocator = context.temp_allocator); merr == nil {
+			idx_json = string(b)
+		}
+	}
+	pb_json := "[]"
+	if len(p.playbook_page_ids) > 0 {
+		if b, merr := json.marshal(p.playbook_page_ids, allocator = context.temp_allocator); merr == nil {
+			pb_json = string(b)
+		}
+	}
 	return pg_exec_checked(
 		s.pg,
 		`INSERT INTO agent_profiles (
 			actor_id, workspace_id, instructions, model, autonomy, send_mode, runtime,
-			enabled, daily_turn_budget, allowed_tools, accounts_agent_id, created_at, updated_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11, $12, $13)
+			enabled, daily_turn_budget, allowed_tools, accounts_agent_id,
+			index_page_ids, playbook_page_ids, daily_log_enabled, created_at, updated_at
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11, $12::jsonb, $13::jsonb, $14, $15, $16)
 		ON CONFLICT (actor_id) DO UPDATE SET
 			instructions      = EXCLUDED.instructions,
 			model             = EXCLUDED.model,
@@ -633,6 +806,9 @@ pg_upsert_agent_profile_locked :: proc(s: ^Store, p: protocol.Agent_Profile) -> 
 			daily_turn_budget = EXCLUDED.daily_turn_budget,
 			allowed_tools     = EXCLUDED.allowed_tools,
 			accounts_agent_id = EXCLUDED.accounts_agent_id,
+			index_page_ids    = EXCLUDED.index_page_ids,
+			playbook_page_ids = EXCLUDED.playbook_page_ids,
+			daily_log_enabled = EXCLUDED.daily_log_enabled,
 			updated_at        = EXCLUDED.updated_at`,
 		{
 			p.actor_id,
@@ -646,6 +822,9 @@ pg_upsert_agent_profile_locked :: proc(s: ^Store, p: protocol.Agent_Profile) -> 
 			budget_param,
 			tools_param,
 			accounts_agent_param,
+			idx_json,
+			pb_json,
+			"true" if p.daily_log_enabled else "false",
 			fmt.tprintf("%d", p.created_at),
 			fmt.tprintf("%d", p.updated_at),
 		},
@@ -658,7 +837,7 @@ hydrate_agent_profiles_from_pg :: proc(s: ^Store) -> string {
 	}
 	res, ok := pq.exec_params(
 		s.pg,
-		"SELECT actor_id, workspace_id, instructions, model, autonomy, send_mode, runtime, enabled, daily_turn_budget, allowed_tools::text, accounts_agent_id, created_at, updated_at FROM agent_profiles",
+		"SELECT actor_id, workspace_id, instructions, model, autonomy, send_mode, runtime, enabled, daily_turn_budget, allowed_tools::text, accounts_agent_id, index_page_ids::text, playbook_page_ids::text, daily_log_enabled, created_at, updated_at FROM agent_profiles",
 		nil,
 	)
 	if res == nil || !ok {
@@ -669,16 +848,17 @@ hydrate_agent_profiles_from_pg :: proc(s: ^Store) -> string {
 
 	for i := 0; i < pq.row_count(res); i += 1 {
 		p := protocol.Agent_Profile{
-			actor_id     = pq.cell_string(res, i, 0),
-			workspace_id = pq.cell_string(res, i, 1),
-			instructions = pq.cell_string(res, i, 2),
-			model        = pq.cell_string(res, i, 3),
-			autonomy     = pq.cell_string(res, i, 4),
-			send_mode    = pq.cell_string(res, i, 5),
-			runtime      = pq.cell_string(res, i, 6),
-			enabled      = pq.cell_bool(res, i, 7),
-			created_at   = pq.cell_i64(res, i, 11),
-			updated_at   = pq.cell_i64(res, i, 12),
+			actor_id          = pq.cell_string(res, i, 0),
+			workspace_id      = pq.cell_string(res, i, 1),
+			instructions      = pq.cell_string(res, i, 2),
+			model             = pq.cell_string(res, i, 3),
+			autonomy          = pq.cell_string(res, i, 4),
+			send_mode         = pq.cell_string(res, i, 5),
+			runtime           = pq.cell_string(res, i, 6),
+			enabled           = pq.cell_bool(res, i, 7),
+			daily_log_enabled = pq.cell_bool(res, i, 13),
+			created_at        = pq.cell_i64(res, i, 14),
+			updated_at        = pq.cell_i64(res, i, 15),
 		}
 		if pq.PQgetisnull(res, c.int(i), 8) == 0 {
 			p.daily_turn_budget = pq.cell_i32(res, i, 8)
@@ -694,6 +874,20 @@ hydrate_agent_profiles_from_pg :: proc(s: ^Store) -> string {
 			aid := pq.cell_string(res, i, 10)
 			if aid != "" {
 				p.accounts_agent_id = aid
+			}
+		}
+		if pq.PQgetisnull(res, c.int(i), 11) == 0 {
+			raw_idx := pq.cell_string(res, i, 11, context.temp_allocator)
+			parsed_idx: []string
+			if uerr := json.unmarshal(transmute([]byte)raw_idx, &parsed_idx, allocator = context.allocator); uerr == nil {
+				p.index_page_ids = parsed_idx
+			}
+		}
+		if pq.PQgetisnull(res, c.int(i), 12) == 0 {
+			raw_pb := pq.cell_string(res, i, 12, context.temp_allocator)
+			parsed_pb: []string
+			if uerr := json.unmarshal(transmute([]byte)raw_pb, &parsed_pb, allocator = context.allocator); uerr == nil {
+				p.playbook_page_ids = parsed_pb
 			}
 		}
 		s.agent_profiles[p.actor_id] = p

@@ -337,6 +337,7 @@ class AgentFeaturesTest {
             "create_suggestion",
             "search_pages",
             "read_page",
+            "search_glossary",
         )
         assertEquals(expected, AgentDefaults.DEFAULT_ALLOWED_TOOLS)
         assertTrue(AgentDefaults.isUsingDefaultAllowedTools(expected.reversed()))

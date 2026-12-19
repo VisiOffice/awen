@@ -62,6 +62,10 @@ export interface AgentProfile {
   created_at: number;
   updated_at: number;
   client_name?: string;
+  accounts_agent_id?: string | null;
+  index_page_ids?: string[];
+  playbook_page_ids?: string[];
+  daily_log_enabled?: boolean;
 }
 
 export interface AgentProfilePatch {
@@ -73,6 +77,56 @@ export interface AgentProfilePatch {
   enabled?: boolean;
   daily_turn_budget?: number | null;
   allowed_tools?: string[] | null;
+  index_page_ids?: string[];
+  playbook_page_ids?: string[];
+  daily_log_enabled?: boolean;
+}
+
+export interface WritePageSearchHit {
+  id: string;
+  title: string;
+  summary?: string;
+  folder?: string;
+  url?: string;
+}
+
+export interface NightlySummaryConfig {
+  workspace_id: string;
+  enabled: boolean;
+  agent_actor_id?: string;
+  automation_id?: string;
+  cron_expr: string;
+  timezone: string;
+  max_tokens_per_run: number;
+  max_tokens_per_channel: number;
+  last_run_at: number;
+  last_message_cutoff_at: number;
+  updated_at: number;
+}
+
+export interface NightlySummaryChange {
+  document_id: string;
+  title: string;
+  url?: string;
+  kind: string;
+  status: string;
+}
+
+export interface NightlySummaryRun {
+  id: string;
+  workspace_id: string;
+  agent_actor_id?: string;
+  trigger_id?: string;
+  status: string;
+  started_at: number;
+  finished_at: number;
+  cutoff_from: number;
+  cutoff_to: number;
+  channels_scanned: number;
+  channels_skipped: number;
+  tokens_used: number;
+  changes: NightlySummaryChange[];
+  errors: string[];
 }
 
 export interface AgentCreatePayload extends AgentProfilePatch {

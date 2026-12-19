@@ -32,6 +32,8 @@ import type {
   JamJoinResponse,
   JamTranscript,
   Message,
+  NightlySummaryConfig,
+  NightlySummaryRun,
   NotificationPrefsResponse,
   PresenceResponse,
   Reaction,
@@ -42,6 +44,7 @@ import type {
   ThreadSummary,
   UploadResponse,
   Workspace,
+  WritePageSearchHit,
 } from "./types";
 
 /** Fired on window when a cookie session gets 401: Accounts or the server ended it. */
@@ -603,5 +606,44 @@ export class AwenApi {
       ...payload,
       is_final: payload.is_final ?? true,
     });
+  }
+
+  searchAgentWritePages(agentId: string, query: string) {
+    const q = new URLSearchParams({ q: query });
+    return this.request<{
+      results: WritePageSearchHit[] | null;
+      write_url?: string;
+      configured: boolean;
+    }>("GET", `/v1/agents/${agentId}/write-pages/search?${q.toString()}`);
+  }
+
+  getNightlySummary(workspaceId: string) {
+    return this.request<{
+      config: NightlySummaryConfig;
+      runs: NightlySummaryRun[];
+      write_url?: string;
+    }>("GET", `/v1/workspaces/${workspaceId}/nightly-summary`);
+  }
+
+  updateNightlySummary(
+    workspaceId: string,
+    patch: {
+      enabled?: boolean;
+      agent_actor_id?: string | null;
+      cron_expr?: string;
+      timezone?: string;
+      max_tokens_per_run?: number;
+      max_tokens_per_channel?: number;
+    },
+  ) {
+    return this.request<NightlySummaryConfig>("PATCH", `/v1/workspaces/${workspaceId}/nightly-summary`, patch);
+  }
+
+  runNightlySummaryNow(workspaceId: string) {
+    return this.request<{ dispatched: boolean; automation_id: string; event_seq: number }>(
+      "POST",
+      `/v1/workspaces/${workspaceId}/nightly-summary/run-now`,
+      {},
+    );
   }
 }

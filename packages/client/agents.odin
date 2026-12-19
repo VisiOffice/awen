@@ -19,7 +19,7 @@ Agent_Tool_Option :: struct {
 }
 
 // Mirrors server DEFAULT_AGENT_ALLOWED_TOOLS (`server/store_agent_profiles.odin`).
-DEFAULT_AGENT_ALLOWED_TOOLS :: [10]string{
+DEFAULT_AGENT_ALLOWED_TOOLS :: [11]string{
 	"read_messages",
 	"search",
 	"reply_in_thread",
@@ -30,10 +30,11 @@ DEFAULT_AGENT_ALLOWED_TOOLS :: [10]string{
 	"search_pages",
 	"read_page",
 	"read_sync_transcript",
+	"search_glossary",
 }
 
 // Full catalog of agent tools (safe defaults + opt-in tools), matching apps/web/src/lib/agents.ts.
-AGENT_TOOL_OPTIONS :: [17]Agent_Tool_Option{
+AGENT_TOOL_OPTIONS :: [20]Agent_Tool_Option{
 	{id = "read_messages", label = "Read messages", description = "Read channel history and threads", default_safe = true},
 	{id = "search", label = "Search", description = "Search messages and Sync transcripts", default_safe = true},
 	{id = "reply_in_thread", label = "Reply in thread", description = "Post replies inside an existing thread", default_safe = true},
@@ -44,6 +45,7 @@ AGENT_TOOL_OPTIONS :: [17]Agent_Tool_Option{
 	{id = "search_pages", label = "Search pages", description = "Search readable VisiWrite pages", default_safe = true},
 	{id = "read_page", label = "Read pages", description = "Read readable VisiWrite pages", default_safe = true},
 	{id = "read_sync_transcript", label = "Read Sync transcripts", description = "Read Sync meeting transcripts", default_safe = true},
+	{id = "search_glossary", label = "Search glossary", description = "Look up team glossary terms in VisiWrite", default_safe = true},
 	{id = "post_message", label = "Post messages", description = "Post top-level messages directly", default_safe = false},
 	{id = "start_jam", label = "Start Syncs", description = "Start or join live Syncs in channels", default_safe = false},
 	{id = "create_automation", label = "Create automations", description = "Create or modify recurring automations", default_safe = false},
@@ -51,6 +53,8 @@ AGENT_TOOL_OPTIONS :: [17]Agent_Tool_Option{
 	{id = "create_page", label = "Create pages", description = "Create new VisiWrite pages", default_safe = false},
 	{id = "page_history", label = "Page history", description = "Read a VisiWrite page's history", default_safe = false},
 	{id = "undo_page_change", label = "Undo own edits", description = "Undo the agent's own VisiWrite edits", default_safe = false},
+	{id = "save_glossary_term", label = "Save glossary terms", description = "Add or update sourced glossary terms in VisiWrite", default_safe = false},
+	{id = "delete_glossary_term", label = "Delete glossary terms", description = "Remove incorrect glossary terms when requested", default_safe = false},
 }
 
 Presence_Full_Response :: struct {

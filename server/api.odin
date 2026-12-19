@@ -247,8 +247,15 @@ dispatch_api :: proc(srv: ^Server, req: Http_Request) -> Http_Response {
 			service:   string `json:"service"`,
 			version:   string `json:"version"`,
 			auth_mode: string `json:"auth_mode"`,
+			write_url: string `json:"write_url,omitempty"`,
 		}
-		return json_response(200, Health{ok = true, service = "awen", version = protocol.VERSION, auth_mode = srv.cfg.auth_mode})
+		return json_response(200, Health{
+			ok        = true,
+			service   = "awen",
+			version   = protocol.VERSION,
+			auth_mode = srv.cfg.auth_mode,
+			write_url = strings.trim_right(strings.trim_space(srv.cfg.write_url), "/"),
+		})
 	}
 
 	if req.method == "POST" && req.path == "/v1/auth/bootstrap" {
@@ -729,6 +736,9 @@ handle_workspaces_route :: proc(srv: ^Server, req: Http_Request, actor: protocol
 
 	case "automations":
 		return handle_workspace_automations_route(srv, req, actor, ws_id, segs)
+
+	case "nightly-summary":
+		return handle_workspace_nightly_summary_route(srv, req, actor, ws_id, segs)
 
 	case "channels":
 		if req.method == "GET" && len(segs) == 4 {

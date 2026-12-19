@@ -12,6 +12,12 @@ from typing import Any
 
 from .awen_client import AwenAPIError, AwenClient
 from .config import RuntimeConfig
+from .memory_pages import (
+    PageSummaryCache,
+    agent_notes_folder,
+    append_daily_log_entry,
+)
+from .nightly_summary import is_nightly_summary_trigger, run_nightly_summary
 from .proactive import is_active_human_back_and_forth, run_relevance_check
 from .providers import (
     FatalProviderError,
@@ -39,16 +45,19 @@ SYNC_GUIDANCE_PROMPT = (
     "need earlier transcript segments beyond the excerpt provided."
 )
 
-# Appended to the byte-stable (cached) system prompt section per #78.
+# Appended to the byte-stable (cached) system prompt section per #78 and #76.
 EDITORIAL_RULES_PROMPT = (
-    "## Editorial Rules (VisiWrite Pages)\n"
+    "## Editorial Rules (VisiWrite Pages & Glossary)\n"
     "When working with VisiWrite pages, follow these rules:\n"
     "- make small edits, and read before writing\n"
     "- keep sources\n"
     "- separate decisions from proposals; never turn one person's opinion into policy\n"
     "- never move private content into a wider audience\n"
     "- say what's unresolved\n"
-    "- read back after saving"
+    "- read back after saving\n"
+    "- When a teammate asks you to remember that X means Y (or defines a team codename, abbreviation, "
+    "address, or owner), call `save_glossary_term` with that message's `source_message_id`.\n"
+    "- Only call `delete_glossary_term` when a person explicitly says a glossary term is wrong or obsolete."
 )
 
 
@@ -124,6 +133,7 @@ def build_system_prompt(
     profile: dict[str, Any],
     *,
     write_enabled: bool = False,
+    memory_prompt_section: str = "",
 ) -> str:
     """Build a BYTE-STABLE system prompt per agent for Anthropic prompt caching.
 
@@ -159,6 +169,8 @@ def build_system_prompt(
     parts.append(SYNC_GUIDANCE_PROMPT)
     if write_enabled:
         parts.append(EDITORIAL_RULES_PROMPT)
+    if memory_prompt_section.strip():
+        parts.append(memory_prompt_section.strip())
     return "\n\n".join(parts)
 
 
@@ -567,6 +579,7 @@ async def handle_trigger(
     rate_limiter: ChannelRateLimiter | None = None,
     write_client: WriteClient | None = None,
     write_token_provider: WriteTokenProvider | None = None,
+    page_summary_cache: PageSummaryCache | None = None,
 ) -> TurnResult:
     """Process one claimed trigger end-to-end and acknowledge it."""
     trigger = delivery.get("trigger") or {}
@@ -649,6 +662,30 @@ async def handle_trigger(
         write_token_provider = WriteTokenProvider(client)
 
     try:
+        # Nightly summary scheduled runs (#79) execute their structured public-only pipeline directly.
+        if is_nightly_summary_trigger(delivery):
+            ns_res = await run_nightly_summary(
+                client=client,
+                providers=providers,
+                config=config,
+                actor=actor,
+                profile=profile,
+                delivery=delivery,
+                write_client=write_client,
+                write_token_provider=write_token_provider,
+            )
+            result.usage["total_tokens"] = ns_res.tokens_used
+            if ns_res.status == "failed":
+                result.outcome = "failed"
+                result.ack_result = "failed"
+                result.error = "; ".join(ns_res.errors) or "nightly summary failed"
+                await _safe_ack(client, agent_id, trigger_id, "failed")
+            else:
+                result.outcome = "done"
+                result.ack_result = "done"
+                await _safe_ack(client, agent_id, trigger_id, "done")
+            return result
+
         # Gather volatile context (bounded history + actor map) from Awen REST API.
         recent_messages: list[dict[str, Any]] = []
         thread_messages: list[dict[str, Any]] = []
@@ -784,7 +821,35 @@ async def handle_trigger(
 
         # Byte-stable system prompt & deterministic filtered tool list per agent.
         write_enabled = write_client is not None
-        system_prompt = build_system_prompt(actor, profile, write_enabled=write_enabled)
+        memory_prompt_section = ""
+        if write_enabled and write_client is not None and write_token_provider is not None:
+            idx_pages = profile.get("index_page_ids") or []
+            pb_pages = profile.get("playbook_page_ids") or []
+            if idx_pages or pb_pages:
+                cache = page_summary_cache
+                if cache is None:
+                    cache = getattr(client, "_page_summary_cache", None)
+                    if cache is None:
+                        cache = PageSummaryCache()
+                        try:
+                            setattr(client, "_page_summary_cache", cache)
+                        except Exception:
+                            pass
+                memory_prompt_section = await cache.build_prompt_section(
+                    write_client=write_client,
+                    token_provider=write_token_provider,
+                    agent_id=agent_id,
+                    trigger_id=trigger_id,
+                    index_page_ids=list(idx_pages),
+                    playbook_page_ids=list(pb_pages),
+                )
+
+        system_prompt = build_system_prompt(
+            actor,
+            profile,
+            write_enabled=write_enabled,
+            memory_prompt_section=memory_prompt_section,
+        )
         allowed = effective_allowed_tools(
             profile,
             proactive_mode=proactive_mode,
@@ -796,16 +861,35 @@ async def handle_trigger(
             sync_ended_suggest=sync_ended_suggest,
             write_enabled=write_enabled,
         )
+        ws_slug = await _workspace_slug(client, agent_id, actor) if write_enabled else ""
         trigger_sources = (
             build_trigger_sources(
                 delivery,
                 config.effective_public_url,
-                workspace_slug=await _workspace_slug(client, agent_id, actor),
+                workspace_slug=ws_slug,
                 actors_by_id=actors_by_id,
             )
             if write_enabled
             else []
         )
+
+        # Build set of messages readable by both agent and asker in this turn (for #76 glossary sources).
+        readable_messages: dict[str, dict[str, Any]] = {}
+        for m in recent_messages:
+            if isinstance(m, dict) and m.get("id"):
+                readable_messages[str(m["id"])] = m
+        for m in thread_messages:
+            if isinstance(m, dict) and m.get("id"):
+                readable_messages[str(m["id"])] = m
+        if isinstance(ctx.get("message"), dict) and ctx["message"].get("id"):
+            readable_messages[str(ctx["message"]["id"])] = ctx["message"]
+        if isinstance(ctx.get("messages"), list):
+            for m in ctx["messages"]:
+                if isinstance(m, dict) and m.get("id"):
+                    readable_messages[str(m["id"])] = m
+        channel_names_by_id: dict[str, str] = {}
+        if channel_id and ctx.get("channel_name"):
+            channel_names_by_id[channel_id] = str(ctx["channel_name"])
 
         # All volatile per-trigger context lives strictly in the user message.
         user_content = build_trigger_user_message(
@@ -881,7 +965,23 @@ async def handle_trigger(
                         write_client=write_client,
                         write_token_provider=write_token_provider,
                         trigger_sources=trigger_sources,
+                        readable_messages=readable_messages,
+                        actors_by_id=actors_by_id,
+                        public_url=config.effective_public_url,
+                        workspace_slug=ws_slug,
+                        channel_names_by_id=channel_names_by_id,
                     )
+                    if tu.name == "read_messages" and not exec_res.block.is_error:
+                        try:
+                            parsed_rm = json.loads(exec_res.block.content)
+                            for rm in (parsed_rm.get("messages") or []):
+                                if isinstance(rm, dict) and rm.get("id"):
+                                    readable_messages[str(rm["id"])] = {
+                                        "channel_id": str(tu.input.get("channel_id") or channel_id),
+                                        **rm,
+                                    }
+                        except Exception:
+                            pass
                     if exec_res.rejected:
                         result.rejected_tools.append(tu.name)
                     if exec_res.posted_reply or exec_res.created_draft or exec_res.created_suggestion:
@@ -980,6 +1080,37 @@ async def handle_trigger(
                     await _safe_ack(client, agent_id, trigger_id, "done")
                     return result
                 raise
+
+        # Best-effort post-turn Daily Log checkpoint (#77) when enabled on the agent profile.
+        if (
+            write_enabled
+            and write_client is not None
+            and write_token_provider is not None
+            and profile.get("daily_log_enabled")
+            and (final_text or result.posted_message_id or result.created_draft_id or result.tool_calls)
+        ):
+            try:
+                ch_label = f"#{ctx.get('channel_name')}" if ctx.get("channel_name") else (channel_id or "chat")
+                bullet = f"Handled {trigger_kind} in {ch_label}"
+                detail_lines = [f"- Channel: {ch_label}", f"- Trigger: `{trigger_kind}` (`{trigger_id}`)"]
+                if result.tool_calls:
+                    detail_lines.append(f"- Tools: {', '.join(result.tool_calls[:10])}")
+                if final_text:
+                    snippet = final_text.splitlines()[0][:240]
+                    detail_lines.append(f"- Outcome: {snippet}")
+                await append_daily_log_entry(
+                    write_client=write_client,
+                    token_provider=write_token_provider,
+                    agent_id=agent_id,
+                    trigger_id=trigger_id,
+                    folder=agent_notes_folder(str(actor.get("handle") or agent_id)),
+                    summary_bullet=bullet,
+                    detail_markdown="\n".join(detail_lines),
+                    sources=trigger_sources,
+                    entry_key=f"trg:{trigger_id}",
+                )
+            except Exception as exc:  # noqa: BLE001 - daily log checkpoint never fails a turn
+                logger.debug("Daily log checkpoint skipped for trigger=%s: %s", trigger_id, exc)
 
         if saw_budget_exceeded and not result.posted_message_id and not result.created_draft_id and not result.created_suggestion_id:
             result.outcome = "budget_exceeded"

@@ -9,6 +9,12 @@ from dataclasses import dataclass
 from typing import Any
 
 from .awen_client import AwenAPIError, AwenClient
+from .glossary_tools import (
+    GLOSSARY_DEFAULT_ALLOWED_TOOLS,
+    GLOSSARY_MUTATING_TOOLS,
+    GLOSSARY_TOOL_SPECS,
+    execute_glossary_tool_call,
+)
 from .providers.base import ToolResultBlock, ToolSpec, ToolUseBlock
 from .write_client import WriteClient, WriteTokenProvider
 from .write_tools import (
@@ -20,7 +26,7 @@ from .write_tools import (
 
 logger = logging.getLogger("awen.agent_runtime.tools")
 
-# Safe default tool set when profile.allowed_tools is None (includes read-only VisiWrite tools).
+# Safe default tool set when profile.allowed_tools is None (includes read-only VisiWrite & Glossary tools).
 DEFAULT_ALLOWED_TOOLS: tuple[str, ...] = (
     "read_messages",
     "read_sync_transcript",
@@ -31,14 +37,19 @@ DEFAULT_ALLOWED_TOOLS: tuple[str, ...] = (
     "create_draft",
     "create_suggestion",
     *WRITE_DEFAULT_ALLOWED_TOOLS,
+    *GLOSSARY_DEFAULT_ALLOWED_TOOLS,
 )
 
+ALL_WRITE_DEPENDENT_TOOLS: frozenset[str] = frozenset(WRITE_TOOL_SPECS) | frozenset(GLOSSARY_TOOL_SPECS)
+
 PROACTIVE_SUGGEST_BLOCKED_TOOLS: frozenset[str] = frozenset(
-    {"reply_in_thread", "post_message", "create_draft", "start_jam"} | WRITE_MUTATING_TOOLS
+    {"reply_in_thread", "post_message", "create_draft", "start_jam"}
+    | WRITE_MUTATING_TOOLS
+    | GLOSSARY_MUTATING_TOOLS
 )
 
 SYNC_ENDED_SUGGEST_BLOCKED_TOOLS: frozenset[str] = frozenset(
-    {"start_jam"} | WRITE_MUTATING_TOOLS
+    {"start_jam"} | WRITE_MUTATING_TOOLS | GLOSSARY_MUTATING_TOOLS
 )
 
 ALL_TOOL_SPECS: dict[str, ToolSpec] = {
@@ -271,6 +282,7 @@ ALL_TOOL_SPECS: dict[str, ToolSpec] = {
         },
     ),
     **WRITE_TOOL_SPECS,
+    **GLOSSARY_TOOL_SPECS,
 }
 
 
@@ -326,7 +338,7 @@ def build_exposed_tools(
     specs = [
         spec
         for name, spec in ALL_TOOL_SPECS.items()
-        if name in allowed and (write_enabled or name not in WRITE_TOOL_SPECS)
+        if name in allowed and (write_enabled or name not in ALL_WRITE_DEPENDENT_TOOLS)
     ]
     specs.sort(key=lambda s: s.name)
     return specs
@@ -365,6 +377,11 @@ async def execute_tool_call(
     write_client: WriteClient | None = None,
     write_token_provider: WriteTokenProvider | None = None,
     trigger_sources: list[dict[str, str]] | None = None,
+    readable_messages: dict[str, dict[str, Any]] | None = None,
+    actors_by_id: dict[str, dict[str, Any]] | None = None,
+    public_url: str = "",
+    workspace_slug: str = "",
+    channel_names_by_id: dict[str, str] | None = None,
 ) -> ToolExecutionResult:
     """Validate `tool_use` against `allowed_tools` and execute its Awen HTTP call."""
     name = tool_use.name
@@ -413,6 +430,23 @@ async def execute_tool_call(
             agent_id=agent_id,
             trigger_id=trigger_id,
             trigger_sources=list(trigger_sources or []),
+            tool_use=tool_use,
+        )
+        return ToolExecutionResult(block=block)
+
+    if name in GLOSSARY_TOOL_SPECS:
+        block = await execute_glossary_tool_call(
+            write_client=write_client,
+            token_provider=write_token_provider,
+            agent_id=agent_id,
+            workspace_id=workspace_id,
+            trigger_id=trigger_id,
+            trigger_sources=list(trigger_sources or []),
+            readable_messages=dict(readable_messages or {}),
+            actors_by_id=dict(actors_by_id or {}),
+            public_url=public_url,
+            workspace_slug=workspace_slug,
+            channel_names_by_id=dict(channel_names_by_id or {}),
             tool_use=tool_use,
         )
         return ToolExecutionResult(block=block)

@@ -265,11 +265,14 @@ agent_profile_allows_write_scope :: proc(prof: protocol.Agent_Profile, scope: st
 	case "wiki:read":
 		return agent_tool_allowed(prof, "search_pages") ||
 			agent_tool_allowed(prof, "read_page") ||
-			agent_tool_allowed(prof, "page_history")
+			agent_tool_allowed(prof, "page_history") ||
+			agent_tool_allowed(prof, "search_glossary")
 	case "wiki:write":
 		return agent_tool_allowed(prof, "edit_page") ||
 			agent_tool_allowed(prof, "create_page") ||
-			agent_tool_allowed(prof, "undo_page_change")
+			agent_tool_allowed(prof, "undo_page_change") ||
+			agent_tool_allowed(prof, "save_glossary_term") ||
+			agent_tool_allowed(prof, "delete_glossary_term")
 	}
 	return false
 }
@@ -588,8 +591,21 @@ store_derive_write_token_context :: proc(
 				}
 			}
 		}
-		ch_list := make([dynamic]string, 0, 1, allocator)
-		if trigger_ch.archived_at == 0 && (trigger_ch.kind == "public" || trigger_ch.kind == "private") {
+		ch_list := make([dynamic]string, 0, 8, allocator)
+		is_nightly_summary := tr.kind == "automation_run" && strings.has_prefix(strings.trim_space(tr.prompt), NIGHTLY_SUMMARY_PROMPT_PREFIX)
+		if is_nightly_summary {
+			// Nightly summary (#79): strictly public, non-archived channels only (never private channels or DMs).
+			for cid, ch in s.channels {
+				if ch.workspace_id != agent.workspace_id || ch.kind != "public" || ch.archived_at != 0 {
+					continue
+				}
+				if _, mem_ok := s.members[member_key(cid, agent.id)]; !mem_ok {
+					continue
+				}
+				append(&ch_list, strings.clone(cid, allocator))
+			}
+			slice.sort(ch_list[:])
+		} else if trigger_ch.archived_at == 0 && (trigger_ch.kind == "public" || trigger_ch.kind == "private") {
 			append(&ch_list, strings.clone(trigger_ch.id, allocator))
 		}
 		return Write_Token_Derived{

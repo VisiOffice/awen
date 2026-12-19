@@ -48,6 +48,7 @@ Config :: struct {
 	accounts_base_url:          string,
 	accounts_agent_token_path:  string,
 	accounts_write_audience:    string,
+	write_url:                  string,
 }
 
 Server :: struct {
