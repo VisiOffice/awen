@@ -497,6 +497,74 @@ api_leave_jam :: proc(
 	return jam, ""
 }
 
+// #37 Native Syncs: list persisted transcript segments for an active or ended Sync.
+api_list_jam_transcripts :: proc(
+	c: ^API_Client,
+	jam_id: string,
+	allocator := context.allocator,
+) -> (
+	items: []protocol.Jam_Transcript,
+	err: string,
+) {
+	url := fmt.tprintf("%s/v1/jams/%s/transcripts", c.base_url, jam_id)
+	resp := httpclient.get(url, api_headers(c), 10, context.temp_allocator)
+	if resp.err != "" || resp.status != 200 {
+		return nil, api_error_message(resp, context.temp_allocator)
+	}
+	Wrap :: struct {
+		transcripts: []protocol.Jam_Transcript `json:"transcripts"`,
+	}
+	w: Wrap
+	if uerr := json.unmarshal(transmute([]byte)resp.body, &w, allocator = allocator); uerr != nil {
+		return nil, "failed to decode jam transcripts"
+	}
+	return w.transcripts, ""
+}
+
+// #37 Native Syncs: submit a manual transcript note or final speech segment to a Sync.
+api_post_jam_transcript :: proc(
+	c: ^API_Client,
+	jam_id: string,
+	text: string,
+	speaker_label: string,
+	speaker_actor_id := "",
+	start_ms: i64 = 0,
+	end_ms: i64 = 0,
+	allocator := context.allocator,
+) -> (
+	tr: protocol.Jam_Transcript,
+	err: string,
+) {
+	Body :: struct {
+		speaker_actor_id: string `json:"speaker_actor_id,omitempty"`,
+		speaker_label:    string `json:"speaker_label"`,
+		text:             string `json:"text"`,
+		start_ms:         i64    `json:"start_ms"`,
+		end_ms:           i64    `json:"end_ms"`,
+		is_final:         bool   `json:"is_final"`,
+	}
+	payload, _ := json.marshal(
+		Body{
+			speaker_actor_id = speaker_actor_id,
+			speaker_label    = speaker_label,
+			text             = text,
+			start_ms         = start_ms,
+			end_ms           = end_ms,
+			is_final         = true,
+		},
+		allocator = context.temp_allocator,
+	)
+	url := fmt.tprintf("%s/v1/jams/%s/transcripts", c.base_url, jam_id)
+	resp := httpclient.post(url, string(payload), api_headers(c, has_body = true), 10, context.temp_allocator)
+	if resp.err != "" || (resp.status != 200 && resp.status != 201) {
+		return {}, api_error_message(resp, context.temp_allocator)
+	}
+	if uerr := json.unmarshal(transmute([]byte)resp.body, &tr, allocator = allocator); uerr != nil {
+		return {}, "failed to decode transcript response"
+	}
+	return tr, ""
+}
+
 api_list_custom_emoji :: proc(
 	c: ^API_Client,
 	workspace_id: string,

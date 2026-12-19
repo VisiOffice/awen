@@ -1227,3 +1227,32 @@ test_unauthorized_is_recorded_once :: proc(t: ^testing.T) {
 	testing.expect(t, !take_unauthorized(), "and reported only once")
 	free_all(context.temp_allocator)
 }
+
+@(test)
+test_jam_transcript_ws_ingestion_and_dedup :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	st: Client_State
+	state_init(&st)
+	defer state_destroy(&st)
+
+	// Load initial persisted transcript
+	state_set_jam_transcripts(&st, "jam_1", []protocol.Jam_Transcript{
+		{id = "tr_1", jam_id = "jam_1", channel_id = "ch_gen", speaker_label = "Alice", text = "Kickoff started", is_final = true, created_at = 100},
+	})
+	got := state_list_jam_transcripts(&st, "jam_1", context.temp_allocator)
+	testing.expect_value(t, len(got), 1)
+	testing.expect_value(t, got[0].text, "Kickoff started")
+
+	// Live jam.transcript WS event appends a new segment
+	state_apply_ws_frame(&st, `{"op":"event","event":{"seq":10,"id":"ev10","workspace_id":"ws1","channel_id":"ch_gen","actor_id":"a_bob","type":"jam.transcript","payload_json":"{\"id\":\"tr_2\",\"jam_id\":\"jam_1\",\"workspace_id\":\"ws1\",\"channel_id\":\"ch_gen\",\"speaker_actor_id\":\"a_bob\",\"speaker_label\":\"Bob\",\"text\":\"Let us ship 37 today\",\"is_final\":true,\"created_at\":110}","created_at":110}}`)
+	got = state_list_jam_transcripts(&st, "jam_1", context.temp_allocator)
+	testing.expect_value(t, len(got), 2)
+	testing.expect_value(t, got[1].speaker_label, "Bob")
+	testing.expect_value(t, got[1].text, "Let us ship 37 today")
+
+	// Duplicate ID updates in place without duplicating rows
+	state_apply_ws_frame(&st, `{"op":"event","event":{"seq":11,"id":"ev11","workspace_id":"ws1","channel_id":"ch_gen","actor_id":"a_bob","type":"jam.transcript","payload_json":"{\"id\":\"tr_2\",\"jam_id\":\"jam_1\",\"workspace_id\":\"ws1\",\"channel_id\":\"ch_gen\",\"speaker_actor_id\":\"a_bob\",\"speaker_label\":\"Bob\",\"text\":\"Let us ship #37 today!\",\"is_final\":true,\"created_at\":110}","created_at":110}}`)
+	got = state_list_jam_transcripts(&st, "jam_1", context.temp_allocator)
+	testing.expect_value(t, len(got), 2)
+	testing.expect_value(t, got[1].text, "Let us ship #37 today!")
+}

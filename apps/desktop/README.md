@@ -1,11 +1,15 @@
-# Awen Desktop (Odin + Dagda v0.18)
+# Awen Desktop (Odin + Dagda v0.19)
 
 GPU-rendered native Linux, macOS, and Windows desktop client built in Odin on [Dagda `v0.19.0`](https://github.com/dagda-framework/dagda/releases/tag/v0.19.0) and `packages/client/`.
 
 ## Features
 - **Sign-in & Secrets:** System-browser OIDC SSO (`awen://auth/callback`) with single-instance handoff, masked token entry (`dagda.Masked_Field`), and OS credential store persistence (`app.visioffice.awen`).
 - **Live Messaging:** Thread-safe `Client_State` driven by a pure-Odin RFC 6455 WebSocket client over `libcurl` + `sdlhost.request_rebuild`.
-- **Chat UI on Dagda v0.18:**
+- **In-App Live Syncs (Audio / Video / Transcripts):**
+  - Compact sidebar Sync dock bar and full Sync right panel with live participant tiles, speaking rings, RGBA video/screen-share stage, and real-time `jam.transcript` stream + manual note entry.
+  - Global push-to-mute shortcut (`⌘⇧Space` / `Ctrl+Shift+Space`) and 1-click `Browser ↗` fallback.
+  - Zero link-time WebRTC bloat: dynamically loads optional `libawen_livekit` (`packages/livekit-native`) via `core:dynlib` only when joining a Sync, or disable completely at compile time with `-define:AWEN_LIVEKIT=false`.
+- **Chat UI on Dagda v0.19:**
   - Variable-height virtualized timeline (`dagda.Virtual_List_Spec`) with bottom pinning, `before_seq` stable prepend, and `sdlhost.measure_text` lazy heights
   - Colour emoji, HiDPI glyph atlas, selectable & copyable read-only message text
   - Clickable inline `https://` links, `@mentions`, `#channels`, `**bold**`, `~~strikethrough~~`, and `` `code` ``
@@ -37,6 +41,16 @@ bash scripts/setup-dagda.sh
   -define:DAGDA_DRIVER=false \
   -o:speed \
   -out:build/awen-desktop-release
+
+# Optional: build the native LiveKit WebRTC media bridge (loaded lazily at runtime):
+bash scripts/build-livekit-native.sh
+
+# Optional: compile out LiveKit media bridge probing entirely:
+./scripts/odin.sh build apps/desktop \
+  -collection:awen=packages \
+  -collection:dagda=.tools/dagda-v0.19.0 \
+  -define:AWEN_LIVEKIT=false \
+  -out:build/awen-desktop-lite
 ```
 
 ## Run

@@ -27,6 +27,7 @@ AWEN_KEYMAP :: `{"bindings": [
 	{"keys": "alt-up",          "action": "awen.prev_channel"},
 	{"keys": "alt-down",        "action": "awen.next_channel"},
 	{"keys": "primary-shift-h", "action": "awen.jam"},
+	{"keys": "primary-shift-space", "action": "awen.sync_toggle_mic"},
 	{"keys": "primary-e",       "action": "awen.edit_last_message"},
 	{"keys": "primary-u",       "action": "awen.upload"},
 	{"keys": "primary-1",       "action": "awen.switch_ws_1"},
@@ -542,7 +543,11 @@ on_handle :: proc(ud: rawptr, id: dagda.Object_Id, action: dagda.Action) -> bool
 		return true
 	case ID_BTN_JAM:
 		if cid := active_channel_id(app); cid != "" {
-			enqueue_job(app, {kind = .Start_Jam, str1 = cid})
+			if app.sync_session.active && sync_str(app.sync_session.channel_id_buf[:], app.sync_session.channel_id_len) == cid {
+				app.right_panel = app.right_panel == .Sync ? .None : .Sync
+			} else {
+				enqueue_job(app, {kind = .Start_Jam, str1 = cid})
+			}
 		}
 		return true
 	case ID_BTN_LOAD_OLDER:
@@ -793,6 +798,11 @@ on_handle :: proc(ud: rawptr, id: dagda.Object_Id, action: dagda.Action) -> bool
 		return true
 	}
 
+	// #37 Native LiveKit Syncs
+	if handle_sync_click(app, id) {
+		return true
+	}
+
 	return false
 }
 
@@ -887,9 +897,35 @@ on_action :: proc(ud: rawptr, inv: sdlhost.Action_Invocation) -> bool {
 		return step_channel(app, 1)
 	case "awen.jam":
 		if cid := active_channel_id(app); cid != "" {
-			enqueue_job(app, {kind = .Start_Jam, str1 = cid})
+			if app.sync_session.active && sync_str(app.sync_session.channel_id_buf[:], app.sync_session.channel_id_len) == cid {
+				app.right_panel = app.right_panel == .Sync ? .None : .Sync
+			} else {
+				enqueue_job(app, {kind = .Start_Jam, str1 = cid})
+			}
 		}
 		return true
+	case "awen.sync_toggle_mic":
+		if sync_media_toggle_mic(app) {
+			set_status_banner(app, "Sync microphone %s", "unmuted" if app.sync_session.mic_on else "muted")
+			return true
+		}
+		return false
+	case "awen.sync_panel":
+		if app.sync_session.active {
+			app.right_panel = app.right_panel == .Sync ? .None : .Sync
+			return true
+		}
+		return false
+	case "awen.sync_leave":
+		if app.sync_session.active {
+			sync_media_leave(app)
+			if app.right_panel == .Sync {
+				app.right_panel = .None
+			}
+			set_status_banner(app, "Left Sync")
+			return true
+		}
+		return false
 	case "awen.upload":
 		return open_upload_file_dialog(app)
 	case "awen.open_channel":
@@ -1113,6 +1149,13 @@ on_text_before_commit :: proc(ud: rawptr, prop: sdlhost.Text_Edit_Proposal) -> s
 	// Plain Enter in ID_COMPOSER_FIELD and ID_THREAD_FIELD is claimed by the
 	// scoped keymap ("enter" -> awen.send_message / awen.send_thread_reply),
 	// so Shift+Enter falls through natively here and inserts '\n' via .Accept.
+	if prop.field_id == ID_SYNC_NOTE_FLD && prop.source == .Return {
+		_ = handle_sync_text_changed(app, ID_SYNC_NOTE_FLD, prop.current_text)
+		if submit_sync_note(app) {
+			return {kind = .Replace, text = "", caret = 0}
+		}
+		return {kind = .Refuse}
+	}
 	if prop.field_id == ID_AGENT_HANDLE_FLD && prop.source == .Return {
 		app.agent_handle_text = copy_into(app.agent_handle_buf[:], prop.current_text)
 		if submit_spawn_agent(app) {
@@ -1291,6 +1334,10 @@ on_text_commit :: proc(ud: rawptr, id: dagda.Object_Id, new_text: string) -> boo
 	}
 	// #59 Agents
 	if handle_agent_panels_text_commit(app, id, new_text) {
+		return true
+	}
+	// #37 Native LiveKit Syncs
+	if handle_sync_text_changed(app, id, new_text) {
 		return true
 	}
 	return false
@@ -1637,6 +1684,10 @@ init_menus_and_actions :: proc(app: ^Desktop_App) {
 		{name = "awen.scheduled",           label = "Scheduled Messages"},
 		// Preferences Modal
 		{name = "awen.preferences",         label = "Preferences"},
+		// #37 Native LiveKit Syncs
+		{name = "awen.sync_toggle_mic",     label = "Toggle Sync Microphone"},
+		{name = "awen.sync_panel",          label = "Toggle Live Sync Panel"},
+		{name = "awen.sync_leave",          label = "Leave Active Sync"},
 	}
 	app.palette_info = {
 		{name = "awen.search",            category = "Navigation"},
@@ -1693,6 +1744,10 @@ init_menus_and_actions :: proc(app: ^Desktop_App) {
 		{name = "awen.scheduled",           category = "Messages"},
 		// Preferences Modal
 		{name = "awen.preferences",         category = "Account"},
+		// #37 Native LiveKit Syncs
+		{name = "awen.sync_toggle_mic",     category = "Sync"},
+		{name = "awen.sync_panel",          category = "Sync"},
+		{name = "awen.sync_leave",          category = "Sync"},
 	}
 	app.key_contexts = {
 		{id = ID_COMPOSER_FIELD, name = "composer"},
@@ -1761,6 +1816,8 @@ main :: proc() {
 	admin_ext_init(app)
 	// #59 Agents
 	agents_ui_init(app)
+	// #37 Native LiveKit Syncs
+	sync_media_init(app)
 	app.next_image_id = 100
 	// #34 Search, Schedule, Forward & Drafts
 	init_schedule_forward_drafts(app)
@@ -1775,6 +1832,7 @@ main :: proc() {
 		_ = load_preferences_from_disk(app)
 	}
 	defer {
+		sync_media_destroy(app)
 		agents_ui_destroy(app)
 		admin_ext_destroy(app)
 		destroy_schedule_forward_drafts(app)
@@ -1883,6 +1941,8 @@ main :: proc() {
 		ID_AG_SET_AUTO_SCHED_FLD,
 		ID_AG_SET_AUTO_TZ_FLD,
 		ID_AG_SET_AUTO_PROMPT_FLD,
+		// #37 Native LiveKit Syncs
+		ID_SYNC_NOTE_FLD,
 	}
 	app.multiline_targets = {
 		ID_COMPOSER_FIELD,
@@ -1929,6 +1989,8 @@ main :: proc() {
 		{id = ID_AG_SET_AUTO_SCHED_FLD,  text = "0 9 * * 1-5"},
 		{id = ID_AG_SET_AUTO_TZ_FLD,     text = "UTC"},
 		{id = ID_AG_SET_AUTO_PROMPT_FLD, text = "Summarize yesterday's updates…"},
+		// #37 Native LiveKit Syncs
+		{id = ID_SYNC_NOTE_FLD,          text = "Add a note to transcript…"},
 	}
 	app.url_schemes = {URL_SCHEME}
 	// #40 Unified Composer: initialize seamless composer field colors & placeholder color

@@ -57,6 +57,7 @@ p2_make_test_app :: proc() -> ^Desktop_App {
 		ID_AG_SET_AUTO_SCHED_FLD,
 		ID_AG_SET_AUTO_TZ_FLD,
 		ID_AG_SET_AUTO_PROMPT_FLD,
+		ID_SYNC_NOTE_FLD,
 	}
 	app.placeholders[2] = {id = ID_COMPOSER_FIELD, text = "Message #general"}
 	app.placeholders[3] = {id = ID_THREAD_FIELD, text = "Reply in thread…"}

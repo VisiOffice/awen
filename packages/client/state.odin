@@ -41,6 +41,8 @@ Client_State :: struct {
 	reactions_by_msg:        map[string][dynamic]protocol.Reaction,
 	unread_by_channel:       map[string]int,
 	active_jam_by_channel:   map[string]protocol.Jam,
+	// #37 Native Syncs: live + loaded transcript segments keyed by jam_id.
+	transcripts_by_jam:      map[string][dynamic]protocol.Jam_Transcript,
 	online_actor_ids:        map[string]bool,
 	starred_channel_ids:     map[string]bool,
 	notif_level_by_channel:  map[string]string,
@@ -92,6 +94,7 @@ state_init :: proc(st: ^Client_State) {
 	st.reactions_by_msg = make(map[string][dynamic]protocol.Reaction)
 	st.unread_by_channel = make(map[string]int)
 	st.active_jam_by_channel = make(map[string]protocol.Jam)
+	st.transcripts_by_jam = make(map[string][dynamic]protocol.Jam_Transcript)
 	st.online_actor_ids = make(map[string]bool)
 	st.starred_channel_ids = make(map[string]bool)
 	st.notif_level_by_channel = make(map[string]string)
@@ -135,6 +138,16 @@ state_destroy :: proc(st: ^Client_State) {
 	delete(st.reactions_by_msg)
 	delete(st.unread_by_channel)
 	delete(st.active_jam_by_channel)
+	for k, list in st.transcripts_by_jam {
+		for item in list {
+			destroy_jam_transcript(item)
+		}
+		delete(list)
+		if len(k) > 0 {
+			delete(k)
+		}
+	}
+	delete(st.transcripts_by_jam)
 	delete(st.online_actor_ids)
 	delete(st.starred_channel_ids)
 	delete(st.notif_level_by_channel)
@@ -1560,6 +1573,13 @@ state_apply_ws_frame :: proc(st: ^Client_State, raw_json: string) {
 			bump_version_locked(st)
 		}
 
+	case "jam.transcript":
+		tr: protocol.Jam_Transcript
+		if json.unmarshal(transmute([]byte)evt.payload_json, &tr, allocator = context.temp_allocator) == nil && tr.jam_id != "" {
+			append_jam_transcript_locked(st, tr)
+			bump_version_locked(st)
+		}
+
 	// #59 Agents: live profile updates, drafts, and proactive suggestions.
 	case "agent.profile_updated":
 		prof: protocol.Agent_Profile
@@ -1705,4 +1725,108 @@ client_body_mentions_actor_or_broadcast :: proc(body, handle: string) -> bool {
 		body_contains_at_token(lower_body, "here") ||
 		body_contains_at_token(lower_body, "channel")
 	)
+}
+
+// ============================================================================
+// #37 Native Syncs: Live & Loaded Jam Transcript Storage
+// ============================================================================
+
+@(private = "file")
+clone_jam_transcript :: proc(tr: protocol.Jam_Transcript, allocator := context.allocator) -> protocol.Jam_Transcript {
+	out := tr
+	if tr.id != "" { out.id = strings.clone(tr.id, allocator) }
+	if tr.jam_id != "" { out.jam_id = strings.clone(tr.jam_id, allocator) }
+	if tr.workspace_id != "" { out.workspace_id = strings.clone(tr.workspace_id, allocator) }
+	if tr.channel_id != "" { out.channel_id = strings.clone(tr.channel_id, allocator) }
+	if tr.speaker_actor_id != "" { out.speaker_actor_id = strings.clone(tr.speaker_actor_id, allocator) }
+	if tr.speaker_label != "" { out.speaker_label = strings.clone(tr.speaker_label, allocator) }
+	if tr.text != "" { out.text = strings.clone(tr.text, allocator) }
+	return out
+}
+
+@(private = "file")
+destroy_jam_transcript :: proc(tr: protocol.Jam_Transcript) {
+	if len(tr.id) > 0 { delete(tr.id) }
+	if len(tr.jam_id) > 0 { delete(tr.jam_id) }
+	if len(tr.workspace_id) > 0 { delete(tr.workspace_id) }
+	if len(tr.channel_id) > 0 { delete(tr.channel_id) }
+	if len(tr.speaker_actor_id) > 0 { delete(tr.speaker_actor_id) }
+	if len(tr.speaker_label) > 0 { delete(tr.speaker_label) }
+	if len(tr.text) > 0 { delete(tr.text) }
+}
+
+@(private = "file")
+append_jam_transcript_locked :: proc(st: ^Client_State, tr: protocol.Jam_Transcript) {
+	if tr.jam_id == "" || strings.trim_space(tr.text) == "" {
+		return
+	}
+	if !(tr.jam_id in st.transcripts_by_jam) {
+		st.transcripts_by_jam[strings.clone(tr.jam_id)] = make([dynamic]protocol.Jam_Transcript, 0, 16)
+	}
+	list := &st.transcripts_by_jam[tr.jam_id]
+	if tr.id != "" {
+		for &existing in list {
+			if existing.id == tr.id {
+				destroy_jam_transcript(existing)
+				existing = clone_jam_transcript(tr)
+				return
+			}
+		}
+	}
+	append(list, clone_jam_transcript(tr))
+	if len(list) > 500 {
+		destroy_jam_transcript(list[0])
+		ordered_remove(list, 0)
+	}
+}
+
+state_set_jam_transcripts :: proc(st: ^Client_State, jam_id: string, items: []protocol.Jam_Transcript) {
+	if jam_id == "" {
+		return
+	}
+	sync.mutex_lock(&st.mu)
+	defer sync.mutex_unlock(&st.mu)
+	if old_list, ok := st.transcripts_by_jam[jam_id]; ok {
+		for item in old_list {
+			destroy_jam_transcript(item)
+		}
+		clear(&st.transcripts_by_jam[jam_id])
+	} else {
+		st.transcripts_by_jam[strings.clone(jam_id)] = make([dynamic]protocol.Jam_Transcript, 0, len(items))
+	}
+	for item in items {
+		append_jam_transcript_locked(st, item)
+	}
+	bump_version_locked(st)
+}
+
+state_append_jam_transcript :: proc(st: ^Client_State, tr: protocol.Jam_Transcript) {
+	if tr.jam_id == "" {
+		return
+	}
+	sync.mutex_lock(&st.mu)
+	defer sync.mutex_unlock(&st.mu)
+	append_jam_transcript_locked(st, tr)
+	bump_version_locked(st)
+}
+
+state_list_jam_transcripts :: proc(
+	st: ^Client_State,
+	jam_id: string,
+	allocator := context.temp_allocator,
+) -> []protocol.Jam_Transcript {
+	if jam_id == "" {
+		return nil
+	}
+	sync.mutex_lock(&st.mu)
+	defer sync.mutex_unlock(&st.mu)
+	list, ok := st.transcripts_by_jam[jam_id]
+	if !ok || len(list) == 0 {
+		return nil
+	}
+	out := make([]protocol.Jam_Transcript, len(list), allocator)
+	for item, i in list {
+		out[i] = clone_jam_transcript(item, allocator)
+	}
+	return out
 }

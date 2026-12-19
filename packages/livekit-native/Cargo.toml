@@ -1,0 +1,20 @@
+[package]
+name = "awen_livekit"
+version = "0.1.0"
+edition = "2021"
+description = "Optional dynamically-loaded LiveKit native WebRTC C-ABI bridge for Awen Desktop (#37)"
+license = "AGPL-3.0-only"
+
+[lib]
+name = "awen_livekit"
+crate-type = ["cdylib"]
+
+[dependencies]
+futures-util = "0.3"
+livekit = "0.14"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
+
+[profile.release]
+opt-level = "z"
+lto = "thin"
+strip = "symbols"

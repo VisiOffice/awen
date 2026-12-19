@@ -581,6 +581,8 @@ build_right_panel :: proc(app: ^Desktop_App, c: ^Builder_Cursor, x, y, w, h: f32
 	case .Spawn_Agent:     title = "Spawn AI Agent"
 	case .Agent_Profile:   title = "Agent Profile"
 	case .Agent_Settings:  title = "Agent Settings"
+	// #37 Native LiveKit Syncs
+	case .Sync:            title = "Live Sync"
 	}
 	title_s := fmt.bprintf(app.right_title_buf[:], "%s", title)
 	add_label(app, c, ID_RIGHT_TITLE, "panel.title", title_s, {x + 16, y + 13, w - 60, 32}, {
@@ -636,6 +638,11 @@ build_right_panel :: proc(app: ^Desktop_App, c: ^Builder_Cursor, x, y, w, h: f32
 	}
 	if app.right_panel == .Agent_Settings {
 		build_agent_settings_panel(app, c, x, y, w, h)
+		return
+	}
+	// #37 Native LiveKit Syncs
+	if app.right_panel == .Sync {
+		build_sync_panel(app, c, x, y, w, h, tip_n)
 		return
 	}
 
@@ -897,7 +904,7 @@ build_right_panel :: proc(app: ^Desktop_App, c: ^Builder_Cursor, x, y, w, h: f32
 			cur_y += 54
 			app.right_item_count += 1
 		}
-	case .None, .Thread, .Search, .Admin, .New_Channel, .New_DM, .Channel_Details, .Status, .Reminders, .Scheduled, .Forward, .Spawn_Agent, .Agent_Profile, .Agent_Settings:
+	case .None, .Thread, .Search, .Admin, .New_Channel, .New_DM, .Channel_Details, .Status, .Reminders, .Scheduled, .Forward, .Spawn_Agent, .Agent_Profile, .Agent_Settings, .Sync:
 	}
 }
 

@@ -331,7 +331,8 @@ build_refined_sidebar :: proc(
 	sy += 40
 
 	me_footer_h: f32 = 58
-	max_sy := win_h - me_footer_h - 6
+	sync_dock_reserve: f32 = (SYNC_DOCK_HEIGHT + 8) if app.sync_session.active else 0
+	max_sy := win_h - me_footer_h - sync_dock_reserve - 6
 
 	// Emits a single 14px channel/DM row with consistent monochrome SVG icon / circular avatar,
 	// strong bold unread contrast, and strict hit-target ordering (all decorations BEFORE .Button).
@@ -605,6 +606,9 @@ build_refined_sidebar :: proc(
 	// 8. Quieter Bottom Account Footer: subtle 1px top hairline, borderless at rest, soft hover tint.
 	// ALL decorative elements (avatar circle, initials, dot, name, status) drawn BEFORE ID_ME_PILL_BG!
 	me_y := win_h - me_footer_h
+	if app.sync_session.active {
+		build_sync_sidebar_dock(app, c, side_x, me_y - SYNC_DOCK_HEIGHT - 6, side_w, tip_n)
+	}
 	add_rect(app, c, ID_SIDE_ME_HAIRLINE, "sidebar.me_hairline", {side_x + 12, me_y, side_w - 24, 1}, t.border_subtle)
 
 	me_active := app.right_panel == .Status

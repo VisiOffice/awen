@@ -198,6 +198,8 @@ init_desktop_field_styles :: proc(app: ^Desktop_App) {
 		{id = ID_AG_SET_AUTO_SCHED_FLD,    font_size = 12, corner_radius = 8},
 		{id = ID_AG_SET_AUTO_TZ_FLD,       font_size = 12, corner_radius = 8},
 		{id = ID_AG_SET_AUTO_PROMPT_FLD,   font_size = 12, corner_radius = 8},
+		// #37 Native LiveKit Syncs
+		{id = ID_SYNC_NOTE_FLD,            font_size = 12, corner_radius = 8},
 	}
 }
 

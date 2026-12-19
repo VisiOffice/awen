@@ -383,6 +383,8 @@ Right_Panel_Mode :: enum {
 	Spawn_Agent,
 	Agent_Profile,
 	Agent_Settings,
+	// #37 Native LiveKit Syncs
+	Sync,
 }
 
 // #34 Search, Schedule, Forward & Drafts
@@ -486,6 +488,9 @@ Net_Job_Kind :: enum {
 	Update_Agent_Automation,
 	Delete_Agent_Automation,
 	Run_Agent_Automation,
+	// #37 Native LiveKit Syncs
+	Load_Jam_Transcripts,
+	Post_Jam_Transcript,
 }
 
 Net_Job :: struct {
@@ -919,7 +924,10 @@ Desktop_App :: struct {
 	image_lru_clock:     u64,
 	next_image_id:       u64,
 	att_heights_dirty:   bool,
-	dagda_images:        [MAX_CACHED_IMAGES + NUM_UI_ICONS]sdlhost.Image_Source,
+	dagda_images:        [MAX_CACHED_IMAGES + NUM_UI_ICONS + 1]sdlhost.Image_Source,
+	// #37 Native LiveKit Syncs
+	sync_session:        Sync_Session_State,
+	sync_ui:             Sync_UI_Buffers,
 	att_click_targets:   [MAX_VISIBLE_MSGS * MAX_MSG_ATTACHMENTS_PER_ROW]Att_Click_Target,
 	att_click_count:     int,
 	att_chip_labels:     [MAX_VISIBLE_MSGS * MAX_MSG_ATTACHMENTS_PER_ROW][96]u8,
@@ -954,16 +962,16 @@ Desktop_App :: struct {
 	graphics:          [MAX_GRAPHICS]sdlhost.Graphic,
 	label_styles:      [MAX_LABEL_STYLES]dagda.Label_Style_Entry,
 	button_styles:     [MAX_BUTTON_STYLES]dagda.Button_Style_Entry,
-	// #36 (+1) + #32 (+2) + #33 (+3) + #34 (+3) + #45 (+1) + #59 (+8) editable fields
-	editable_targets:  [29]dagda.Object_Id,
+	// #36 (+1) + #32 (+2) + #33 (+3) + #34 (+3) + #45 (+1) + #59 (+8) + #37 (+1) editable fields
+	editable_targets:  [30]dagda.Object_Id,
 	multiline_targets: [6]dagda.Object_Id,
 	wrap_targets:      [MAX_WRAP]dagda.Object_Id,
 	selectable_targets:[MAX_SELECTABLE]dagda.Object_Id,
-	field_styles:      [29]dagda.Field_Style,
+	field_styles:      [30]dagda.Field_Style,
 	// #40 Unified Composer + P2 Thread Composer: per-field seamless transparent styling
 	composer_field_colors: [2]sdlhost.Field_Editing_Colors,
 	masked_fields:     [1]dagda.Masked_Field,
-	placeholders:      [29]sdlhost.Text_Placeholder,
+	placeholders:      [30]sdlhost.Text_Placeholder,
 	text_links:        [MAX_TEXT_LINKS]dagda.Text_Link,
 	styled_texts:      [MAX_STYLED_TEXTS]dagda.Styled_Text_Entry,
 	// Hover Pill + #41/#42 Header & Responsive (popovers[5] = narrow header overflow menu)
@@ -986,9 +994,9 @@ Desktop_App :: struct {
 	tray_unread_rgba:  [TRAY_ICON_SZ * TRAY_ICON_SZ * 4]u8,
 	url_schemes:       [1]string,
 	menus_hidden:      bool,
-	// #36 (+3) + #32 (+1) + #33 (+2) + #35 (+11) + #34 (+1) + Preferences (+1) palette actions
-	actions:           [48]dagda.Named_Action,
-	palette_info:      [48]sdlhost.Palette_Action_Info,
+	// #36 (+3) + #32 (+1) + #33 (+2) + #35 (+11) + #34 (+1) + Preferences (+1) + #37 (+3) palette actions
+	actions:           [51]dagda.Named_Action,
+	palette_info:      [51]sdlhost.Palette_Action_Info,
 	key_contexts:      [2]sdlhost.Key_Context,
 	palette_modes:     [3]sdlhost.Palette_Mode,
 	palette_rows:      [MAX_PALETTE_ROWS]sdlhost.Palette_Row,

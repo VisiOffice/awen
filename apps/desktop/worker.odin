@@ -826,8 +826,10 @@ process_net_job :: proc(app: ^Desktop_App, job: ^Net_Job) {
 		if err != "" {
 			set_status_banner(app, "Sync failed: %s", err)
 		} else {
-			// Open the channel in the browser for full LiveKit WebRTC media until native WebRTC bindings land.
 			ws_slug := ""
+			ch_name := job.str1
+			me_id := ""
+			me_name := "You"
 			sync.mutex_lock(&app.client_state.mu)
 			app.client_state.active_jam_by_channel[strings.clone(job.str1)] = res.jam
 			for w in app.client_state.workspaces {
@@ -836,10 +838,72 @@ process_net_job :: proc(app: ^Desktop_App, job: ^Net_Job) {
 					break
 				}
 			}
+			for ch in app.client_state.channels {
+				if ch.id == job.str1 {
+					ch_name = ch.name
+					break
+				}
+			}
+			if app.client_state.has_me {
+				me_id = app.client_state.me.id
+				me_name = app.client_state.me.display_name if app.client_state.me.display_name != "" else app.client_state.me.handle
+			}
 			sync.mutex_unlock(&app.client_state.mu)
+
 			web_url := fmt.tprintf("%s/%s/c/%s?jam=%s", app.api.base_url, ws_slug, job.str1, res.jam.id)
-			open_external_url(web_url)
-			set_status_banner(app, "Sync active — opened audio/video session")
+			sync_media_join(
+				app,
+				res.jam.id,
+				job.str1,
+				ch_name,
+				res.jam.title,
+				res.jam.started_by,
+				res.livekit_url,
+				res.token,
+				web_url,
+				me_id,
+				me_name,
+			)
+			app.right_panel = .Sync
+
+			// Load any existing transcript entries for this Sync.
+			if trs, terr := client.api_list_jam_transcripts(&app.api, res.jam.id, context.temp_allocator); terr == "" {
+				client.state_set_jam_transcripts(&app.client_state, res.jam.id, trs)
+			}
+
+			if app.sync_session.native_available {
+				set_status_banner(app, "Joined native Sync in #%s", ch_name)
+			} else {
+				set_status_banner(app, "Sync panel open in #%s (click Browser ↗ for web media or build libawen_livekit)", ch_name)
+			}
+		}
+		_ = sdlhost.request_rebuild(app.rebuild_handle)
+
+	case .Load_Jam_Transcripts:
+		if job.str1 != "" {
+			if trs, err := client.api_list_jam_transcripts(&app.api, job.str1, context.temp_allocator); err == "" {
+				client.state_set_jam_transcripts(&app.client_state, job.str1, trs)
+			}
+		}
+		_ = sdlhost.request_rebuild(app.rebuild_handle)
+
+	case .Post_Jam_Transcript:
+		if job.str1 != "" && strings.trim_space(job.str2) != "" {
+			me_id := ""
+			me_label := "You"
+			sync.mutex_lock(&app.client_state.mu)
+			if app.client_state.has_me {
+				me_id = app.client_state.me.id
+				me_label = app.client_state.me.display_name if app.client_state.me.display_name != "" else app.client_state.me.handle
+			}
+			sync.mutex_unlock(&app.client_state.mu)
+			tr, err := client.api_post_jam_transcript(&app.api, job.str1, job.str2, me_label, me_id, job.num, job.num, context.temp_allocator)
+			if err != "" {
+				set_status_banner(app, "Transcript note failed: %s", err)
+			} else {
+				client.state_append_jam_transcript(&app.client_state, tr)
+				set_status_banner(app, "Added note to Sync transcript")
+			}
 		}
 		_ = sdlhost.request_rebuild(app.rebuild_handle)
 
