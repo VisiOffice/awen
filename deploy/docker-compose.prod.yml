@@ -144,8 +144,8 @@ services:
       AWEN_URL: http://awen:8080
       AWEN_PUBLIC_URL: ${AWEN_PUBLIC_URL:-https://chat.visioffice.app}
       AWEN_WRITE_URL: ${AWEN_WRITE_URL:-https://app.visiwrite.app}
-      AWEN_RUNTIME_SECRET: ${AWEN_RUNTIME_SECRET:?AWEN_RUNTIME_SECRET required for agent-runtime}
-      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:?ANTHROPIC_API_KEY required for agent-runtime}
+      AWEN_RUNTIME_SECRET: ${AWEN_RUNTIME_SECRET:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       AWEN_DEFAULT_MODEL: ${AWEN_DEFAULT_MODEL:-anthropic/claude-opus-5-5}
       AWEN_RUNTIME_RELEVANCE_MODEL: ${AWEN_RUNTIME_RELEVANCE_MODEL:-anthropic/claude-haiku-5-5}
       AWEN_RUNTIME_CONCURRENCY: ${AWEN_RUNTIME_CONCURRENCY:-4}
@@ -166,9 +166,9 @@ services:
     environment:
       AWEN_URL: http://awen:8080
       LIVEKIT_URL: ws://livekit:7880
-      AWEN_RUNTIME_SECRET: ${AWEN_RUNTIME_SECRET:?AWEN_RUNTIME_SECRET required for stt-bridge}
+      AWEN_RUNTIME_SECRET: ${AWEN_RUNTIME_SECRET:-}
       STT_PROVIDER: ${STT_PROVIDER:-deepgram}
-      DEEPGRAM_API_KEY: ${DEEPGRAM_API_KEY:?DEEPGRAM_API_KEY required for stt-bridge}
+      DEEPGRAM_API_KEY: ${DEEPGRAM_API_KEY:-}
       DEEPGRAM_MODEL: ${DEEPGRAM_MODEL:-nova-3}
       DEEPGRAM_LANGUAGE: ${DEEPGRAM_LANGUAGE:-en}
       STT_EMIT_INTERIM: ${STT_EMIT_INTERIM:-true}
