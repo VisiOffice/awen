@@ -29,6 +29,20 @@ curl -fsS https://chat.visioffice.app/v1/health
 Host access and the runbook are kept privately, not in this repo. When files in `deploy/` change, copy them to
 the VM's `/srv/awen/deploy`. Leave `.env.prod` and `docker-compose.hil1.yml` as they are.
 
+### Hosted Agent Runtime & Live Sync Transcription Workers
+
+`deploy/docker-compose.prod.yml` includes two optional worker services behind Docker Compose profiles:
+- **`agent-runtime`** (`profiles: ["agents"]`): runs hosted AI agents (`@mentions`, DMs, proactive suggestions, VisiWrite Team Memory, and Nightly Summaries). Requires `AWEN_RUNTIME_SECRET` and `ANTHROPIC_API_KEY` (plus `AWEN_ACCOUNTS_BASE_URL` and `AWEN_WRITE_URL`).
+- **`stt-bridge`** (`profiles: ["stt"]`): joins active LiveKit Syncs over the private Docker network (`ws://livekit:7880`) and streams live transcripts into Awen. Requires `AWEN_RUNTIME_SECRET` and `DEEPGRAM_API_KEY`.
+
+Enable one or both by adding `COMPOSE_PROFILES=agents,stt` (and the API keys) to `/srv/awen/deploy/.env.prod`, then run:
+
+```bash
+cd /srv/awen/deploy
+C="docker compose -f docker-compose.prod.yml -f docker-compose.hil1.yml --env-file .env.prod"
+$C up -d --build --wait
+```
+
 The sections below cover setting up a new host.
 
 ## 1. DNS & Firewall

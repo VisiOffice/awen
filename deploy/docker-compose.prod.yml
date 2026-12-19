@@ -63,6 +63,9 @@ services:
       AWEN_S3_REGION: ${AWEN_S3_REGION:-auto}
       AWEN_S3_ACCESS_KEY: ${AWEN_S3_ACCESS_KEY:?AWEN_S3_ACCESS_KEY required}
       AWEN_S3_SECRET_KEY: ${AWEN_S3_SECRET_KEY:?AWEN_S3_SECRET_KEY required}
+      AWEN_RUNTIME_SECRET: ${AWEN_RUNTIME_SECRET:-}
+      AWEN_ACCOUNTS_BASE_URL: ${AWEN_ACCOUNTS_BASE_URL:-https://accounts.visioffice.app}
+      AWEN_WRITE_URL: ${AWEN_WRITE_URL:-https://app.visiwrite.app}
     depends_on:
       postgres:
         condition: service_healthy
@@ -127,6 +130,53 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+
+  # Optional hosted AI agent runtime worker (enable via COMPOSE_PROFILES=agents or --profile agents).
+  agent-runtime:
+    profiles: ["agents"]
+    build:
+      context: ../workers/agent-runtime
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    cpus: 0.5
+    mem_limit: 512m
+    environment:
+      AWEN_URL: http://awen:8080
+      AWEN_PUBLIC_URL: ${AWEN_PUBLIC_URL:-https://chat.visioffice.app}
+      AWEN_WRITE_URL: ${AWEN_WRITE_URL:-https://app.visiwrite.app}
+      AWEN_RUNTIME_SECRET: ${AWEN_RUNTIME_SECRET:?AWEN_RUNTIME_SECRET required for agent-runtime}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:?ANTHROPIC_API_KEY required for agent-runtime}
+      AWEN_DEFAULT_MODEL: ${AWEN_DEFAULT_MODEL:-anthropic/claude-opus-5-5}
+      AWEN_RUNTIME_RELEVANCE_MODEL: ${AWEN_RUNTIME_RELEVANCE_MODEL:-anthropic/claude-haiku-5-5}
+      AWEN_RUNTIME_CONCURRENCY: ${AWEN_RUNTIME_CONCURRENCY:-4}
+      AWEN_RUNTIME_LOG_LEVEL: ${AWEN_RUNTIME_LOG_LEVEL:-INFO}
+    depends_on:
+      awen:
+        condition: service_healthy
+
+  # Optional live speech-to-text Sync transcription bridge (enable via COMPOSE_PROFILES=stt or --profile stt).
+  stt-bridge:
+    profiles: ["stt"]
+    build:
+      context: ../workers/stt-bridge
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    cpus: 0.5
+    mem_limit: 512m
+    environment:
+      AWEN_URL: http://awen:8080
+      LIVEKIT_URL: ws://livekit:7880
+      AWEN_RUNTIME_SECRET: ${AWEN_RUNTIME_SECRET:?AWEN_RUNTIME_SECRET required for stt-bridge}
+      STT_PROVIDER: ${STT_PROVIDER:-deepgram}
+      DEEPGRAM_API_KEY: ${DEEPGRAM_API_KEY:?DEEPGRAM_API_KEY required for stt-bridge}
+      DEEPGRAM_MODEL: ${DEEPGRAM_MODEL:-nova-3}
+      DEEPGRAM_LANGUAGE: ${DEEPGRAM_LANGUAGE:-en}
+      STT_EMIT_INTERIM: ${STT_EMIT_INTERIM:-true}
+    depends_on:
+      awen:
+        condition: service_healthy
+      livekit:
+        condition: service_started
 
 volumes:
   caddy_data:
