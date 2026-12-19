@@ -1138,6 +1138,7 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 			app.editing_channel_id = ""
 			app.composer_text = string(app.composer_buf[:0])
 			app.composer_caret = 0
+			app.composer_anchor = app.composer_caret
 		}
 	}
 	// #34 Search, Schedule, Forward & Drafts: auto-save/restore unsent channel & thread drafts.

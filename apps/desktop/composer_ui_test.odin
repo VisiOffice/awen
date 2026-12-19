@@ -3,6 +3,7 @@ package main
 
 import "core:strings"
 import "core:testing"
+import sdl "vendor:sdl3"
 import "dagda:dagda"
 import "dagda:dagda/controls"
 import "dagda:dagda/sdlhost"
@@ -417,4 +418,59 @@ test_unified_composer_toolbar_actions_and_seamless_focus_border :: proc(t: ^test
 	testing.expect_value(t, ph_col.r, app.theme.text_muted.r)
 	testing.expect_value(t, ph_col.g, app.theme.text_muted.g)
 	testing.expect_value(t, ph_col.b, app.theme.text_muted.b)
+}
+
+@(test)
+test_composer_drag_across_mention :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	app := comp_make_test_app()
+	defer comp_destroy_test_app(app)
+	app.composer_text = "@alice hello world"
+
+	// Start at the end of the mention, with a suggestion showing.
+	testing.expect(t, on_text_selection(app, {active = true, id = ID_COMPOSER_FIELD, anchor = 6, caret = 6}))
+	refresh_composer_autocomplete(app)
+	testing.expect(t, app.ac_count > 0)
+	// The first selected letter closes suggestions. Continue without rebuilding.
+	testing.expect(t, on_text_selection(app, {active = true, id = ID_COMPOSER_FIELD, anchor = 6, caret = 5}))
+	refresh_composer_autocomplete(app)
+	testing.expect_value(t, app.ac_count, 0)
+	for caret in ([]int{3, 0, 12, 18}) {
+		testing.expect(t, !on_text_selection(app, {active = true, id = ID_COMPOSER_FIELD, anchor = 6, caret = caret}))
+		testing.expect_value(t, app.composer_anchor, 6)
+		testing.expect_value(t, app.composer_caret, caret)
+	}
+	// A forward selection ending inside the token must survive unrelated rebuilds.
+	_ = on_text_selection(app, {active = true, id = ID_COMPOSER_FIELD, anchor = 0, caret = 3})
+	refresh_composer_autocomplete(app)
+	testing.expect_value(t, app.ac_count, 0)
+	testing.expect(t, on_text_selection(app, {active = true, id = ID_COMPOSER_FIELD, anchor = 3, caret = 3}))
+	refresh_composer_autocomplete(app)
+	testing.expect(t, app.ac_count > 0)
+}
+
+@(test)
+test_composer_drag_survives_empty_ime_update :: proc(t: ^testing.T) {
+	id := dagda.Object_Id(ID_COMPOSER_FIELD)
+	elements := []dagda.Resolved_Element{{info = {id = id}, text = "@robert"}}
+	frame := dagda.Frame{elements = elements}
+	cfg := sdlhost.Editable_Text_Config{enabled = true, target_id = id}
+	te := sdlhost.Text_Edit_State{focused = true, active_id = id, dragging = true, drag_target_id = id}
+	dagda.text_session_init(&te.session, elements[0].text, context.allocator, true)
+	defer sdlhost.text_edit_destroy(&te)
+	te.session.anchor, te.session.caret = 7, 6
+
+	// An empty preedit notification after moving one character must not end the drag.
+	ev: sdl.Event
+	ev.type = .TEXT_EDITING
+	ev.edit.text = ""
+	_ = sdlhost.text_edit_handle_event(&te, nil, nil, frame, cfg, nil, &ev)
+	testing.expect(t, te.dragging && te.drag_target_id == id)
+	testing.expect_value(t, te.session.anchor, 7)
+	testing.expect_value(t, te.session.caret, 6)
+
+	// Real composition still takes control of the field.
+	ev.edit.text = "a"
+	_ = sdlhost.text_edit_handle_event(&te, nil, nil, frame, cfg, nil, &ev)
+	testing.expect(t, !te.dragging && dagda.is_composing(&te.session))
 }

@@ -384,7 +384,7 @@ refresh_composer_autocomplete :: proc(app: ^Desktop_App) {
 	// #40 Unified Composer: clear previous frame's autocomplete label/insert buffers so shorter rows never show stale tail bytes.
 	app.ac_labels = {}
 	app.ac_inserts = {}
-	if !app.signed_in || !app.composer_focused {
+	if !app.signed_in || !app.composer_focused || app.composer_anchor != app.composer_caret {
 		return
 	}
 	kind, at, query := detect_composer_token(app.composer_text, app.composer_caret)

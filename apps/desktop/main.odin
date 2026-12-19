@@ -245,6 +245,7 @@ submit_composer :: proc(app: ^Desktop_App) -> bool {
 		restored := get_channel_draft(app, cid)
 		app.composer_text = copy_into(app.composer_buf[:], restored)
 		app.composer_caret = len(app.composer_text)
+		app.composer_anchor = app.composer_caret
 		app.composer_dismiss = -1
 		return true
 	}
@@ -1300,7 +1301,13 @@ on_text_selection :: proc(ud: rawptr, sel: sdlhost.Text_Selection) -> bool {
 	focused := sel.active && sel.id == ID_COMPOSER_FIELD
 	th_focused := sel.active && sel.id == ID_THREAD_FIELD
 	// #35 Formatting, Block Markdown & Hotkeys + P2 Thread Composer Focus
-	changed := focused != app.composer_focused || th_focused != app.polish.thread_focused || sel.caret != app.composer_caret || sel.anchor != app.composer_anchor
+	// Dagda paints selection changes itself. Keep the endpoints for formatting,
+	// but avoid rebuilding the canvas for each character crossed during a drag.
+	changed := focused != app.composer_focused || th_focused != app.polish.thread_focused
+	if focused && (sel.caret != app.composer_caret || sel.anchor != app.composer_anchor) {
+		// Refresh suggestions at a caret, or remove an existing popup once.
+		changed = changed || sel.anchor == sel.caret || app.ac_count > 0
+	}
 	app.composer_focused = focused
 	app.polish.thread_focused = th_focused
 	if focused {

@@ -388,6 +388,7 @@ test_agent_profile_members_group_and_mention_autocomplete :: proc(t: ^testing.T)
 	app.composer_focused = true
 	app.composer_text = "@s"
 	app.composer_caret = 2
+	app.composer_anchor = app.composer_caret
 	refresh_composer_autocomplete(app)
 	testing.expect_value(t, app.ac_count, 1)
 	ac_lbl := strings.trim_right(string(app.ac_labels[0][:]), "\x00")
@@ -396,6 +397,7 @@ test_agent_profile_members_group_and_mention_autocomplete :: proc(t: ^testing.T)
 
 	app.composer_text = "@tr"
 	app.composer_caret = 3
+	app.composer_anchor = app.composer_caret
 	refresh_composer_autocomplete(app)
 	testing.expect_value(t, app.ac_count, 1)
 	ac_paused := strings.trim_right(string(app.ac_labels[0][:]), "\x00")

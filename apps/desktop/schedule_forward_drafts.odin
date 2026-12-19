@@ -382,6 +382,7 @@ submit_schedule_message :: proc(app: ^Desktop_App) -> bool {
 	if app.editing_msg_id == "" && strings.trim_space(app.composer_text) == body {
 		app.composer_text = sfd_copy_into(app.composer_buf[:], "")
 		app.composer_caret = 0
+		app.composer_anchor = app.composer_caret
 		app.composer_dismiss = -1
 		set_channel_draft(app, cid, "")
 	}
@@ -1098,6 +1099,7 @@ sync_drafts_for_active_context :: proc(app: ^Desktop_App, active_ch_id, active_t
 			restored := get_channel_draft(app, active_ch_id)
 			app.composer_text = sfd_copy_into(app.composer_buf[:], restored)
 			app.composer_caret = len(app.composer_text)
+			app.composer_anchor = app.composer_caret
 			app.composer_dismiss = -1
 		}
 	}

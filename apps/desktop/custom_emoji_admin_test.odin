@@ -126,6 +126,7 @@ test_cemoji_inline_rendering_and_autocomplete :: proc(t: ^testing.T) {
 	copy(app.composer_buf[:], "great work :shi")
 	app.composer_text = string(app.composer_buf[:len("great work :shi")])
 	app.composer_caret = len(app.composer_text)
+	app.composer_anchor = app.composer_caret
 	refresh_composer_autocomplete(app)
 	testing.expect_value(t, app.ac_kind, Autocomplete_Kind.Emoji)
 	testing.expect_value(t, app.ac_count, 1)
