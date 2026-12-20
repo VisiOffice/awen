@@ -115,6 +115,7 @@ jobs:
             -o:speed `
             -subsystem:windows `
             -define:DAGDA_DRIVER=false `
+            "-define:AWEN_APP_VERSION=$($env:PACKAGE_VERSION)" `
             "-resource:build/awen.res" `
             "-out:build/awen-desktop.exe"
 

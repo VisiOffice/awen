@@ -970,6 +970,9 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 		agents_ui_reset_for_workspace(app)
 	}
 
+	// Auto-Updater: sleek top bar when an update is active or manually checked.
+	top_y = build_update_banner(app, &c, win, top_y)
+
 	if !signed_in {
 		app.emoji_picker_open = false
 		app.emoji_picker_msg_id = ""

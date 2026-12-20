@@ -1,0 +1,122 @@
+name: Refresh Update Manifest
+
+on:
+  schedule:
+    # Re-sign update.json on the 1st and 15th of each month (60-day lifetime)
+    # so installed desktop apps never hit Manifest_Expired between releases.
+    - cron: "0 8 1,15 * *"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to refresh (defaults to latest stable GitHub Release)."
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  refresh-update-manifest:
+    name: Re-sign latest release update.json
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pinned Dagda
+        run: bash scripts/setup-dagda.sh
+
+      - name: Re-sign and upload update.json and update.json.sig
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DAGDA_UPDATE_KEY: ${{ secrets.AWEN_UPDATE_SIGNING_KEY }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${DAGDA_UPDATE_KEY:-}" ]]; then
+            echo "AWEN_UPDATE_SIGNING_KEY secret is not configured" >&2
+            exit 1
+          fi
+
+          if [[ -n "${INPUT_TAG:-}" ]]; then
+            TAG="$INPUT_TAG"
+          else
+            TAG="$(gh release list --exclude-drafts --exclude-pre-releases --limit 1 --json tagName --jq '.[0].tagName')"
+          fi
+          if [[ -z "${TAG:-}" ]]; then
+            echo "No published release found to refresh."
+            exit 0
+          fi
+          VER="${TAG#v}"
+          echo "Refreshing signed update manifest for ${TAG} (version ${VER})"
+
+          mkdir -p artifacts frags
+          gh release download "$TAG" \
+            --pattern '*-windows-x64-setup.exe' \
+            --pattern '*-x86_64.AppImage' \
+            --pattern '*-macos-arm64.app.zip' \
+            --dir artifacts || true
+
+          DAGDA_VER="$(python3 -c 'import json; print(json.load(open("awen.lock"))["dagda"]["version"])')"
+          DAGDA_PKG=".tools/dagda-${DAGDA_VER}/scripts/dagda-package.py"
+          PUB_KEY="a77b65e2c27dff1171e529fa2bc7721bf1a0ae340f59b345f69c6d19c307a10d"
+
+          FRAG_ARGS=()
+          shopt -s nullglob
+
+          for f in artifacts/*-windows-x64-setup.exe; do
+            python3 "$DAGDA_PKG" update-fragment \
+              --manifest apps/desktop/package.json \
+              --version "$VER" \
+              --platform windows-x64 \
+              --file "$f" \
+              --out frags/windows-x64
+            FRAG_ARGS+=(--fragment frags/windows-x64/update-windows-x64.json)
+            break
+          done
+
+          for f in artifacts/*-x86_64.AppImage; do
+            python3 "$DAGDA_PKG" update-fragment \
+              --manifest apps/desktop/package.json \
+              --version "$VER" \
+              --platform linux-x86_64 \
+              --file "$f" \
+              --out frags/linux-x86_64
+            FRAG_ARGS+=(--fragment frags/linux-x86_64/update-linux-x86_64.json)
+            break
+          done
+
+          for f in artifacts/*-macos-arm64.app.zip; do
+            python3 "$DAGDA_PKG" update-fragment \
+              --manifest apps/desktop/package.json \
+              --version "$VER" \
+              --platform macos-arm64 \
+              --file "$f" \
+              --out frags/macos-arm64
+            FRAG_ARGS+=(--fragment frags/macos-arm64/update-macos-arm64.json)
+            break
+          done
+
+          if [[ "${#FRAG_ARGS[@]}" -eq 0 ]]; then
+            echo "Release ${TAG} has no desktop auto-update artifacts; skipping."
+            exit 0
+          fi
+
+          python3 "$DAGDA_PKG" update-manifest \
+            --manifest apps/desktop/package.json \
+            --version "$VER" \
+            --base-url "https://github.com/VisiOffice/awen/releases/download/${TAG}" \
+            --max-age 60d \
+            --public-key "$PUB_KEY" \
+            "${FRAG_ARGS[@]}" \
+            --out update-signed
+
+          python3 "$DAGDA_PKG" update-verify \
+            --dir update-signed \
+            --public-key "$PUB_KEY" \
+            --app-id app.visioffice.awen
+
+          gh release upload "$TAG" \
+            update-signed/update.json \
+            update-signed/update.json.sig \
+            --clobber

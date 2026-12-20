@@ -366,6 +366,10 @@ on_handle :: proc(ud: rawptr, id: dagda.Object_Id, action: dagda.Action) -> bool
 	if handle_header_responsive_click(app, id) {
 		return true
 	}
+	// Auto-Updater: update banner buttons & "Check for Updates…" menu item.
+	if handle_updater_click(app, id) {
+		return true
+	}
 
 	switch id {
 	case ID_SIGNIN_REVEAL_BTN:
@@ -890,6 +894,10 @@ on_action :: proc(ud: rawptr, inv: sdlhost.Action_Invocation) -> bool {
 	// Preferences Modal
 	case "awen.preferences":
 		toggle_preferences_modal(app)
+		return true
+	// Auto-Updater
+	case "awen.check_updates":
+		_ = updater_manual_check(app)
 		return true
 	case "awen.prev_channel":
 		return step_channel(app, -1)
@@ -1579,6 +1587,7 @@ on_ready :: proc(ud: rawptr, handle: sdlhost.Rebuild_Handle) {
 	} else {
 		enqueue_job(app, {kind = .Load_Saved_Creds})
 	}
+	updater_trigger_startup_check(app)
 }
 
 init_menus_and_actions :: proc(app: ^Desktop_App) {
@@ -1586,6 +1595,8 @@ init_menus_and_actions :: proc(app: ^Desktop_App) {
 		{info = {id = ID_MENU_SWITCHER, role = "menu.switcher"}, text = "&Quick Switcher", enabled = true},
 		// Preferences Modal
 		{info = {id = ID_PREFS_MENU_ITEM, role = "menu.preferences"}, text = "&Preferences…", enabled = true},
+		// Auto-Updater
+		{info = {id = ID_MENU_CHECK_UPDATES, role = "menu.check_updates"}, text = "Check for &Updates…", enabled = true},
 		{info = {id = ID_MENU_MUTE, role = "menu.mute"}, text = "&Mute Notifications", enabled = true},
 		{info = {id = ID_MENU_ACCOUNT, role = "menu.account"}, text = "&Account Settings…", enabled = true},
 		{info = {id = ID_MENU_SIGNOUT, role = "menu.signout"}, text = "&Sign Out", enabled = true},
@@ -1697,6 +1708,8 @@ init_menus_and_actions :: proc(app: ^Desktop_App) {
 		{name = "awen.sync_toggle_mic",     label = "Toggle Sync Microphone"},
 		{name = "awen.sync_panel",          label = "Toggle Live Sync Panel"},
 		{name = "awen.sync_leave",          label = "Leave Active Sync"},
+		// Auto-Updater
+		{name = "awen.check_updates",       label = "Check for Updates"},
 	}
 	app.palette_info = {
 		{name = "awen.search",            category = "Navigation"},
@@ -1757,6 +1770,8 @@ init_menus_and_actions :: proc(app: ^Desktop_App) {
 		{name = "awen.sync_toggle_mic",     category = "Sync"},
 		{name = "awen.sync_panel",          category = "Sync"},
 		{name = "awen.sync_leave",          category = "Sync"},
+		// Auto-Updater
+		{name = "awen.check_updates",       category = "App"},
 	}
 	app.key_contexts = {
 		{id = ID_COMPOSER_FIELD, name = "composer"},
@@ -1780,7 +1795,9 @@ init_menus_and_actions :: proc(app: ^Desktop_App) {
 		{id = ID_MENU_LATER,        action = "awen.later"},
 		{id = ID_MENU_TOGGLE_SIDE,  action = "awen.toggle_sidebar"},
 		// Preferences Modal
-		{id = ID_PREFS_MENU_ITEM,   action = "awen.preferences"},
+		{id = ID_PREFS_MENU_ITEM,    action = "awen.preferences"},
+		// Auto-Updater
+		{id = ID_MENU_CHECK_UPDATES, action = "awen.check_updates"},
 	}
 	register_ui_svg_icons(app)
 	init_ui_transitions(app)
@@ -1840,7 +1857,11 @@ main :: proc() {
 	if !app.prefs.persist_disabled {
 		_ = load_preferences_from_disk(app)
 	}
+	// Auto-Updater: initialize signed Ed25519 updater (skip silent startup check in headless snap/tree mode).
+	updater_init(app)
+	app.upd.auto_check_enabled = !app.drafts_persist_disabled
 	defer {
+		updater_destroy(app)
 		sync_media_destroy(app)
 		agents_ui_destroy(app)
 		admin_ext_destroy(app)
@@ -2033,6 +2054,7 @@ main :: proc() {
 		transitions              = app.polish.transitions[:],
 		reduced_motion           = .Auto,
 		on_ready                 = on_ready,
+		updater                  = &app.upd.updater,
 		on_appearance            = on_appearance,
 		rebuild_handle           = &handle_storage,
 		text_edit                = {enabled = true, on_commit = on_text_commit},

@@ -983,7 +983,8 @@ Desktop_App :: struct {
 
 	// Menus, keymap, command palette, tray, URL scheme.
 	// Preferences Modal (+1 app menu item, +1 action, +1 action control)
-	app_menu_items:    [6]sdlhost.Menu_Item,
+	// Auto-Updater (+1 app menu item, +1 action, +1 action control)
+	app_menu_items:    [7]sdlhost.Menu_Item,
 	edit_menu_items:   [1]sdlhost.Menu_Item,
 	view_menu_items:   [5]sdlhost.Menu_Item,
 	help_menu_items:   [1]sdlhost.Menu_Item,
@@ -996,22 +997,25 @@ Desktop_App :: struct {
 	tray_unread_rgba:  [TRAY_ICON_SZ * TRAY_ICON_SZ * 4]u8,
 	url_schemes:       [1]string,
 	menus_hidden:      bool,
-	// #36 (+3) + #32 (+1) + #33 (+2) + #35 (+11) + #34 (+1) + Preferences (+1) + #37 (+3) palette actions
-	actions:           [51]dagda.Named_Action,
-	palette_info:      [51]sdlhost.Palette_Action_Info,
+	// #36 (+3) + #32 (+1) + #33 (+2) + #35 (+11) + #34 (+1) + Preferences (+1) + #37 (+3) + Auto-Updater (+1) palette actions
+	actions:           [52]dagda.Named_Action,
+	palette_info:      [52]sdlhost.Palette_Action_Info,
 	key_contexts:      [2]sdlhost.Key_Context,
 	palette_modes:     [3]sdlhost.Palette_Mode,
 	palette_rows:      [MAX_PALETTE_ROWS]sdlhost.Palette_Row,
 	palette_labels:    [MAX_PALETTE_ROWS][96]u8,
 	palette_details:   [MAX_PALETTE_ROWS][64]u8,
 	palette_args:      [MAX_PALETTE_ROWS][96]u8,
-	action_controls:   [11]sdlhost.Action_Control,
+	action_controls:   [12]sdlhost.Action_Control,
 
 	// RFC 8252 loopback HTTP callback listener for Browser SSO.
 	sso_mu:            sync.Mutex,
 	sso_sock:          net.TCP_Socket,
 	sso_active:        bool,
 	sso_thr:           ^thread.Thread,
+
+	// In-app signed auto-updater (dagda:dagda/update).
+	upd:               Updater_UI_State,
 }
 
 stable_row_id_for_msg :: proc(msg_id: string) -> dagda.Object_Id {

@@ -219,6 +219,7 @@ jobs:
             -o:speed `
             -subsystem:windows `
             -define:DAGDA_DRIVER=false `
+            "-define:AWEN_APP_VERSION=$($env:PACKAGE_VERSION)" `
             "-resource:build/awen.res" `
             "-out:build/awen-desktop.exe"
 
@@ -305,7 +306,8 @@ jobs:
             --dll-dir C:\vcpkg\installed\x64-windows\bin `
             --out dist/windows-dagda `
             --version $env:PACKAGE_VERSION `
-            --require-installer
+            --require-installer `
+            --update
 
           Get-ChildItem dist/windows-dagda -File | Format-Table Name, Length
           if ($env:WINDOWS_SIGNED -eq 'true') {
@@ -347,6 +349,7 @@ jobs:
           path: |
             dist/windows-dagda/*-windows-x64-setup.exe
             dist/windows-dagda/*-windows-x64.zip
+            dist/windows-dagda/update-windows-x64.json
 
   package-desktop-linux:
     name: Package Desktop (Linux x86_64 AppImage + Tarball)
@@ -397,13 +400,15 @@ jobs:
             -collection:awen=packages \
             -collection:dagda="$DAGDA_DIR" \
             -define:DAGDA_DRIVER=false \
+            -define:AWEN_APP_VERSION="$PACKAGE_VERSION" \
             -o:speed \
             -out:build/awen-desktop
           python3 "$DAGDA_DIR/scripts/dagda-package.py" linux \
             --manifest apps/desktop/package.json \
             --binary build/awen-desktop \
             --out dist/linux \
-            --version "$PACKAGE_VERSION"
+            --version "$PACKAGE_VERSION" \
+            --update
           ls -lh dist/linux/
 
       - name: Upload Linux desktop artifacts
@@ -414,6 +419,7 @@ jobs:
           path: |
             dist/linux/*.AppImage
             dist/linux/*.tar.gz
+            dist/linux/update-linux-*.json
 
   package-desktop-macos:
     name: Package Desktop (macOS arm64 DMG)
@@ -492,13 +498,15 @@ jobs:
             -collection:awen=packages \
             -collection:dagda="$DAGDA_DIR" \
             -define:DAGDA_DRIVER=false \
+            -define:AWEN_APP_VERSION="$PACKAGE_VERSION" \
             -o:speed \
             -out:build/awen-desktop
           /usr/bin/python3 "$DAGDA_DIR/scripts/dagda-package.py" macos \
             --manifest apps/desktop/package.json \
             --binary build/awen-desktop \
             --out dist/macos \
-            --version "$PACKAGE_VERSION"
+            --version "$PACKAGE_VERSION" \
+            --update
           ls -lh dist/macos/
 
       - name: Sign and notarize macOS DMG (when Apple secrets are set)
@@ -536,6 +544,8 @@ jobs:
           if-no-files-found: error
           path: |
             dist/macos/*.dmg
+            dist/macos/*.app.zip
+            dist/macos/update-macos-*.json
 
   docker-ghcr:
     name: Build and push GHCR multi-arch image
@@ -606,6 +616,9 @@ jobs:
     needs: [build-binaries, package-desktop-windows, package-desktop-linux, package-desktop-macos, docker-ghcr]
     runs-on: ubuntu-24.04
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
       - name: Resolve release tag
         id: meta
         env:
@@ -629,13 +642,55 @@ jobs:
           path: release-assets
           merge-multiple: true
 
+      - name: Sign and verify desktop auto-update manifest (update.json)
+        env:
+          DAGDA_UPDATE_KEY: ${{ secrets.AWEN_UPDATE_SIGNING_KEY }}
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+          RELEASE_VER: ${{ steps.meta.outputs.ver }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          FRAGMENTS=(release-assets/update-*.json)
+          if [[ -z "${DAGDA_UPDATE_KEY:-}" ]]; then
+            echo "AWEN_UPDATE_SIGNING_KEY not configured — skipping signed update.json."
+            rm -f "${FRAGMENTS[@]}"
+            exit 0
+          fi
+          if [[ "${#FRAGMENTS[@]}" -eq 0 ]]; then
+            echo "No update-*.json fragments found in release-assets" >&2
+            exit 1
+          fi
+          bash scripts/setup-dagda.sh
+          DAGDA_VER="$(python3 -c 'import json; print(json.load(open("awen.lock"))["dagda"]["version"])')"
+          DAGDA_PKG=".tools/dagda-${DAGDA_VER}/scripts/dagda-package.py"
+          PUB_KEY="a77b65e2c27dff1171e529fa2bc7721bf1a0ae340f59b345f69c6d19c307a10d"
+          FRAG_ARGS=()
+          for frag in "${FRAGMENTS[@]}"; do
+            FRAG_ARGS+=(--fragment "$frag")
+          done
+          python3 "$DAGDA_PKG" update-manifest \
+            --manifest apps/desktop/package.json \
+            --version "$RELEASE_VER" \
+            --base-url "https://github.com/VisiOffice/awen/releases/download/${RELEASE_TAG}" \
+            --max-age 60d \
+            --public-key "$PUB_KEY" \
+            "${FRAG_ARGS[@]}" \
+            --out update-signed
+          python3 "$DAGDA_PKG" update-verify \
+            --dir update-signed \
+            --public-key "$PUB_KEY" \
+            --app-id app.visioffice.awen
+          cp update-signed/update.json update-signed/update.json.sig release-assets/
+          rm -f "${FRAGMENTS[@]}"
+          ls -lh release-assets/update.json release-assets/update.json.sig
+
       - name: Generate SHA256SUMS.txt
         run: |
           set -euo pipefail
           cd release-assets
           for f in *; do
             case "$f" in
-              *.exe|*.zip|*.dmg|*.tar.gz) ;;
+              *.exe|*.zip|*.dmg|*.tar.gz|*.json|*.sig) ;;
               *) chmod +x "$f" ;;
             esac
           done
@@ -660,9 +715,9 @@ jobs:
 
             | Platform | Download | Notes |
             | --- | --- | --- |
-            | Windows x64 | `awen-desktop-${{ steps.meta.outputs.ver }}-windows-x64-setup.exe` | Dagda native installer (unsigned; portable `.zip` also attached) |
+            | Windows x64 | `awen-desktop-${{ steps.meta.outputs.ver }}-windows-x64-setup.exe` | Signed Dagda native installer (portable `.zip` also attached) |
             | Linux x86_64 | `awen-desktop-${{ steps.meta.outputs.ver }}-x86_64.AppImage` | Single-file AppImage (`tar.gz` prefix tree with `install.sh` also attached) |
-            | macOS Apple Silicon | `awen-desktop-${{ steps.meta.outputs.ver }}-macos-arm64.dmg` | Ad-hoc signed `.dmg` |
+            | macOS Apple Silicon | `awen-desktop-${{ steps.meta.outputs.ver }}-macos-arm64.dmg` | Signed `.dmg` (`.app.zip` also attached for in-app updates) |
 
             ## Docker Image (Multi-Arch: `linux/amd64`, `linux/arm64`)
 
