@@ -37,20 +37,22 @@ permissions:
 jobs:
   testflight:
     name: Build & Upload Awen iOS to TestFlight
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 40
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Select latest Xcode 16+
+      - name: Select latest stable Xcode 26+
         run: |
           set -euo pipefail
-          XCODE_APP="$(ls -d /Applications/Xcode_16*.app /Applications/Xcode.app 2>/dev/null | sort -V | tail -n 1)"
+          ls -d /Applications/Xcode*.app 2>/dev/null || true
+          XCODE_APP="$(ls -d /Applications/Xcode_2*.app 2>/dev/null | grep -viE 'beta|rc' | sort -V | tail -n 1 || true)"
           if [[ -n "$XCODE_APP" ]]; then
             sudo xcode-select -s "$XCODE_APP/Contents/Developer"
           fi
           xcodebuild -version
+          xcodebuild -showsdks | grep -i iphoneos || true
 
       - name: Check App Store Connect credentials
         env:
