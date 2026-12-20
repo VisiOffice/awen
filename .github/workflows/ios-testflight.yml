@@ -1,0 +1,249 @@
+name: iOS TestFlight
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "apps/ios/**"
+      - ".github/workflows/ios-testflight.yml"
+    tags:
+      - "v*"
+      - "ios-v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Marketing version override (e.g. 0.6.2). Defaults to apps/ios/project.yml."
+        required: false
+        type: string
+      internal_only:
+        description: "Restrict build to internal TestFlight testers only"
+        required: false
+        default: false
+        type: boolean
+      dry_run:
+        description: "Build & archive only without uploading to App Store Connect"
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: ios-testflight-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  testflight:
+    name: Build & Upload Awen iOS to TestFlight
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Select latest Xcode 16+
+        run: |
+          set -euo pipefail
+          XCODE_APP="$(ls -d /Applications/Xcode_16*.app /Applications/Xcode.app 2>/dev/null | sort -V | tail -n 1)"
+          if [[ -n "$XCODE_APP" ]]; then
+            sudo xcode-select -s "$XCODE_APP/Contents/Developer"
+          fi
+          xcodebuild -version
+
+      - name: Check App Store Connect credentials
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_PRIVATE_KEY_BASE64: ${{ secrets.ASC_PRIVATE_KEY_BASE64 }}
+          DRY_RUN: ${{ inputs.dry_run || false }}
+        run: |
+          set -euo pipefail
+          MISSING=()
+          [[ -z "${APPLE_TEAM_ID:-}" ]] && MISSING+=("APPLE_TEAM_ID")
+          [[ -z "${ASC_KEY_ID:-}" ]] && MISSING+=("ASC_KEY_ID")
+          [[ -z "${ASC_ISSUER_ID:-}" ]] && MISSING+=("ASC_ISSUER_ID")
+          [[ -z "${ASC_PRIVATE_KEY_BASE64:-}" ]] && MISSING+=("ASC_PRIVATE_KEY_BASE64")
+
+          if [[ "$DRY_RUN" == "true" ]]; then
+            echo "Dry run requested — will build and archive without uploading."
+            echo "CAN_UPLOAD=false" >> "$GITHUB_ENV"
+            exit 0
+          fi
+
+          if [[ ${#MISSING[@]} -gt 0 ]]; then
+            MSG="Missing GitHub Actions secrets for TestFlight upload: ${MISSING[*]}"
+            if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
+              echo "::error::$MSG"
+              exit 1
+            fi
+            echo "::warning::$MSG — running archive-only verification."
+            echo "CAN_UPLOAD=false" >> "$GITHUB_ENV"
+          else
+            echo "CAN_UPLOAD=true" >> "$GITHUB_ENV"
+          fi
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Run AwenKit unit tests
+        run: swift test --package-path apps/ios/Packages/AwenKit
+
+      - name: Generate Xcode project
+        run: xcodegen generate --spec apps/ios/project.yml --project apps/ios
+
+      - name: Resolve marketing version and build number
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          if [[ -n "${INPUT_VERSION:-}" ]]; then
+            VERSION="${INPUT_VERSION#v}"
+          elif [[ "${GITHUB_REF_TYPE:-}" == "tag" ]]; then
+            TAG="${GITHUB_REF_NAME#ios-}"
+            VERSION="${TAG#v}"
+          else
+            VERSION="$(sed -n 's/^[[:space:]]*MARKETING_VERSION:[[:space:]]*"\{0,1\}\([^"]*\)"\{0,1\}/\1/p' apps/ios/project.yml | head -n 1)"
+          fi
+          if [[ -z "$VERSION" ]]; then
+            echo "Could not resolve MARKETING_VERSION" >&2
+            exit 1
+          fi
+          BUILD_NUMBER=$((10 + GITHUB_RUN_NUMBER))
+          echo "MARKETING_VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "BUILD_NUMBER=$BUILD_NUMBER" >> "$GITHUB_ENV"
+          echo "Resolved Awen iOS version: $VERSION (build $BUILD_NUMBER)"
+
+      - name: Cache Swift packages
+        uses: actions/cache@v4
+        with:
+          path: apps/ios/.spm-packages
+          key: ios-spm-${{ runner.os }}-${{ hashFiles('apps/ios/project.yml', 'apps/ios/Packages/AwenKit/Package.swift') }}
+          restore-keys: |
+            ios-spm-${{ runner.os }}-
+
+      - name: Resolve Swift package dependencies
+        run: |
+          xcodebuild -resolvePackageDependencies \
+            -project apps/ios/Awen.xcodeproj \
+            -scheme Awen \
+            -clonedSourcePackagesDirPath "$PWD/apps/ios/.spm-packages"
+
+      - name: Archive Awen iOS (Release)
+        run: |
+          set -euo pipefail
+          xcodebuild archive \
+            -project apps/ios/Awen.xcodeproj \
+            -scheme Awen \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$RUNNER_TEMP/Awen.xcarchive" \
+            -clonedSourcePackagesDirPath "$PWD/apps/ios/.spm-packages" \
+            MARKETING_VERSION="$MARKETING_VERSION" \
+            CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Import optional Apple Distribution certificate (if provided)
+        if: env.CAN_UPLOAD == 'true'
+        env:
+          IOS_DISTRIBUTION_CERT_BASE64: ${{ secrets.IOS_DISTRIBUTION_CERT_BASE64 }}
+          IOS_DISTRIBUTION_CERT_PASSWORD: ${{ secrets.IOS_DISTRIBUTION_CERT_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${IOS_DISTRIBUTION_CERT_BASE64:-}" || -z "${IOS_DISTRIBUTION_CERT_PASSWORD:-}" ]]; then
+            echo "No manual distribution .p12 provided — using App Store Connect cloud-managed signing."
+            exit 0
+          fi
+          KEYCHAIN_PATH="$RUNNER_TEMP/awen-ios-signing.keychain-db"
+          KEYCHAIN_PASSWORD="$(openssl rand -base64 32)"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          printf '%s' "$IOS_DISTRIBUTION_CERT_BASE64" | base64 --decode > "$RUNNER_TEMP/ios-dist.p12"
+          security import "$RUNNER_TEMP/ios-dist.p12" -P "$IOS_DISTRIBUTION_CERT_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          rm -f "$RUNNER_TEMP/ios-dist.p12"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security list-keychain -d user -s "$KEYCHAIN_PATH"
+          echo "IOS_SIGNING_KEYCHAIN=$KEYCHAIN_PATH" >> "$GITHUB_ENV"
+
+      - name: Export and upload to TestFlight
+        if: env.CAN_UPLOAD == 'true'
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_PRIVATE_KEY_BASE64: ${{ secrets.ASC_PRIVATE_KEY_BASE64 }}
+          INTERNAL_ONLY: ${{ inputs.internal_only || false }}
+        run: |
+          set -euo pipefail
+          ASC_KEY_PATH="$RUNNER_TEMP/AuthKey_${ASC_KEY_ID}.p8"
+          if [[ "$ASC_PRIVATE_KEY_BASE64" == *"BEGIN PRIVATE KEY"* ]]; then
+            printf '%s\n' "$ASC_PRIVATE_KEY_BASE64" > "$ASC_KEY_PATH"
+          else
+            printf '%s' "$ASC_PRIVATE_KEY_BASE64" | tr -d '\r\n ' | base64 --decode > "$ASC_KEY_PATH"
+          fi
+          chmod 600 "$ASC_KEY_PATH"
+
+          INTERNAL_TAG="false"
+          if [[ "$INTERNAL_ONLY" == "true" ]]; then
+            INTERNAL_TAG="true"
+          fi
+
+          cat > "$RUNNER_TEMP/ExportOptions.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>destination</key>
+            <string>upload</string>
+            <key>manageAppVersionAndBuildNumber</key>
+            <true/>
+            <key>method</key>
+            <string>app-store-connect</string>
+            <key>signingStyle</key>
+            <string>automatic</string>
+            <key>stripSwiftSymbols</key>
+            <true/>
+            <key>teamID</key>
+            <string>${APPLE_TEAM_ID}</string>
+            <key>testFlightInternalTestingOnly</key>
+            <${INTERNAL_TAG}/>
+            <key>uploadSymbols</key>
+            <true/>
+          </dict>
+          </plist>
+          EOF
+
+          xcodebuild -exportArchive \
+            -archivePath "$RUNNER_TEMP/Awen.xcarchive" \
+            -exportPath "$RUNNER_TEMP/export" \
+            -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist" \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$ASC_KEY_PATH" \
+            -authenticationKeyID "$ASC_KEY_ID" \
+            -authenticationKeyIssuerID "$ASC_ISSUER_ID"
+
+      - name: Clean up signing credentials
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP"/AuthKey_*.p8 "$RUNNER_TEMP"/ios-dist.p12 || true
+          if [[ -n "${IOS_SIGNING_KEYCHAIN:-}" ]]; then
+            security delete-keychain "$IOS_SIGNING_KEYCHAIN" || true
+          fi
+
+      - name: Write workflow summary
+        if: always()
+        run: |
+          {
+            echo "## Awen iOS TestFlight"
+            echo ""
+            echo "- **Bundle ID:** \`app.visioffice.awen\`"
+            echo "- **Version:** \`${MARKETING_VERSION:-unknown}\` (build \`${BUILD_NUMBER:-unknown}\`)"
+            if [[ "${CAN_UPLOAD:-false}" == "true" ]]; then
+              echo "- **Upload:** Uploaded to App Store Connect (TestFlight)"
+            else
+              echo "- **Upload:** Skipped (archive-only run; configure \`APPLE_TEAM_ID\`, \`ASC_KEY_ID\`, \`ASC_ISSUER_ID\`, \`ASC_PRIVATE_KEY_BASE64\` to enable TestFlight uploads)"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
