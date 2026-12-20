@@ -129,8 +129,61 @@ jobs:
           if (-not (Test-Path 'build/dagda-setup-ui.exe')) { throw 'build/dagda-setup-ui.exe was not built' }
           Get-Item 'build/awen-desktop.exe', 'build/dagda-setup-ui.exe' | Format-Table Name, Length
 
+      - name: Configure Azure Trusted Signing (when secrets are set)
+        shell: pwsh
+        env:
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          AZURE_ENDPOINT: ${{ secrets.AZURE_ENDPOINT }}
+          AZURE_CODE_SIGNING_NAME: ${{ secrets.AZURE_CODE_SIGNING_NAME }}
+          AZURE_CERT_PROFILE_NAME: ${{ secrets.AZURE_CERT_PROFILE_NAME }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not ($env:AZURE_TENANT_ID -and $env:AZURE_CLIENT_ID -and $env:AZURE_CLIENT_SECRET -and $env:AZURE_ENDPOINT -and $env:AZURE_CODE_SIGNING_NAME -and $env:AZURE_CERT_PROFILE_NAME)) {
+            Write-Host "Azure Trusted Signing secrets not configured — building unsigned Windows installer."
+            "WINDOWS_SIGNED=false" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+            exit 0
+          }
+
+          $signDir = Join-Path $env:RUNNER_TEMP 'trusted-signing'
+          New-Item -ItemType Directory -Force $signDir | Out-Null
+
+          $idx = Invoke-RestMethod -Uri 'https://api.nuget.org/v3-flatcontainer/microsoft.trusted.signing.client/index.json'
+          $stable = @($idx.versions | Where-Object { $_ -notmatch '-' })
+          $pkgVer = $stable[-1]
+          $nupkg = Join-Path $signDir 'trusted-signing.zip'
+          Invoke-WebRequest -Uri "https://api.nuget.org/v3-flatcontainer/microsoft.trusted.signing.client/$pkgVer/microsoft.trusted.signing.client.$pkgVer.nupkg" -OutFile $nupkg -UseBasicParsing
+          Expand-Archive -Path $nupkg -DestinationPath (Join-Path $signDir 'pkg') -Force
+
+          $dlib = (Get-ChildItem -Path (Join-Path $signDir 'pkg') -Recurse -Filter 'Azure.CodeSigning.Dlib.dll' | Where-Object { $_.FullName -match '\\x64\\' } | Select-Object -First 1).FullName
+          if (-not $dlib) { throw 'Azure.CodeSigning.Dlib.dll (x64) not found in NuGet package' }
+
+          $signtool = (Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe' | Sort-Object FullName -Descending | Select-Object -First 1).FullName
+          if (-not $signtool) { throw 'signtool.exe not found in Windows SDK' }
+
+          $metaPath = Join-Path $signDir 'metadata.json'
+          @{
+            Endpoint               = $env:AZURE_ENDPOINT
+            CodeSigningAccountName = $env:AZURE_CODE_SIGNING_NAME
+            CertificateProfileName = $env:AZURE_CERT_PROFILE_NAME
+          } | ConvertTo-Json | Set-Content -Path $metaPath -Encoding utf8
+
+          $cmdJson = ConvertTo-Json -Compress @(
+            $signtool, 'sign', '/v', '/fd', 'SHA256',
+            '/tr', 'http://timestamp.acs.microsoft.com', '/td', 'SHA256',
+            '/dlib', $dlib, '/dmdf', $metaPath, '{file}'
+          )
+          Write-Host "Azure Trusted Signing enabled ($pkgVer, signtool=$signtool)"
+          "DAGDA_WINDOWS_SIGN_COMMAND=$cmdJson" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "WINDOWS_SIGNED=true" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
       - name: Package with Dagda Windows installer (--installer dagda)
         shell: pwsh
+        env:
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
@@ -151,6 +204,14 @@ jobs:
             --require-installer
 
           Get-ChildItem dist/windows-dagda -File | Format-Table Name, Length
+          if ($env:WINDOWS_SIGNED -eq 'true') {
+            $setup = (Get-ChildItem dist/windows-dagda/*-windows-x64-setup.exe | Select-Object -First 1).FullName
+            $sig = Get-AuthenticodeSignature -LiteralPath $setup
+            Write-Host "Installer signature: $($sig.Status) — $($sig.SignerCertificate.Subject)"
+            if ($sig.Status -ne 'Valid') {
+              throw "Expected Valid Authenticode signature on $setup, got $($sig.Status): $($sig.StatusMessage)"
+            }
+          }
 
       - name: Smoke-test silent install and uninstall
         shell: pwsh
