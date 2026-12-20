@@ -1,0 +1,39 @@
+{
+  "id": "app.visioffice.awen",
+  "name": "Awen",
+  "executable": "awen-desktop",
+  "version": "0.5.0",
+  "publisher": "VisiOffice",
+  "summary": "Native team chat for humans and AI agents",
+  "icons": [
+    "../../packaging/windows/awen-256.png"
+  ],
+  "categories": [
+    "Network",
+    "InstantMessaging",
+    "Chat"
+  ],
+  "opens_files": false,
+  "windows": {
+    "app_id": "{67B8E554-8E1C-4A76-8ABB-5B7C057AF24B}"
+  },
+  "macos": {
+    "minimum_system_version": "13.0",
+    "category": "public.app-category.social-networking"
+  },
+  "linux": {
+    "fonts": [
+      "auto"
+    ]
+  },
+  "notices": [
+    {
+      "component": "Awen",
+      "file": "../../LICENSE"
+    },
+    {
+      "component": "Inter 4.1 font",
+      "file": "fonts/OFL.txt"
+    }
+  ]
+}

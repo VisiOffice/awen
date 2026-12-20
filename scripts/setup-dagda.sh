@@ -65,29 +65,6 @@ PY
   echo "Installed Dagda ${pin[0]} at $PWD/$destination"
 fi
 
-# Dagda v0.19.0 ends selection on every SDL preedit notification. An idle
-# IME can send an empty update when the caret moves during a mouse drag.
-# Apply to cached installs too. Remove when upgrading to a fixed Dagda.
-if [[ "${pin[0]}" == v0.19.0 ]]; then
-  "$PYTHON" - "$destination/dagda/sdlhost/text_edit.odin" <<'PY'
-from pathlib import Path
-import sys
-
-path = Path(sys.argv[1])
-source = path.read_text()
-before = "\tcase .TEXT_EDITING:\n\t\ttext_edit_drag_end(te)"
-after = """\tcase .TEXT_EDITING:
-		if te.dragging && len(ev.edit.text) == 0 && !dagda.is_composing(&te.session) {
-			return {consumed = true}
-		}
-		text_edit_drag_end(te)"""
-if after not in source:
-    if source.count(before) != 1:
-        raise SystemExit("Unexpected Dagda text handler. Review the selection fix in setup-dagda.sh.")
-    path.write_text(source.replace(before, after))
-PY
-fi
-
 # Build Dagda's native helper static libraries on Unix hosts when missing.
 if [[ "$(uname -s)" == "Linux" || "$(uname -s)" == "Darwin" ]]; then
   odin_ver=$("$PYTHON" -c 'import json; print(json.load(open("awen.lock"))["odin"]["version"])')

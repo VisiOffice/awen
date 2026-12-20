@@ -1,0 +1,184 @@
+name: Windows Installer (Dagda)
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Package version (MAJOR.MINOR.PATCH[-prerelease]). Defaults to apps/desktop/package.json."
+        required: false
+        type: string
+  pull_request:
+    paths:
+      - "apps/desktop/**"
+      - "packages/client/**"
+      - "packages/httpclient/**"
+      - "packages/protocol/**"
+      - "packaging/windows/**"
+      - "awen.lock"
+      - "scripts/setup-odin.sh"
+      - "scripts/setup-dagda.sh"
+      - ".github/workflows/windows-installer.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows-installer:
+    name: Build Windows Dagda Installer (x64)
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install pinned Odin and Dagda
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash scripts/setup-odin.sh
+          bash scripts/setup-dagda.sh
+
+      - name: Link pinned Odin into Dagda checkout and build imgdec
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $lock = Get-Content -Path awen.lock -Raw | ConvertFrom-Json
+          $odinVer = $lock.odin.version
+          $dagdaVer = $lock.dagda.version
+          $odinDir = (Resolve-Path ".tools\odin-$odinVer").Path
+          $dagdaDir = (Resolve-Path ".tools\dagda-$dagdaVer").Path
+          $dagdaTools = Join-Path $dagdaDir '.tools'
+          New-Item -ItemType Directory -Force $dagdaTools | Out-Null
+          $dagdaOdin = Join-Path $dagdaTools "odin-$odinVer"
+          if (-not (Test-Path -LiteralPath $dagdaOdin)) {
+            New-Item -ItemType Junction -Path $dagdaOdin -Target $odinDir | Out-Null
+          }
+          & (Join-Path $dagdaDir 'dagda\sdlhost\imgdec\build_windows.ps1')
+
+      - name: Cache vcpkg SDL3 and FreeType
+        uses: actions/cache@v4
+        with:
+          path: C:\vcpkg\installed
+          key: windows-2025-vcpkg-sdl3-freetype-v1
+
+      - name: Install SDL3 and FreeType (vcpkg)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          if (-not (Test-Path 'C:\vcpkg\installed\x64-windows\lib\SDL3.lib') -or -not (Test-Path 'C:\vcpkg\installed\x64-windows\lib\freetype.lib')) {
+            & C:\vcpkg\vcpkg.exe install sdl3:x64-windows freetype:x64-windows
+          }
+
+      - name: Compile Windows resources (icon, HiDPI manifest, version info)
+        shell: pwsh
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $pkg = Get-Content -Path apps\desktop\package.json -Raw | ConvertFrom-Json
+          $ver = if ($env:INPUT_VERSION) { $env:INPUT_VERSION.Trim() } else { $pkg.version }
+          $numVer = ($ver -split '-')[0]
+          $parts = $numVer -split '\.'
+          $verComma = "$($parts[0]),$($parts[1]),$($parts[2]),0"
+
+          New-Item -ItemType Directory -Force build | Out-Null
+          $iconPath = ((Resolve-Path 'packaging\windows\awen.ico').Path).Replace('\', '\\')
+          $manifestPath = ((Resolve-Path 'packaging\windows\awen.manifest').Path).Replace('\', '\\')
+          $rcText = Get-Content -Path 'packaging\windows\awen.rc.in' -Raw
+          $rcText = $rcText.Replace('@ICON_PATH@', $iconPath).Replace('@MANIFEST_PATH@', $manifestPath).Replace('@VER_COMMA@', $verComma).Replace('@VER_STR@', $ver)
+          Set-Content -Path 'build\awen.rc' -Value $rcText -Encoding Ascii
+
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $vsInstall = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          $vcvars = Join-Path $vsInstall 'VC\Auxiliary\Build\vcvars64.bat'
+          & cmd.exe /c "call `"$vcvars`" >nul && rc /nologo /fo build\awen.res build\awen.rc"
+          if (-not (Test-Path 'build\awen.res')) { throw 'build\awen.res was not created' }
+
+          "PACKAGE_VERSION=$ver" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Build Awen desktop (Windows x64)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $lock = Get-Content -Path awen.lock -Raw | ConvertFrom-Json
+          $odinExe = (Resolve-Path ".tools\odin-$($lock.odin.version)\odin.exe").Path
+          $dagdaDir = (Resolve-Path ".tools\dagda-$($lock.dagda.version)").Path
+          $env:LIB = "C:\vcpkg\installed\x64-windows\lib;$env:LIB"
+
+          & $odinExe build apps/desktop `
+            "-collection:awen=packages" `
+            "-collection:dagda=$dagdaDir" `
+            -o:speed `
+            -subsystem:windows `
+            -define:DAGDA_DRIVER=false `
+            "-resource:build/awen.res" `
+            "-out:build/awen-desktop.exe"
+
+          if (-not (Test-Path 'build/awen-desktop.exe')) { throw 'build/awen-desktop.exe was not built' }
+          Get-Item 'build/awen-desktop.exe' | Format-Table Name, Length
+
+      - name: Package with Dagda Windows installer (--installer dagda)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $lock = Get-Content -Path awen.lock -Raw | ConvertFrom-Json
+          $dagdaDir = (Resolve-Path ".tools\dagda-$($lock.dagda.version)").Path
+          $env:LIB = "C:\vcpkg\installed\x64-windows\lib;$env:LIB"
+
+          python (Join-Path $dagdaDir 'scripts\dagda-package.py') windows `
+            --installer dagda `
+            --manifest apps/desktop/package.json `
+            --binary build/awen-desktop.exe `
+            --dll-dir C:\vcpkg\installed\x64-windows\bin `
+            --out dist/windows-dagda `
+            --version $env:PACKAGE_VERSION `
+            --require-installer
+
+          Get-ChildItem dist/windows-dagda -File | Format-Table Name, Length
+
+      - name: Smoke-test silent install and uninstall
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $setup = (Get-ChildItem dist/windows-dagda/*-windows-x64-setup.exe | Select-Object -First 1).FullName
+          $installDir = Join-Path $env:RUNNER_TEMP 'awen-smoke-install'
+          $logFile = Join-Path $env:RUNNER_TEMP 'awen-install.log'
+
+          $proc = Start-Process -FilePath $setup -ArgumentList @('--silent', '--dir', $installDir, '--log', $logFile) -Wait -PassThru
+          if ($proc.ExitCode -ne 0) {
+            if (Test-Path $logFile) { Get-Content $logFile }
+            throw "Installer exited with code $($proc.ExitCode)"
+          }
+          if (-not (Test-Path (Join-Path $installDir 'awen-desktop.exe'))) {
+            throw 'awen-desktop.exe missing after silent install'
+          }
+          if (-not (Test-Path (Join-Path $installDir 'uninstall.exe'))) {
+            throw 'uninstall.exe missing after silent install'
+          }
+          Write-Host "Installed files:"
+          Get-ChildItem $installDir | Format-Table Name, Length
+
+          $uproc = Start-Process -FilePath (Join-Path $installDir 'uninstall.exe') -ArgumentList @('--silent') -Wait -PassThru
+          if ($uproc.ExitCode -ne 0) {
+            throw "Uninstaller exited with code $($uproc.ExitCode)"
+          }
+          if (Test-Path (Join-Path $installDir 'awen-desktop.exe')) {
+            throw 'awen-desktop.exe still present after uninstall'
+          }
+          Write-Host "Silent install + uninstall smoke test passed!"
+
+      - name: Upload Windows Dagda installer artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: awen-desktop-windows-x64-${{ env.PACKAGE_VERSION }}
+          if-no-files-found: error
+          path: |
+            dist/windows-dagda/*-windows-x64-setup.exe
+            dist/windows-dagda/*-windows-x64.zip
+            dist/windows-dagda/staging/awen-desktop-*-windows-x64/THIRD-PARTY.txt

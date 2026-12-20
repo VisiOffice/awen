@@ -110,20 +110,21 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             libsdl3-dev libfreetype-dev libcurl4-openssl-dev fonts-liberation fonts-noto-color-emoji \
             ca-certificates curl tar python3 clang lld
-      - name: Install pinned Odin compiler and Dagda v0.19.0
+      - name: Install pinned Odin compiler and Dagda
         run: |
           bash scripts/setup-odin.sh
           bash scripts/setup-dagda.sh
       - name: Build desktop client (dev and driver-free release)
         run: |
+          DAGDA_VER="$(python3 -c 'import json; print(json.load(open("awen.lock"))["dagda"]["version"])')"
           mkdir -p build
           ./scripts/odin.sh build apps/desktop \
             -collection:awen=packages \
-            -collection:dagda=.tools/dagda-v0.19.0 \
+            -collection:dagda=".tools/dagda-${DAGDA_VER}" \
             -out:build/awen-desktop
           ./scripts/odin.sh build apps/desktop \
             -collection:awen=packages \
-            -collection:dagda=.tools/dagda-v0.19.0 \
+            -collection:dagda=".tools/dagda-${DAGDA_VER}" \
             -define:DAGDA_DRIVER=false \
             -o:speed \
             -out:build/awen-desktop-release
