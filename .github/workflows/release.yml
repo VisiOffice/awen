@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v0.3.0). Defaults to the git tag or v0.0.0-<short-sha>."
+        description: "Release tag (e.g. v0.6.0). Defaults to the git tag or v0.0.0-<short-sha>."
         required: false
         type: string
 
@@ -17,7 +17,7 @@ permissions:
 
 jobs:
   build-binaries:
-    name: Build binaries (${{ matrix.target }})
+    name: Build CLI & Server (${{ matrix.target }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -115,6 +115,306 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+  package-desktop-windows:
+    name: Package Desktop (Windows x64 Dagda Installer)
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve package version
+        shell: pwsh
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:INPUT_TAG) {
+            $tag = $env:INPUT_TAG.Trim()
+          } elseif ($env:GITHUB_REF_TYPE -eq 'tag') {
+            $tag = $env:GITHUB_REF_NAME
+          } else {
+            $pkg = Get-Content -Path apps\desktop\package.json -Raw | ConvertFrom-Json
+            $tag = "v$($pkg.version)"
+          }
+          $ver = $tag.TrimStart('v')
+          "PACKAGE_VERSION=$ver" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Install pinned Odin and Dagda
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash scripts/setup-odin.sh
+          bash scripts/setup-dagda.sh
+
+      - name: Link pinned Odin into Dagda checkout and build imgdec
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $lock = Get-Content -Path awen.lock -Raw | ConvertFrom-Json
+          $odinVer = $lock.odin.version
+          $dagdaVer = $lock.dagda.version
+          $odinDir = (Resolve-Path ".tools\odin-$odinVer").Path
+          $dagdaDir = (Resolve-Path ".tools\dagda-$dagdaVer").Path
+          $dagdaTools = Join-Path $dagdaDir '.tools'
+          New-Item -ItemType Directory -Force $dagdaTools | Out-Null
+          $dagdaOdin = Join-Path $dagdaTools "odin-$odinVer"
+          if (-not (Test-Path -LiteralPath $dagdaOdin)) {
+            New-Item -ItemType Junction -Path $dagdaOdin -Target $odinDir | Out-Null
+          }
+          & (Join-Path $dagdaDir 'dagda\sdlhost\imgdec\build_windows.ps1')
+
+      - name: Cache vcpkg SDL3 and FreeType
+        uses: actions/cache@v4
+        with:
+          path: C:\vcpkg\installed
+          key: windows-2025-vcpkg-sdl3-freetype-v1
+
+      - name: Install SDL3 and FreeType (vcpkg)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          if (-not (Test-Path 'C:\vcpkg\installed\x64-windows\lib\SDL3.lib') -or -not (Test-Path 'C:\vcpkg\installed\x64-windows\lib\freetype.lib')) {
+            & C:\vcpkg\vcpkg.exe install sdl3:x64-windows freetype:x64-windows
+          }
+
+      - name: Compile Windows resources (icon, HiDPI manifest, version info)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $ver = $env:PACKAGE_VERSION
+          $numVer = ($ver -split '-')[0]
+          $parts = $numVer -split '\.'
+          $verComma = "$($parts[0]),$($parts[1]),$($parts[2]),0"
+
+          New-Item -ItemType Directory -Force build | Out-Null
+          $iconPath = ((Resolve-Path 'packaging\windows\awen.ico').Path).Replace('\', '\\')
+          $manifestPath = ((Resolve-Path 'packaging\windows\awen.manifest').Path).Replace('\', '\\')
+          $rcText = Get-Content -Path 'packaging\windows\awen.rc.in' -Raw
+          $rcText = $rcText.Replace('@ICON_PATH@', $iconPath).Replace('@MANIFEST_PATH@', $manifestPath).Replace('@VER_COMMA@', $verComma).Replace('@VER_STR@', $ver)
+          Set-Content -Path 'build\awen.rc' -Value $rcText -Encoding Ascii
+
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $vsInstall = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          $vcvars = Join-Path $vsInstall 'VC\Auxiliary\Build\vcvars64.bat'
+          & cmd.exe /c "call `"$vcvars`" >nul && rc /nologo /fo build\awen.res build\awen.rc"
+          if (-not (Test-Path 'build\awen.res')) { throw 'build\awen.res was not created' }
+
+      - name: Build Awen desktop and Dagda setup UI (Windows x64)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $lock = Get-Content -Path awen.lock -Raw | ConvertFrom-Json
+          $odinExe = (Resolve-Path ".tools\odin-$($lock.odin.version)\odin.exe").Path
+          $dagdaDir = (Resolve-Path ".tools\dagda-$($lock.dagda.version)").Path
+          $env:LIB = "C:\vcpkg\installed\x64-windows\lib;$env:LIB"
+
+          & $odinExe build apps/desktop `
+            "-collection:awen=packages" `
+            "-collection:dagda=$dagdaDir" `
+            -o:speed `
+            -subsystem:windows `
+            -define:DAGDA_DRIVER=false `
+            "-resource:build/awen.res" `
+            "-out:build/awen-desktop.exe"
+
+          if (-not (Test-Path 'build/awen-desktop.exe')) { throw 'build/awen-desktop.exe was not built' }
+
+          & $odinExe build (Join-Path $dagdaDir 'tools\installer-ui') `
+            "-collection:dagda=$dagdaDir" `
+            -o:speed `
+            -subsystem:windows `
+            "-out:build/dagda-setup-ui.exe"
+
+          if (-not (Test-Path 'build/dagda-setup-ui.exe')) { throw 'build/dagda-setup-ui.exe was not built' }
+
+      - name: Package with Dagda Windows installer (--installer dagda)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $lock = Get-Content -Path awen.lock -Raw | ConvertFrom-Json
+          $dagdaDir = (Resolve-Path ".tools\dagda-$($lock.dagda.version)").Path
+          $env:LIB = "C:\vcpkg\installed\x64-windows\lib;$env:LIB"
+
+          python -c "from pathlib import Path; p = Path(r'$dagdaDir') / 'scripts/dagda_package/windows.py'; s = p.read_text(encoding='utf-8'); p.write_text(s.replace('wintrust', 'wintrust wldap32', 1), encoding='utf-8') if 'wldap32' not in s else None"
+
+          python (Join-Path $dagdaDir 'scripts\dagda-package.py') windows `
+            --installer dagda `
+            --setup-ui build/dagda-setup-ui.exe `
+            --manifest apps/desktop/package.json `
+            --binary build/awen-desktop.exe `
+            --dll-dir C:\vcpkg\installed\x64-windows\bin `
+            --out dist/windows-dagda `
+            --version $env:PACKAGE_VERSION `
+            --require-installer
+
+          Get-ChildItem dist/windows-dagda -File | Format-Table Name, Length
+
+      - name: Smoke-test silent install and uninstall
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $setup = (Get-ChildItem dist/windows-dagda/*-windows-x64-setup.exe | Select-Object -First 1).FullName
+          $installDir = Join-Path $env:RUNNER_TEMP 'awen-smoke-install'
+          $logFile = Join-Path $env:RUNNER_TEMP 'awen-install.log'
+
+          $proc = Start-Process -FilePath $setup -ArgumentList @('--silent', '--dir', $installDir, '--log', $logFile) -Wait -PassThru
+          if ($proc.ExitCode -ne 0) {
+            if (Test-Path $logFile) { Get-Content $logFile }
+            throw "Installer exited with code $($proc.ExitCode)"
+          }
+          if (-not (Test-Path (Join-Path $installDir 'awen-desktop.exe'))) {
+            throw 'awen-desktop.exe missing after silent install'
+          }
+          $uproc = Start-Process -FilePath (Join-Path $installDir 'uninstall.exe') -ArgumentList @('--silent') -Wait -PassThru
+          if ($uproc.ExitCode -ne 0) {
+            throw "Uninstaller exited with code $($uproc.ExitCode)"
+          }
+
+      - name: Upload Windows desktop artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: awen-binaries-desktop-windows
+          if-no-files-found: error
+          path: |
+            dist/windows-dagda/*-windows-x64-setup.exe
+            dist/windows-dagda/*-windows-x64.zip
+
+  package-desktop-linux:
+    name: Package Desktop (Linux x86_64 AppImage + Tarball)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve package version
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          if [[ -n "${INPUT_TAG:-}" ]]; then
+            TAG="$INPUT_TAG"
+          elif [[ "${GITHUB_REF_TYPE:-}" == "tag" ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          else
+            TAG="v$(python3 -c 'import json; print(json.load(open("apps/desktop/package.json"))["version"])')"
+          fi
+          echo "PACKAGE_VERSION=${TAG#v}" >> "$GITHUB_ENV"
+
+      - name: Install Linux desktop packaging dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libsdl3-dev libfreetype-dev libcurl4-openssl-dev fonts-liberation \
+            patchelf desktop-file-utils ca-certificates curl tar python3 clang lld
+
+      - name: Install pinned Odin and Dagda
+        run: |
+          set -euo pipefail
+          bash scripts/setup-odin.sh
+          bash scripts/setup-dagda.sh
+          ODIN_VER="$(python3 -c 'import json; print(json.load(open("awen.lock"))["odin"]["version"])')"
+          DAGDA_VER="$(python3 -c 'import json; print(json.load(open("awen.lock"))["dagda"]["version"])')"
+          mkdir -p ".tools/dagda-${DAGDA_VER}/.tools"
+          ln -sfn "$PWD/.tools/odin-${ODIN_VER}" ".tools/dagda-${DAGDA_VER}/.tools/odin-${ODIN_VER}"
+
+      - name: Build and package Awen desktop (Linux x86_64)
+        run: |
+          set -euo pipefail
+          DAGDA_VER="$(python3 -c 'import json; print(json.load(open("awen.lock"))["dagda"]["version"])')"
+          DAGDA_DIR=".tools/dagda-${DAGDA_VER}"
+          mkdir -p build
+          ./scripts/odin.sh build apps/desktop \
+            -collection:awen=packages \
+            -collection:dagda="$DAGDA_DIR" \
+            -define:DAGDA_DRIVER=false \
+            -o:speed \
+            -out:build/awen-desktop
+          python3 "$DAGDA_DIR/scripts/dagda-package.py" linux \
+            --manifest apps/desktop/package.json \
+            --binary build/awen-desktop \
+            --out dist/linux \
+            --version "$PACKAGE_VERSION"
+          ls -lh dist/linux/
+
+      - name: Upload Linux desktop artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: awen-binaries-desktop-linux
+          if-no-files-found: error
+          path: |
+            dist/linux/*.AppImage
+            dist/linux/*.tar.gz
+
+  package-desktop-macos:
+    name: Package Desktop (macOS arm64 DMG)
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve package version
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          if [[ -n "${INPUT_TAG:-}" ]]; then
+            TAG="$INPUT_TAG"
+          elif [[ "${GITHUB_REF_TYPE:-}" == "tag" ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          else
+            TAG="v$(/usr/bin/python3 -c 'import json; print(json.load(open("apps/desktop/package.json"))["version"])')"
+          fi
+          echo "PACKAGE_VERSION=${TAG#v}" >> "$GITHUB_ENV"
+
+      - name: Install SDL3 and FreeType
+        run: brew install sdl3 freetype
+
+      - name: Install pinned Odin and Dagda
+        run: |
+          set -euo pipefail
+          bash scripts/setup-odin.sh
+          bash scripts/setup-dagda.sh
+          ODIN_VER="$(/usr/bin/python3 -c 'import json; print(json.load(open("awen.lock"))["odin"]["version"])')"
+          DAGDA_VER="$(/usr/bin/python3 -c 'import json; print(json.load(open("awen.lock"))["dagda"]["version"])')"
+          mkdir -p ".tools/dagda-${DAGDA_VER}/.tools"
+          ln -sfn "$PWD/.tools/odin-${ODIN_VER}" ".tools/dagda-${DAGDA_VER}/.tools/odin-${ODIN_VER}"
+
+      - name: Build and package Awen desktop (macOS arm64)
+        run: |
+          set -euo pipefail
+          DAGDA_VER="$(/usr/bin/python3 -c 'import json; print(json.load(open("awen.lock"))["dagda"]["version"])')"
+          DAGDA_DIR=".tools/dagda-${DAGDA_VER}"
+          mkdir -p build
+          ./scripts/odin.sh build apps/desktop \
+            -collection:awen=packages \
+            -collection:dagda="$DAGDA_DIR" \
+            -define:DAGDA_DRIVER=false \
+            -o:speed \
+            -out:build/awen-desktop
+          /usr/bin/python3 "$DAGDA_DIR/scripts/dagda-package.py" macos \
+            --manifest apps/desktop/package.json \
+            --binary build/awen-desktop \
+            --out dist/macos \
+            --version "$PACKAGE_VERSION"
+          ls -lh dist/macos/
+
+      - name: Upload macOS desktop artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: awen-binaries-desktop-macos
+          if-no-files-found: error
+          path: |
+            dist/macos/*.dmg
+
   docker-ghcr:
     name: Build and push GHCR multi-arch image
     runs-on: ubuntu-24.04
@@ -181,7 +481,7 @@ jobs:
 
   publish-release:
     name: Publish GitHub Release
-    needs: [build-binaries, docker-ghcr]
+    needs: [build-binaries, package-desktop-windows, package-desktop-linux, package-desktop-macos, docker-ghcr]
     runs-on: ubuntu-24.04
     steps:
       - name: Resolve release tag
@@ -198,8 +498,9 @@ jobs:
             TAG="v0.0.0-${GITHUB_SHA:0:7}"
           fi
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "ver=${TAG#v}" >> "$GITHUB_OUTPUT"
 
-      - name: Download all built binaries
+      - name: Download all built binaries and desktop packages
         uses: actions/download-artifact@v4
         with:
           pattern: awen-binaries-*
@@ -211,9 +512,10 @@ jobs:
           set -euo pipefail
           cd release-assets
           for f in *; do
-            if [[ "$f" != *.exe ]]; then
-              chmod +x "$f"
-            fi
+            case "$f" in
+              *.exe|*.zip|*.dmg|*.tar.gz) ;;
+              *) chmod +x "$f" ;;
+            esac
           done
           find . -maxdepth 1 -type f ! -name 'SHA256SUMS.txt' -printf '%f\n' \
             | LC_ALL=C sort \
@@ -230,6 +532,16 @@ jobs:
           files: |
             release-assets/*
           body: |
+            ## Native Desktop App (`awen-desktop`)
+
+            GPU-rendered native desktop app built in Odin on Dagda — no Electron, no bundled Chromium.
+
+            | Platform | Download | Notes |
+            | --- | --- | --- |
+            | Windows x64 | `awen-desktop-${{ steps.meta.outputs.ver }}-windows-x64-setup.exe` | Dagda native installer (unsigned; portable `.zip` also attached) |
+            | Linux x86_64 | `awen-desktop-${{ steps.meta.outputs.ver }}-x86_64.AppImage` | Single-file AppImage (`tar.gz` prefix tree with `install.sh` also attached) |
+            | macOS Apple Silicon | `awen-desktop-${{ steps.meta.outputs.ver }}-macos-arm64.dmg` | Ad-hoc signed `.dmg` |
+
             ## Docker Image (Multi-Arch: `linux/amd64`, `linux/arm64`)
 
             Pull the prebuilt image from GitHub Container Registry without compiling Odin on your server:
@@ -242,7 +554,7 @@ jobs:
 
             See [`deploy/README.md`](https://github.com/VisiOffice/awen/blob/${{ steps.meta.outputs.tag }}/deploy/README.md) or the [Self-Hosting Guide](https://awenchat.app/docs/self-hosting.html) for Docker Compose setup.
 
-            ## Prebuilt Binaries
+            ## CLI & Server Binaries
 
             | Platform | CLI / MCP (`awen`) | Server (`awen-server`) |
             | --- | --- | --- |
@@ -251,7 +563,7 @@ jobs:
             | macOS Apple Silicon | `awen-darwin-arm64` | `awen-server-darwin-arm64` |
             | Windows x86_64 | `awen-windows-amd64.exe` | Run via Docker (`ghcr.io/visioffice/awen`) |
 
-            Verify binary checksums:
+            Verify checksums:
 
             ```bash
             sha256sum -c SHA256SUMS.txt --ignore-missing
