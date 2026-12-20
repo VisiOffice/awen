@@ -89,58 +89,17 @@ struct ProfileMenuButton: View {
     // MARK: Avatar
 
     private var avatar: some View {
-        ZStack(alignment: .bottomTrailing) {
-            Group {
-                if let urlString = store.me?.avatarUrl, let url = URL(string: urlString), url.scheme != nil {
-                    AsyncImage(url: url) { image in
-                        image.resizable().scaledToFill()
-                    } placeholder: {
-                        initialAvatar
-                    }
-                } else {
-                    initialAvatar
-                }
-            }
-            .frame(width: 30, height: 30)
-            .clipShape(Circle())
-
-            presenceBadge
-                .offset(x: 2, y: 2)
-        }
+        ActorAvatarView(
+            name: displayName,
+            avatarUrl: store.me?.avatarUrl,
+            isAgent: store.me?.isAgent == true,
+            size: 30,
+            showPresence: true,
+            isOnline: true,
+            isDnd: store.isDndActive,
+            presenceBorderColor: AwenTheme.bgMain
+        )
         .frame(width: 34, height: 34)
-    }
-
-    private var initialAvatar: some View {
-        Circle()
-            .fill(
-                LinearGradient(
-                    colors: [Color(red: 0.39, green: 0.40, blue: 0.95), Color(red: 0.22, green: 0.74, blue: 0.97)],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                )
-            )
-            .overlay(
-                Text(String(displayName.prefix(1)).uppercased())
-                    .font(.subheadline.bold())
-                    .foregroundStyle(.white)
-            )
-    }
-
-    @ViewBuilder
-    private var presenceBadge: some View {
-        if store.isDndActive {
-            Image(systemName: "moon.fill")
-                .font(.system(size: 8, weight: .bold))
-                .foregroundStyle(.white)
-                .frame(width: 13, height: 13)
-                .background(Color.orange, in: Circle())
-                .overlay(Circle().strokeBorder(Color.black, lineWidth: 1.5))
-        } else {
-            Circle()
-                .fill(Color.green)
-                .frame(width: 11, height: 11)
-                .overlay(Circle().strokeBorder(Color.black, lineWidth: 1.5))
-        }
     }
 
     // MARK: Text

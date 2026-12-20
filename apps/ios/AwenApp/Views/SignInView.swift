@@ -8,29 +8,20 @@ struct SignInView: View {
     var body: some View {
         @Bindable var store = store
         ZStack {
-            Color(red: 0.047, green: 0.051, blue: 0.067).ignoresSafeArea()
+            AwenTheme.bgMain.ignoresSafeArea()
 
-            VStack(spacing: 22) {
+            VStack(spacing: 24) {
                 Spacer()
 
-                VStack(spacing: 10) {
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .fill(
-                            LinearGradient(
-                                colors: [Color(red: 0.39, green: 0.40, blue: 0.95), Color(red: 0.22, green: 0.74, blue: 0.97)],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            )
-                        )
-                        .frame(width: 56, height: 56)
-                        .overlay(Text("A").font(.title.bold()).foregroundStyle(.white))
+                VStack(spacing: 12) {
+                    AwenLogoView(size: 64, showTile: true, animated: store.isBusy)
 
                     Text("Awen")
                         .font(.largeTitle.bold())
-                        .foregroundStyle(.white)
+                        .foregroundStyle(AwenTheme.textPrimary)
                     Text("Real-time team chat, AI agents, and live Syncs.")
                         .font(.subheadline)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(AwenTheme.textSecondary)
                         .multilineTextAlignment(.center)
                 }
 
@@ -41,13 +32,18 @@ struct SignInView: View {
                         .keyboardType(.URL)
                         #endif
                         .autocorrectionDisabled()
+                        .foregroundStyle(AwenTheme.textPrimary)
                         .padding(12)
-                        .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 10))
+                        .background(AwenTheme.bgComposer, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .strokeBorder(AwenTheme.border, lineWidth: 1)
+                        )
 
                     if let err = store.errorMessage {
                         Text(err)
                             .font(.caption)
-                            .foregroundStyle(.red)
+                            .foregroundStyle(AwenTheme.danger)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
 
@@ -55,7 +51,7 @@ struct SignInView: View {
                         Button {
                             Task { await store.startOIDCSignIn() }
                         } label: {
-                            HStack {
+                            HStack(spacing: 8) {
                                 if store.isBusy { ProgressView().tint(.white) }
                                 Text(store.isBusy ? "Signing in..." : "Sign in with VisiOffice")
                                     .fontWeight(.semibold)
@@ -64,7 +60,7 @@ struct SignInView: View {
                             .padding(.vertical, 13)
                         }
                         .buttonStyle(.borderedProminent)
-                        .tint(Color(red: 0.39, green: 0.40, blue: 0.95))
+                        .tint(AwenTheme.accent)
                         .disabled(store.isBusy)
                     } else {
                         SecureField("Bearer Token (awen_tok_... / awen_dev_...)", text: $manualToken)
@@ -72,8 +68,13 @@ struct SignInView: View {
                             .textInputAutocapitalization(.never)
                             #endif
                             .autocorrectionDisabled()
+                            .foregroundStyle(AwenTheme.textPrimary)
                             .padding(12)
-                            .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 10))
+                            .background(AwenTheme.bgComposer, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .strokeBorder(AwenTheme.border, lineWidth: 1)
+                            )
 
                         Button {
                             Task { await store.signInWithToken(token: manualToken) }
@@ -84,6 +85,7 @@ struct SignInView: View {
                                 .padding(.vertical, 13)
                         }
                         .buttonStyle(.borderedProminent)
+                        .tint(AwenTheme.accent)
                         .disabled(store.isBusy || manualToken.isEmpty)
                     }
 
@@ -91,11 +93,15 @@ struct SignInView: View {
                         showTokenMode.toggle()
                     }
                     .font(.footnote)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(AwenTheme.textSecondary)
                     .padding(.top, 4)
                 }
                 .padding(20)
-                .background(Color.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 16))
+                .background(AwenTheme.bgSurface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .strokeBorder(AwenTheme.border, lineWidth: 1)
+                )
                 .padding(.horizontal, 20)
 
                 Spacer()

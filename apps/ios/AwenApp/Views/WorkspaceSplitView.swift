@@ -79,6 +79,9 @@ struct WorkspaceSheets: ViewModifier {
         .sheet(item: $bindableStore.inspectedAgent) { agent in
             AgentProfileSheetView(agent: agent)
         }
+        .sheet(item: $bindableStore.inspectedMember) { member in
+            MemberProfileSheetView(member: member)
+        }
         #if os(iOS)
         .fullScreenCover(item: $bindableStore.lightboxAttachment) { att in
             ImageLightboxView(attachment: att)
@@ -328,19 +331,53 @@ struct SidebarList: View {
                 if !humans.isEmpty {
                     Section("People") {
                         ForEach(humans) { person in
-                            Button {
-                                Task { await store.openDM(with: person) }
-                            } label: {
-                                actorRow(person)
+                            HStack(spacing: 8) {
+                                Button {
+                                    if person.id == store.me?.id {
+                                        store.inspectActor(person)
+                                    } else {
+                                        Task { await store.openDM(with: person) }
+                                    }
+                                } label: {
+                                    actorRow(person)
+                                }
+                                Button {
+                                    store.inspectActor(person)
+                                } label: {
+                                    Image(systemName: "info.circle")
+                                        .font(.subheadline)
+                                        .foregroundStyle(AwenTheme.textMuted)
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("View \(person.displayName) profile")
+                            }
+                            .contextMenu {
+                                Button {
+                                    store.inspectActor(person)
+                                } label: {
+                                    Label("View Profile", systemImage: "person.crop.circle")
+                                }
+                                if person.id != store.me?.id {
+                                    Button {
+                                        Task { await store.openDM(with: person) }
+                                    } label: {
+                                        Label("Message", systemImage: "bubble.left")
+                                    }
+                                }
                             }
                         }
                     }
                 }
             }
         }
+        .scrollContentBackground(.hidden)
+        .background(AwenTheme.bgMain.ignoresSafeArea())
         // List buttons otherwise take the accent color, so every row looks like a link.
-        .tint(.primary)
+        .tint(AwenTheme.textPrimary)
         .navigationTitle(title)
+        #if os(iOS)
+        .toolbarBackground(AwenTheme.bgMain, for: .navigationBar)
+        #endif
         .toolbar {
             #if os(iOS)
             ToolbarItemGroup(placement: .topBarTrailing) {
@@ -392,19 +429,19 @@ struct SidebarList: View {
     @ViewBuilder
     private func actorRow(_ actor: Actor) -> some View {
         let online = store.isActorOnline(actor.id)
-        HStack(spacing: 8) {
-            ZStack(alignment: .bottomTrailing) {
-                Image(systemName: actor.isAgent ? "cpu" : "person.circle.fill")
-                    .font(.body)
-                    .foregroundStyle(actor.isAgent ? .cyan : .secondary)
-                Circle()
-                    .fill(online ? Color.green : Color.gray.opacity(0.45))
-                    .frame(width: 8, height: 8)
-                    .overlay(Circle().stroke(Color.black.opacity(0.6), lineWidth: 1))
-                    .offset(x: 2, y: 2)
-            }
+        HStack(spacing: 10) {
+            ActorAvatarView(
+                name: actor.displayName,
+                avatarUrl: actor.avatarUrl,
+                isAgent: actor.isAgent,
+                size: 26,
+                showPresence: true,
+                isOnline: online,
+                isDnd: actor.isDndActive(),
+                presenceBorderColor: AwenTheme.bgMain
+            )
             Text(actor.displayName)
-                .foregroundStyle(.primary)
+                .foregroundStyle(AwenTheme.textPrimary)
                 .lineLimit(1)
             if actor.isAgent {
                 if store.isAgentPaused(actor.id) {
@@ -412,7 +449,7 @@ struct SidebarList: View {
                 } else if store.isAgentWorking(actor.id) {
                     Text("Working")
                         .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.green)
+                        .foregroundStyle(AwenTheme.onlineGreen)
                 }
             }
             if let emoji = actor.statusEmoji, !emoji.isEmpty {
@@ -423,11 +460,11 @@ struct SidebarList: View {
             if actor.isDndActive() {
                 Image(systemName: "moon.zzz.fill")
                     .font(.caption2)
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(AwenTheme.amber)
             }
             Text("@\(actor.handle)")
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(AwenTheme.textMuted)
                 .lineLimit(1)
         }
     }
@@ -454,30 +491,37 @@ struct ChannelRow: View {
         Button {
             Task { await store.selectChannel(ch.id) }
         } label: {
-            HStack(spacing: 8) {
+            HStack(spacing: 10) {
                 if ch.isDM {
                     if let peer = dmPeer {
-                        Circle()
-                            .fill(store.isActorOnline(peer.id) ? Color.green : Color.gray.opacity(0.45))
-                            .frame(width: 8, height: 8)
+                        ActorAvatarView(
+                            name: peer.displayName,
+                            avatarUrl: peer.avatarUrl,
+                            isAgent: peer.isAgent,
+                            size: 24,
+                            showPresence: true,
+                            isOnline: store.isActorOnline(peer.id),
+                            isDnd: peer.isDndActive(),
+                            presenceBorderColor: AwenTheme.bgMain
+                        )
                     } else {
                         Image(systemName: ch.isGroupDM ? "person.2" : "bubble.left")
                             .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(AwenTheme.textSecondary)
+                            .frame(width: 24)
                     }
                 } else {
                     Image(systemName: ch.isPrivate ? "lock" : "number")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(unread > 0 ? AwenTheme.textPrimary : AwenTheme.textMuted)
+                        .frame(width: 18)
                 }
 
                 Text(ch.name)
                     .fontWeight(isSelected || unread > 0 ? .semibold : .regular)
-                    // Unread reads as bright + bold; everything else slightly dimmed,
-                    // so unread channels stand out when scanning.
                     .foregroundStyle(
-                        notifLevel == .muted ? AnyShapeStyle(.tertiary)
-                            : (unread > 0 ? AnyShapeStyle(.primary) : AnyShapeStyle(Color.primary.opacity(0.75)))
+                        notifLevel == .muted ? AwenTheme.textMuted
+                            : (unread > 0 || isSelected ? AwenTheme.textPrimary : AwenTheme.textSecondary)
                     )
                     .lineLimit(1)
 
@@ -491,25 +535,25 @@ struct ChannelRow: View {
                 if notifLevel == .muted {
                     Image(systemName: "bell.slash")
                         .font(.caption2)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(AwenTheme.textMuted)
                 } else if notifLevel == .mentions {
                     Image(systemName: "bell.badge")
                         .font(.caption2)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(AwenTheme.textSecondary)
                 }
 
                 if hasJam {
                     Image(systemName: "waveform")
                         .font(.caption)
-                        .foregroundStyle(.green)
+                        .foregroundStyle(AwenTheme.onlineGreen)
                 }
 
                 if unread > 0 {
-                    CountBadge(count: unread, tint: notifLevel == .muted ? .gray : .indigo)
+                    CountBadge(count: unread, tint: notifLevel == .muted ? AwenTheme.textMuted : AwenTheme.accent)
                 }
             }
         }
-        .listRowBackground(isSelected ? Color.indigo.opacity(0.18) : nil)
+        .listRowBackground(isSelected ? AwenTheme.bgActive : Color.clear)
         .contextMenu {
             Button {
                 Task { await store.toggleStar(channelId: ch.id) }

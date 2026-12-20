@@ -9,6 +9,10 @@ struct ThreadSheetView: View {
     @State private var draft = ""
     @State private var alsoSendToChannel = false
     @State private var inspectedAgent: Actor?
+    @State private var inspectedMember: Actor?
+
+    private let avatarSize: CGFloat = 32
+    private let avatarSpacing: CGFloat = 10
 
     private var replies: [Message] {
         store.threadRepliesByRoot[root.id] ?? []
@@ -35,22 +39,51 @@ struct ThreadSheetView: View {
         return ch.isDM ? ch.name : "#\(ch.name)"
     }
 
+    private func inspectThreadActor(_ actor: Actor) {
+        if actor.isAgent {
+            inspectedAgent = actor
+        } else {
+            inspectedMember = actor
+        }
+    }
+
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                List {
-                    Section("Thread") {
-                        threadMessageRow(root, isRoot: true)
-                    }
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        threadMessageRow(root, isRoot: true, isGrouped: false)
+                            .padding(.bottom, 10)
 
-                    Section("Replies (\(replies.count))") {
-                        ForEach(replies) { reply in
-                            threadMessageRow(reply, isRoot: false)
+                        HStack(spacing: 10) {
+                            Text("\(replies.count) \(replies.count == 1 ? "reply" : "replies")")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(AwenTheme.textSecondary)
+                            Rectangle()
+                                .fill(AwenTheme.border)
+                                .frame(height: 1)
                         }
-                    }
+                        .padding(.vertical, 8)
 
-                    if !pendingDrafts.isEmpty {
-                        Section("Pending Drafts (\(pendingDrafts.count))") {
+                        ForEach(Array(replies.enumerated()), id: \.element.id) { idx, reply in
+                            let prev = idx > 0 ? replies[idx - 1] : nil
+                            let showDate = idx > 0 && AwenTimelineHelpers.showDateDivider(for: reply, after: prev)
+                            let isGrouped = !showDate && AwenTimelineHelpers.isGroupedContinuation(
+                                reply,
+                                after: prev,
+                                isPinned: false
+                            )
+                            VStack(alignment: .leading, spacing: 0) {
+                                if showDate {
+                                    TimelineDateDividerView(
+                                        label: AwenTimelineHelpers.formatDateDivider(reply.createdAt)
+                                    )
+                                }
+                                threadMessageRow(reply, isRoot: false, isGrouped: isGrouped)
+                            }
+                        }
+
+                        if !pendingDrafts.isEmpty {
                             ForEach(pendingDrafts) { pending in
                                 AgentDraftCardView(
                                     draft: pending,
@@ -59,15 +92,11 @@ struct ThreadSheetView: View {
                                         inspectedAgent = agent
                                     }
                                 )
-                                .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
-                                .listRowBackground(Color.clear)
-                                .listRowSeparator(.hidden)
+                                .padding(.top, 10)
                             }
                         }
-                    }
 
-                    if !pendingSuggestions.isEmpty || !acceptedSuggestions.isEmpty {
-                        Section("Suggestions") {
+                        if !pendingSuggestions.isEmpty || !acceptedSuggestions.isEmpty {
                             ForEach(pendingSuggestions) { suggestion in
                                 AgentSuggestionCardView(
                                     suggestion: suggestion,
@@ -76,9 +105,7 @@ struct ThreadSheetView: View {
                                         inspectedAgent = agent
                                     }
                                 )
-                                .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
-                                .listRowBackground(Color.clear)
-                                .listRowSeparator(.hidden)
+                                .padding(.top, 10)
                             }
                             ForEach(acceptedSuggestions) { notice in
                                 AcceptedSuggestionRowView(
@@ -87,14 +114,13 @@ struct ThreadSheetView: View {
                                         inspectedAgent = agent
                                     }
                                 )
-                                .listRowInsets(EdgeInsets(top: 4, leading: 12, bottom: 4, trailing: 12))
-                                .listRowBackground(Color.clear)
-                                .listRowSeparator(.hidden)
+                                .padding(.top, 6)
                             }
                         }
                     }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 12)
                 }
-                .tint(.primary)
 
                 AgentLiveStatusBar(statuses: threadStatuses)
 
@@ -103,11 +129,18 @@ struct ThreadSheetView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     Toggle("Also send to \(channelDisplayName)", isOn: $alsoSendToChannel)
                         .font(.caption)
+                        .foregroundStyle(AwenTheme.textSecondary)
+                        .tint(AwenTheme.accent)
 
-                    HStack {
-                        TextField("Reply...", text: $draft)
-                            .textFieldStyle(.roundedBorder)
-                        Button("Send") {
+                    HStack(alignment: .bottom, spacing: 8) {
+                        TextField("Reply…", text: $draft, axis: .vertical)
+                            .lineLimit(1 ... 5)
+                            .foregroundStyle(AwenTheme.textPrimary)
+                            .padding(.vertical, 8)
+                            .padding(.leading, 12)
+
+                        let isEmpty = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        Button {
                             let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
                             guard !text.isEmpty else { return }
                             let broadcast = alsoSendToChannel
@@ -121,15 +154,35 @@ struct ThreadSheetView: View {
                                     alsoSendToChannel: broadcast
                                 )
                             }
+                        } label: {
+                            Image(systemName: "arrow.up.circle.fill")
+                                .font(.system(size: 28))
+                                .foregroundStyle(isEmpty ? AwenTheme.textMuted.opacity(0.6) : AwenTheme.accent)
                         }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .buttonStyle(.plain)
+                        .disabled(isEmpty)
+                        .padding(.trailing, 5)
+                        .padding(.bottom, 4)
                     }
+                    .background(AwenTheme.bgComposer, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 20, style: .continuous)
+                            .strokeBorder(AwenTheme.borderStrong, lineWidth: 1)
+                    )
                 }
-                .padding()
-                .background(.ultraThinMaterial)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .background(AwenTheme.bgMain)
+                .overlay(alignment: .top) {
+                    Rectangle().fill(AwenTheme.border).frame(height: 0.5)
+                }
             }
+            .background(AwenTheme.bgMain.ignoresSafeArea())
             .navigationTitle("Thread")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(AwenTheme.bgMain, for: .navigationBar)
+            #endif
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
             }
@@ -139,47 +192,90 @@ struct ThreadSheetView: View {
             .sheet(item: $inspectedAgent) { agent in
                 AgentProfileSheetView(agent: agent)
             }
+            .sheet(item: $inspectedMember) { member in
+                MemberProfileSheetView(member: member)
+            }
         }
     }
 
     @ViewBuilder
-    private func threadMessageRow(_ message: Message, isRoot: Bool) -> some View {
+    private func threadMessageRow(_ message: Message, isRoot: Bool, isGrouped: Bool) -> some View {
         let author = store.actorsById[message.authorId]
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 6) {
-                if let author, author.isAgent {
-                    Button {
-                        inspectedAgent = author
-                    } label: {
-                        Text(author.displayName)
-                            .font(isRoot ? .subheadline.bold() : .caption.bold())
-                            .foregroundStyle(.primary)
-                    }
-                    .buttonStyle(.plain)
-                    AgentAIBadge()
-                } else {
-                    Text(author?.displayName ?? message.authorId)
-                        .font(isRoot ? .subheadline.bold() : .caption.bold())
+        let displayName = author?.displayName ?? message.authorId
+
+        HStack(alignment: .top, spacing: avatarSpacing) {
+            if isGrouped {
+                Color.clear
+                    .frame(width: avatarSize, height: 1)
+            } else if let author {
+                Button {
+                    inspectThreadActor(author)
+                } label: {
+                    ActorAvatarView(
+                        name: author.displayName,
+                        avatarUrl: author.avatarUrl,
+                        isAgent: author.isAgent,
+                        size: avatarSize,
+                        showPresence: true,
+                        isOnline: store.isActorOnline(author.id),
+                        isDnd: author.isDndActive(),
+                        presenceBorderColor: AwenTheme.bgMain
+                    )
                 }
-                Text(Date(timeIntervalSince1970: TimeInterval(message.createdAt)), style: .time)
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                if message.proactive == true {
-                    ProactiveMessageBadge()
-                }
-                if !isRoot && message.alsoSendToChannel == true {
-                    Text("Also sent to channel")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                }
+                .buttonStyle(.plain)
+            } else {
+                ActorAvatarView(
+                    name: displayName,
+                    isAgent: false,
+                    size: avatarSize,
+                    showPresence: false
+                )
             }
-            Text(.init(message.body))
-                .font(.body)
-                .textSelection(.enabled)
-            if let approval = message.approval {
-                MessageApprovalLabel(approval: approval)
+
+            VStack(alignment: .leading, spacing: 3) {
+                if !isGrouped {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        if let author {
+                            Button {
+                                inspectThreadActor(author)
+                            } label: {
+                                Text(author.displayName)
+                                    .font(isRoot ? .subheadline.bold() : .subheadline.weight(.semibold))
+                                    .foregroundStyle(AwenTheme.textPrimary)
+                            }
+                            .buttonStyle(.plain)
+                        } else {
+                            Text(displayName)
+                                .font(isRoot ? .subheadline.bold() : .subheadline.weight(.semibold))
+                                .foregroundStyle(AwenTheme.textPrimary)
+                        }
+                        if author?.isAgent == true {
+                            AgentAIBadge()
+                        }
+                        Text(Date(timeIntervalSince1970: TimeInterval(message.createdAt)), style: .time)
+                            .font(.caption2)
+                            .foregroundStyle(AwenTheme.textMuted)
+                        if message.proactive == true {
+                            ProactiveMessageBadge()
+                        }
+                        if !isRoot && message.alsoSendToChannel == true {
+                            Text("Also sent to channel")
+                                .font(.caption2)
+                                .foregroundStyle(AwenTheme.textSecondary)
+                        }
+                    }
+                }
+                Text(.init(message.body))
+                    .font(.body)
+                    .foregroundStyle(AwenTheme.textPrimary)
+                    .textSelection(.enabled)
+                if let approval = message.approval {
+                    MessageApprovalLabel(approval: approval)
+                }
             }
         }
+        .padding(.top, isGrouped ? 2 : (isRoot ? 2 : 10))
+        .padding(.bottom, 2)
     }
 }
 

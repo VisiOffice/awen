@@ -12,6 +12,8 @@ struct ChannelTimelineView: View {
     @State private var isNearBottom = true
 
     private let quickEmojis = ["👍", "🚀", "🔥", "👀", "✅"]
+    private let avatarSize: CGFloat = 36
+    private let avatarSpacing: CGFloat = 10
 
     private var visiblePendingDrafts: [AgentDraft] {
         guard let cid = store.activeChannelId else { return [] }
@@ -37,6 +39,13 @@ struct ChannelTimelineView: View {
         )
     }
 
+    private var hasTimelineContent: Bool {
+        !store.activeMessages.isEmpty
+            || !visiblePendingDrafts.isEmpty
+            || !visiblePendingSuggestions.isEmpty
+            || !visibleAcceptedSuggestions.isEmpty
+    }
+
     var body: some View {
         @Bindable var bindableStore = store
         VStack(spacing: 0) {
@@ -44,27 +53,27 @@ struct ChannelTimelineView: View {
                 HStack(spacing: 8) {
                     Text(notice)
                         .font(.footnote)
-                        .foregroundStyle(.primary)
+                        .foregroundStyle(AwenTheme.textPrimary)
                     Spacer()
                     Button {
                         store.statusNotice = nil
                     } label: {
                         Image(systemName: "xmark")
                             .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(AwenTheme.textSecondary)
                     }
                     .buttonStyle(.plain)
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 8)
-                .background(Color.indigo.opacity(0.22))
+                .background(AwenTheme.accentSoft)
             }
 
             if let ch = store.activeChannel, let liveJam = store.activeJamByChannel[ch.id] {
                 HStack {
                     Label("\(liveJam.title) is live", systemImage: "waveform")
                         .font(.footnote.bold())
-                        .foregroundStyle(.green)
+                        .foregroundStyle(AwenTheme.onlineGreen)
                     Spacer()
                     Button("Join Sync") {
                         Task {
@@ -73,154 +82,201 @@ struct ChannelTimelineView: View {
                         }
                     }
                     .buttonStyle(.borderedProminent)
-                    .tint(.green)
+                    .tint(AwenTheme.onlineGreen)
                     .controlSize(.small)
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 8)
-                .background(Color.green.opacity(0.12))
+                .background(AwenTheme.onlineGreen.opacity(0.12))
             }
 
             ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 12) {
-                        if store.hasMoreMessages {
-                            HStack {
-                                Spacer()
-                                Button {
-                                    Task { await store.loadOlderMessages() }
-                                } label: {
-                                    if store.isLoadingOlderMessages {
-                                        ProgressView()
-                                            .controlSize(.small)
-                                    } else {
-                                        Label("Load older messages", systemImage: "arrow.up.circle")
-                                            .font(.caption.bold())
+                ZStack(alignment: .bottom) {
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 0) {
+                            if store.hasMoreMessages {
+                                HStack {
+                                    Spacer()
+                                    Button {
+                                        Task { await store.loadOlderMessages() }
+                                    } label: {
+                                        if store.isLoadingOlderMessages {
+                                            ProgressView()
+                                                .controlSize(.small)
+                                        } else {
+                                            Label("Load older messages", systemImage: "arrow.up.circle")
+                                                .font(.caption.bold())
+                                        }
                                     }
+                                    .buttonStyle(.bordered)
+                                    .tint(AwenTheme.accent)
+                                    .controlSize(.small)
+                                    .disabled(store.isLoadingOlderMessages)
+                                    Spacer()
                                 }
-                                .buttonStyle(.bordered)
-                                .controlSize(.small)
-                                .disabled(store.isLoadingOlderMessages)
-                                Spacer()
+                                .padding(.bottom, 10)
+                            } else if let ch = store.activeChannel, hasTimelineContent {
+                                ChannelIntroHeaderView(channel: ch)
                             }
-                            .padding(.bottom, 4)
-                        }
 
-                        ForEach(store.activeMessages) { msg in
-                            messageRow(msg)
+                            let messages = store.activeMessages
+                            ForEach(Array(messages.enumerated()), id: \.element.id) { idx, msg in
+                                let prevMsg = idx > 0 ? messages[idx - 1] : nil
+                                let showDate = AwenTimelineHelpers.showDateDivider(for: msg, after: prevMsg)
+                                let isPinned = store.isMessagePinned(msg.id, in: msg.channelId)
+                                let isGrouped = !showDate && AwenTimelineHelpers.isGroupedContinuation(
+                                    msg,
+                                    after: prevMsg,
+                                    isPinned: isPinned
+                                )
+
+                                VStack(alignment: .leading, spacing: 0) {
+                                    if showDate {
+                                        TimelineDateDividerView(
+                                            label: AwenTimelineHelpers.formatDateDivider(msg.createdAt)
+                                        )
+                                    }
+                                    messageRow(msg, isGrouped: isGrouped, precededByDivider: showDate)
+                                }
                                 .id(msg.id)
-                        }
+                            }
 
-                        ForEach(visiblePendingDrafts) { draft in
-                            AgentDraftCardView(
-                                draft: draft,
-                                showThreadLink: true,
-                                onOpenThread: { rootId in
-                                    if let root = store.activeMessages.first(where: { $0.id == rootId }) {
-                                        store.openThreadRoot = root
+                            ForEach(visiblePendingDrafts) { draft in
+                                AgentDraftCardView(
+                                    draft: draft,
+                                    showThreadLink: true,
+                                    onOpenThread: { rootId in
+                                        if let root = store.activeMessages.first(where: { $0.id == rootId }) {
+                                            store.openThreadRoot = root
+                                        }
                                     }
-                                }
-                            )
-                            .id("draft-\(draft.id)")
-                        }
+                                )
+                                .padding(.top, 10)
+                                .id("draft-\(draft.id)")
+                            }
 
-                        ForEach(visiblePendingSuggestions) { suggestion in
-                            AgentSuggestionCardView(
-                                suggestion: suggestion,
-                                showThreadLink: true,
-                                onOpenThread: { rootId in
-                                    if let root = store.activeMessages.first(where: { $0.id == rootId }) {
-                                        store.openThreadRoot = root
+                            ForEach(visiblePendingSuggestions) { suggestion in
+                                AgentSuggestionCardView(
+                                    suggestion: suggestion,
+                                    showThreadLink: true,
+                                    onOpenThread: { rootId in
+                                        if let root = store.activeMessages.first(where: { $0.id == rootId }) {
+                                            store.openThreadRoot = root
+                                        }
                                     }
-                                }
-                            )
-                            .id("suggestion-\(suggestion.id)")
-                        }
+                                )
+                                .padding(.top, 10)
+                                .id("suggestion-\(suggestion.id)")
+                            }
 
-                        ForEach(visibleAcceptedSuggestions) { notice in
-                            AcceptedSuggestionRowView(notice: notice)
-                                .id("accepted-suggestion-\(notice.id)")
-                        }
+                            ForEach(visibleAcceptedSuggestions) { notice in
+                                AcceptedSuggestionRowView(notice: notice)
+                                    .padding(.top, 8)
+                                    .id("accepted-suggestion-\(notice.id)")
+                            }
 
-                        if !store.activeMessages.isEmpty
-                            || !visiblePendingDrafts.isEmpty
-                            || !visiblePendingSuggestions.isEmpty
-                            || !visibleAcceptedSuggestions.isEmpty {
-                            Color.clear
-                                .frame(height: 1)
-                                .id("timeline-bottom")
-                                .onAppear { isNearBottom = true }
-                                .onDisappear { isNearBottom = false }
-                        }
+                            if hasTimelineContent {
+                                Color.clear
+                                    .frame(height: 1)
+                                    .id("timeline-bottom")
+                                    .onAppear { isNearBottom = true }
+                                    .onDisappear { isNearBottom = false }
+                            }
 
-                        if let ch = store.activeChannel,
-                           store.messagesByChannel[ch.id]?.isEmpty == true,
-                           store.pendingDrafts(in: ch.id).isEmpty,
-                           store.pendingSuggestions(in: ch.id).isEmpty,
-                           store.acceptedSuggestions(in: ch.id).isEmpty,
-                           !store.hasMoreMessages {
-                            // Only once the channel has loaded and is truly empty, so it
-                            // doesn't flash while messages are still being fetched.
-                            // Fills the viewport (minus the 14pt padding) and sits at the
-                            // bottom, just above the composer.
-                            ChannelEmptyStateView(channel: ch)
-                                .containerRelativeFrame(.vertical, alignment: .bottom) { length, _ in
-                                    max(length - 28, 0)
-                                }
+                            if let ch = store.activeChannel,
+                               store.messagesByChannel[ch.id]?.isEmpty == true,
+                               store.pendingDrafts(in: ch.id).isEmpty,
+                               store.pendingSuggestions(in: ch.id).isEmpty,
+                               store.acceptedSuggestions(in: ch.id).isEmpty,
+                               !store.hasMoreMessages {
+                                ChannelEmptyStateView(channel: ch)
+                                    .containerRelativeFrame(.vertical, alignment: .bottom) { length, _ in
+                                        max(length - 28, 0)
+                                    }
+                            }
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 12)
+                    }
+                    // Bottom-anchor like Slack/Discord: a short channel sits just above the composer.
+                    .defaultScrollAnchor(.bottom)
+                    .onChange(of: store.highlightedMessageID) { _, targetId in
+                        if let targetId {
+                            withAnimation {
+                                proxy.scrollTo(targetId, anchor: .center)
+                            }
                         }
                     }
-                    .padding(14)
-                }
-                // Bottom-anchor like Slack/Discord: a short channel sits just above the composer.
-                .defaultScrollAnchor(.bottom)
-                .onChange(of: store.highlightedMessageID) { _, targetId in
-                    if let targetId {
-                        withAnimation {
-                            proxy.scrollTo(targetId, anchor: .center)
+                    .onChange(of: store.activeChannelId) { _, _ in
+                        isNearBottom = true
+                    }
+                    .onChange(of: store.activeMessages.last?.id) { _, lastId in
+                        if store.highlightedMessageID == nil, let lastId {
+                            withAnimation {
+                                proxy.scrollTo(lastId, anchor: .bottom)
+                            }
                         }
                     }
-                }
-                .onChange(of: store.activeChannelId) { _, _ in
-                    isNearBottom = true
-                }
-                .onChange(of: store.activeMessages.last?.id) { _, lastId in
-                    if store.highlightedMessageID == nil, let lastId {
-                        withAnimation {
-                            proxy.scrollTo(lastId, anchor: .bottom)
+                    .onChange(of: visiblePendingDrafts.last?.id) { _, lastDraftId in
+                        if store.highlightedMessageID == nil, isNearBottom, let lastDraftId {
+                            withAnimation {
+                                proxy.scrollTo("draft-\(lastDraftId)", anchor: .bottom)
+                            }
                         }
                     }
-                }
-                .onChange(of: visiblePendingDrafts.last?.id) { _, lastDraftId in
-                    if store.highlightedMessageID == nil, isNearBottom, let lastDraftId {
-                        withAnimation {
-                            proxy.scrollTo("draft-\(lastDraftId)", anchor: .bottom)
+                    .onChange(of: visiblePendingSuggestions.last?.id) { _, lastSugId in
+                        if store.highlightedMessageID == nil, isNearBottom, let lastSugId {
+                            withAnimation {
+                                proxy.scrollTo("suggestion-\(lastSugId)", anchor: .bottom)
+                            }
                         }
                     }
-                }
-                .onChange(of: visiblePendingSuggestions.last?.id) { _, lastSugId in
-                    if store.highlightedMessageID == nil, isNearBottom, let lastSugId {
-                        withAnimation {
-                            proxy.scrollTo("suggestion-\(lastSugId)", anchor: .bottom)
+
+                    if !isNearBottom && hasTimelineContent {
+                        Button {
+                            withAnimation(.snappy) {
+                                proxy.scrollTo("timeline-bottom", anchor: .bottom)
+                            }
+                        } label: {
+                            Label("Jump to latest", systemImage: "arrow.down")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(AwenTheme.textPrimary)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 8)
+                                .background(AwenTheme.bgCard, in: Capsule())
+                                .overlay(Capsule().strokeBorder(AwenTheme.borderStrong, lineWidth: 1))
+                                .shadow(color: .black.opacity(0.35), radius: 8, y: 3)
                         }
+                        .buttonStyle(.plain)
+                        .padding(.bottom, 10)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
                     }
                 }
             }
 
             if !pendingAttachments.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
-                    HStack {
+                    HStack(spacing: 6) {
                         ForEach(pendingAttachments) { att in
-                            HStack(spacing: 4) {
+                            HStack(spacing: 5) {
                                 Image(systemName: "paperclip")
-                                Text(att.filename).font(.caption)
+                                    .font(.caption2)
+                                    .foregroundStyle(AwenTheme.accent)
+                                Text(att.filename)
+                                    .font(.caption)
+                                    .foregroundStyle(AwenTheme.textPrimary)
                                 Button {
                                     pendingAttachments.removeAll { $0.id == att.id }
-                                } label: { Image(systemName: "xmark.circle.fill") }
-                                    .buttonStyle(.plain)
+                                } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .foregroundStyle(AwenTheme.textMuted)
+                                }
+                                .buttonStyle(.plain)
                             }
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background(Color.white.opacity(0.08), in: Capsule())
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(AwenTheme.bgCard, in: Capsule())
+                            .overlay(Capsule().strokeBorder(AwenTheme.border, lineWidth: 1))
                         }
                     }
                     .padding(.horizontal, 12)
@@ -238,7 +294,7 @@ struct ChannelTimelineView: View {
                 if !names.isEmpty {
                     Text("\(names.joined(separator: ", ")) \(names.count == 1 ? "is" : "are") typing…")
                         .font(.caption2)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(AwenTheme.textSecondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 14)
                         .padding(.vertical, 4)
@@ -247,85 +303,20 @@ struct ChannelTimelineView: View {
 
             MentionAutocompleteBar(text: $bindableStore.composerDraft)
 
-            // Composer
-            HStack(spacing: 8) {
-                PhotosPicker(selection: $selectedPhoto, matching: .images) {
-                    Image(systemName: "paperclip")
-                        .font(.body)
-                        .foregroundStyle(.secondary)
-                        .padding(8)
-                }
-                .onChange(of: selectedPhoto) { _, item in
-                    guard let item else { return }
-                    Task {
-                        if let data = try? await item.loadTransferable(type: Data.self),
-                           let att = await store.uploadPhotoData(data) {
-                            pendingAttachments.append(att)
-                        }
-                        selectedPhoto = nil
-                    }
-                }
-
-                TextField(
-                    store.activeChannel.map { "Message \($0.isDM ? $0.name : "#\($0.name)") · /status, /dnd, /remind" } ?? "Message...",
-                    text: $bindableStore.composerDraft,
-                    axis: .vertical
-                )
-                .lineLimit(1 ... 5)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .background(Color.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 18))
-
-                // Schedule Send menu
-                let canSchedule = !store.composerDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && store.activeChannel != nil
-                Menu {
-                    Button("In 30 minutes") {
-                        scheduleCurrentDraft(at: Date().addingTimeInterval(30 * 60))
-                    }
-                    Button("In 1 hour") {
-                        scheduleCurrentDraft(at: Date().addingTimeInterval(60 * 60))
-                    }
-                    Button("Tomorrow 9:00 AM") {
-                        scheduleCurrentDraft(at: tomorrowAt9AM())
-                    }
-                    Divider()
-                    Button("Custom Date & Time…") {
-                        customScheduleDate = Date().addingTimeInterval(3600)
-                        showCustomSchedulePicker = true
-                    }
-                } label: {
-                    Image(systemName: "clock")
-                        .font(.body)
-                        .foregroundStyle(canSchedule ? .indigo : .gray)
-                        .padding(6)
-                }
-                .disabled(!canSchedule)
-
-                Button {
-                    let text = store.composerDraft
-                    let ids = pendingAttachments.map(\.id)
-                    store.composerDraft = ""
-                    pendingAttachments = []
-                    Task { await store.sendMessage(text: text, attachmentIds: ids) }
-                } label: {
-                    Image(systemName: "arrow.up.circle.fill")
-                        .font(.title2)
-                        .foregroundStyle(isComposerEmpty ? .gray : .indigo)
-                }
-                .buttonStyle(.plain)
-                .disabled(isComposerEmpty)
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .background(.ultraThinMaterial)
+            composerBar
         }
+        .background(AwenTheme.bgMain.ignoresSafeArea())
         .navigationTitle(store.activeChannel.map { $0.isDM ? $0.name : "#\($0.name)" } ?? "Awen")
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(AwenTheme.bgMain, for: .navigationBar)
         #endif
         .toolbar {
             if let ch = store.activeChannel {
                 #if os(iOS)
+                ToolbarItem(placement: .principal) {
+                    channelHeaderTitle(for: ch)
+                }
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     channelToolbarButtons(for: ch)
                 }
@@ -367,6 +358,157 @@ struct ChannelTimelineView: View {
         }
     }
 
+    // MARK: - Header Title (clickable DM peer profile or channel details)
+
+    @ViewBuilder
+    private func channelHeaderTitle(for ch: Channel) -> some View {
+        if let peer = store.dmPeerActor(for: ch) {
+            Button {
+                store.inspectActor(peer)
+            } label: {
+                HStack(spacing: 7) {
+                    ActorAvatarView(
+                        name: peer.displayName,
+                        avatarUrl: peer.avatarUrl,
+                        isAgent: peer.isAgent,
+                        size: 24,
+                        showPresence: true,
+                        isOnline: store.isActorOnline(peer.id),
+                        isDnd: peer.isDndActive(),
+                        presenceBorderColor: AwenTheme.bgMain
+                    )
+                    Text(peer.displayName)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(AwenTheme.textPrimary)
+                        .lineLimit(1)
+                }
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("View \(peer.displayName) profile")
+        } else {
+            Button {
+                Task { await store.loadChannelDetails(channelId: ch.id) }
+                store.showChannelDetails = true
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: ch.isGroupDM ? "person.2" : (ch.isPrivate ? "lock.fill" : "number"))
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(AwenTheme.textSecondary)
+                    Text(ch.name)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(AwenTheme.textPrimary)
+                        .lineLimit(1)
+                }
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    // MARK: - Composer
+
+    private var composerPlaceholder: String {
+        guard let ch = store.activeChannel else { return "Message…" }
+        if ch.isDM {
+            let name = store.dmPeerActor(for: ch)?.displayName ?? ch.name
+            return "Message \(name)"
+        }
+        return "Message #\(ch.name)"
+    }
+
+    private var composerBar: some View {
+        @Bindable var bindableStore = store
+        let canSchedule = !store.composerDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && store.activeChannel != nil
+
+        return VStack(spacing: 0) {
+            Rectangle()
+                .fill(AwenTheme.border)
+                .frame(height: 0.5)
+
+            HStack(alignment: .bottom, spacing: 8) {
+                PhotosPicker(selection: $selectedPhoto, matching: .images) {
+                    Image(systemName: "plus")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(AwenTheme.textSecondary)
+                        .frame(width: 34, height: 34)
+                        .background(AwenTheme.bgCard, in: Circle())
+                        .overlay(Circle().strokeBorder(AwenTheme.border, lineWidth: 1))
+                }
+                .onChange(of: selectedPhoto) { _, item in
+                    guard let item else { return }
+                    Task {
+                        if let data = try? await item.loadTransferable(type: Data.self),
+                           let att = await store.uploadPhotoData(data) {
+                            pendingAttachments.append(att)
+                        }
+                        selectedPhoto = nil
+                    }
+                }
+                .accessibilityLabel("Attach photo")
+
+                HStack(alignment: .bottom, spacing: 6) {
+                    TextField(
+                        composerPlaceholder,
+                        text: $bindableStore.composerDraft,
+                        axis: .vertical
+                    )
+                    .lineLimit(1 ... 5)
+                    .font(.body)
+                    .foregroundStyle(AwenTheme.textPrimary)
+                    .padding(.vertical, 8)
+                    .padding(.leading, 12)
+
+                    Menu {
+                        Button("In 30 minutes") {
+                            scheduleCurrentDraft(at: Date().addingTimeInterval(30 * 60))
+                        }
+                        Button("In 1 hour") {
+                            scheduleCurrentDraft(at: Date().addingTimeInterval(60 * 60))
+                        }
+                        Button("Tomorrow 9:00 AM") {
+                            scheduleCurrentDraft(at: tomorrowAt9AM())
+                        }
+                        Divider()
+                        Button("Custom Date & Time…") {
+                            customScheduleDate = Date().addingTimeInterval(3600)
+                            showCustomSchedulePicker = true
+                        }
+                    } label: {
+                        Image(systemName: "clock")
+                            .font(.system(size: 15, weight: .medium))
+                            .foregroundStyle(canSchedule ? AwenTheme.accent : AwenTheme.textMuted)
+                            .frame(width: 30, height: 30)
+                    }
+                    .disabled(!canSchedule)
+                    .padding(.bottom, 4)
+
+                    Button {
+                        let text = store.composerDraft
+                        let ids = pendingAttachments.map(\.id)
+                        store.composerDraft = ""
+                        pendingAttachments = []
+                        Task { await store.sendMessage(text: text, attachmentIds: ids) }
+                    } label: {
+                        Image(systemName: "arrow.up.circle.fill")
+                            .font(.system(size: 28))
+                            .foregroundStyle(isComposerEmpty ? AwenTheme.textMuted.opacity(0.6) : AwenTheme.accent)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isComposerEmpty)
+                    .padding(.trailing, 5)
+                    .padding(.bottom, 4)
+                }
+                .background(AwenTheme.bgComposer, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 20, style: .continuous)
+                        .strokeBorder(AwenTheme.borderStrong, lineWidth: 1)
+                )
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(AwenTheme.bgMain)
+        }
+    }
+
     private var isComposerEmpty: Bool {
         store.composerDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && pendingAttachments.isEmpty
     }
@@ -397,7 +539,7 @@ struct ChannelTimelineView: View {
             Task { await store.toggleStar(channelId: ch.id) }
         } label: {
             Image(systemName: isStarred ? "star.fill" : "star")
-                .foregroundStyle(isStarred ? .yellow : .secondary)
+                .foregroundStyle(isStarred ? AwenTheme.amber : AwenTheme.textSecondary)
         }
         .help(isStarred ? "Unstar channel" : "Star channel")
 
@@ -433,9 +575,12 @@ struct ChannelTimelineView: View {
         .help("Start or join Sync")
     }
 
+    // MARK: - Message Row (with Slack-style continuation grouping + clickable profile)
+
     @ViewBuilder
-    private func messageRow(_ msg: Message) -> some View {
+    private func messageRow(_ msg: Message, isGrouped: Bool, precededByDivider: Bool) -> some View {
         let author = store.actorsById[msg.authorId]
+        let displayName = author?.displayName ?? msg.authorId
         let rxList = store.reactionsByMessage[msg.id] ?? []
         let grouped = Dictionary(grouping: rxList, by: \.emoji)
         let isHighlighted = store.highlightedMessageID == msg.id
@@ -443,62 +588,84 @@ struct ChannelTimelineView: View {
         let isSaved = store.bookmarkedMessageIDs.contains(msg.id)
         let isMine = msg.authorId == store.me?.id
 
-        HStack(alignment: .top, spacing: 10) {
-            // Avatar with live presence dot (tapping an agent opens its profile sheet)
-            if let author, author.isAgent {
+        HStack(alignment: .top, spacing: avatarSpacing) {
+            if isGrouped {
+                Color.clear
+                    .frame(width: avatarSize, height: 1)
+            } else if let author {
                 Button {
-                    store.inspectedAgent = author
+                    store.inspectActor(author)
                 } label: {
-                    avatarView(author: author, fallbackId: msg.authorId)
+                    ActorAvatarView(
+                        name: author.displayName,
+                        avatarUrl: author.avatarUrl,
+                        isAgent: author.isAgent,
+                        size: avatarSize,
+                        showPresence: true,
+                        isOnline: store.isActorOnline(author.id),
+                        isDnd: author.isDndActive(),
+                        presenceBorderColor: AwenTheme.bgMain
+                    )
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("View \(author.displayName) profile")
             } else {
-                avatarView(author: author, fallbackId: msg.authorId)
+                ActorAvatarView(
+                    name: displayName,
+                    isAgent: false,
+                    size: avatarSize,
+                    showPresence: false,
+                    presenceBorderColor: AwenTheme.bgMain
+                )
             }
 
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    if let author, author.isAgent {
-                        Button {
-                            store.inspectedAgent = author
-                        } label: {
-                            Text(author.displayName)
-                                .font(.subheadline.bold())
-                                .foregroundStyle(.primary)
+            VStack(alignment: .leading, spacing: 4) {
+                if !isGrouped {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        if let author {
+                            Button {
+                                store.inspectActor(author)
+                            } label: {
+                                Text(author.displayName)
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(AwenTheme.textPrimary)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("View \(author.displayName) profile")
+                        } else {
+                            Text(displayName)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(AwenTheme.textPrimary)
                         }
-                        .buttonStyle(.plain)
-                    } else {
-                        Text(author?.displayName ?? msg.authorId)
-                            .font(.subheadline.bold())
-                    }
-                    if let emoji = author?.statusEmoji, !emoji.isEmpty {
-                        Text(emoji)
-                            .font(.caption)
-                    }
-                    if author?.isAgent == true {
-                        AgentAIBadge()
-                    }
-                    Text(Date(timeIntervalSince1970: TimeInterval(msg.createdAt)), style: .time)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                    if let editedAt = msg.editedAt, editedAt > 0 {
-                        Text("(edited)")
+
+                        if let emoji = author?.statusEmoji, !emoji.isEmpty {
+                            Text(emoji)
+                                .font(.caption)
+                        }
+                        if author?.isAgent == true {
+                            AgentAIBadge()
+                        }
+                        Text(Date(timeIntervalSince1970: TimeInterval(msg.createdAt)), style: .time)
                             .font(.caption2)
-                            .foregroundStyle(.secondary)
-                    }
-                    if msg.proactive == true {
-                        ProactiveMessageBadge()
-                    }
-                    if isPinned {
-                        Image(systemName: "pin.fill")
-                            .font(.caption2)
-                            .foregroundStyle(.orange)
-                    }
-                    if isSaved {
-                        Image(systemName: "bookmark.fill")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(AwenTheme.textMuted)
+                        if let editedAt = msg.editedAt, editedAt > 0 {
+                            Text("(edited)")
+                                .font(.caption2)
+                                .foregroundStyle(AwenTheme.textMuted)
+                        }
+                        if msg.proactive == true {
+                            ProactiveMessageBadge()
+                        }
+                        if isPinned {
+                            Image(systemName: "pin.fill")
+                                .font(.caption2)
+                                .foregroundStyle(AwenTheme.amber)
+                        }
+                        if isSaved {
+                            Image(systemName: "bookmark.fill")
+                                .font(.caption2)
+                                .foregroundStyle(AwenTheme.accent)
+                        }
                     }
                 }
 
@@ -510,13 +677,27 @@ struct ChannelTimelineView: View {
                         Text("Replied to a thread · also sent to channel")
                             .font(.caption2)
                     }
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(AwenTheme.textSecondary)
                 }
 
                 if !msg.body.isEmpty {
-                    Text(.init(msg.body))
-                        .font(.body)
-                        .textSelection(.enabled)
+                    HStack(alignment: .lastTextBaseline, spacing: 6) {
+                        Text(.init(msg.body))
+                            .font(.body)
+                            .foregroundStyle(AwenTheme.textPrimary)
+                            .textSelection(.enabled)
+
+                        if isGrouped, let editedAt = msg.editedAt, editedAt > 0 {
+                            Text("(edited)")
+                                .font(.caption2)
+                                .foregroundStyle(AwenTheme.textMuted)
+                        }
+                        if isGrouped, isSaved {
+                            Image(systemName: "bookmark.fill")
+                                .font(.caption2)
+                                .foregroundStyle(AwenTheme.accent)
+                        }
+                    }
                 }
 
                 if let approval = msg.approval {
@@ -537,14 +718,23 @@ struct ChannelTimelineView: View {
                                         .frame(width: 120, height: 80)
                                 }
                                 .frame(maxHeight: 220)
-                                .clipShape(RoundedRectangle(cornerRadius: 10))
+                                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                        .strokeBorder(AwenTheme.border, lineWidth: 1)
+                                )
                             }
                             .buttonStyle(.plain)
                         } else {
                             Label(att.filename, systemImage: "doc")
                                 .font(.footnote)
+                                .foregroundStyle(AwenTheme.textPrimary)
                                 .padding(8)
-                                .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
+                                .background(AwenTheme.bgSurface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        .strokeBorder(AwenTheme.border, lineWidth: 1)
+                                )
                         }
                     }
                 }
@@ -568,32 +758,43 @@ struct ChannelTimelineView: View {
                                 Task { await store.toggleReaction(messageId: msg.id, emoji: emoji) }
                             } label: {
                                 Text("\(emoji) \(count)")
-                                    .font(.caption)
-                                    .padding(.horizontal, 7)
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(mine ? AwenTheme.accentHover : AwenTheme.textPrimary)
+                                    .padding(.horizontal, 8)
                                     .padding(.vertical, 3)
-                                    .background(mine ? Color.indigo.opacity(0.3) : Color.white.opacity(0.07), in: Capsule())
+                                    .background(mine ? AwenTheme.accentSoft : AwenTheme.bgSurface, in: Capsule())
+                                    .overlay(
+                                        Capsule().strokeBorder(
+                                            mine ? AwenTheme.accent.opacity(0.6) : AwenTheme.border,
+                                            lineWidth: 1
+                                        )
+                                    )
                             }
                             .buttonStyle(.plain)
                         }
                     }
+                    .padding(.top, 2)
                 }
 
                 // Thread participant summary bar
                 if msg.replyCount > 0 {
                     threadSummaryBar(msg)
+                        .padding(.top, 2)
                 }
             }
         }
-        .padding(8)
+        .padding(.horizontal, 6)
+        .padding(.top, isGrouped ? 2 : (precededByDivider ? 4 : 12))
+        .padding(.bottom, 2)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
             isHighlighted
-                ? RoundedRectangle(cornerRadius: 10).fill(Color.indigo.opacity(0.22))
-                : RoundedRectangle(cornerRadius: 10).fill(Color.clear)
+                ? RoundedRectangle(cornerRadius: 10, style: .continuous).fill(AwenTheme.accentSoft)
+                : RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.clear)
         )
         .overlay(
             isHighlighted
-                ? RoundedRectangle(cornerRadius: 10).stroke(Color.indigo, lineWidth: 1.5)
+                ? RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(AwenTheme.accent, lineWidth: 1.5)
                 : nil
         )
         .contextMenu {
@@ -633,11 +834,14 @@ struct ChannelTimelineView: View {
             } label: {
                 Label("Copy Link", systemImage: "link")
             }
-            if let author, author.isAgent {
+            if let author {
                 Button {
-                    store.inspectedAgent = author
+                    store.inspectActor(author)
                 } label: {
-                    Label("View Agent Profile", systemImage: "cpu")
+                    Label(
+                        author.isAgent ? "View Agent Profile" : "View Profile",
+                        systemImage: author.isAgent ? "cpu" : "person.crop.circle"
+                    )
                 }
             }
             if isMine {
@@ -657,32 +861,10 @@ struct ChannelTimelineView: View {
     }
 
     @ViewBuilder
-    private func avatarView(author: Actor?, fallbackId: String) -> some View {
-        let initial = String((author?.displayName ?? fallbackId).prefix(1)).uppercased()
-        let isOnline = store.isActorOnline(author?.id ?? fallbackId)
-
-        ZStack(alignment: .bottomTrailing) {
-            Circle()
-                .fill(author?.isAgent == true ? Color.cyan.opacity(0.25) : Color.indigo.opacity(0.3))
-                .frame(width: 32, height: 32)
-                .overlay(
-                    Text(initial)
-                        .font(.caption.bold())
-                        .foregroundStyle(author?.isAgent == true ? .cyan : .white)
-                )
-            Circle()
-                .fill(isOnline ? Color.green : Color.gray.opacity(0.5))
-                .frame(width: 9, height: 9)
-                .overlay(Circle().stroke(Color.black.opacity(0.75), lineWidth: 1.5))
-                .offset(x: 1, y: 1)
-        }
-    }
-
-    @ViewBuilder
     private func unfurlCard(_ unfurl: LinkUnfurl, message: Message) -> some View {
         HStack(alignment: .top, spacing: 10) {
             RoundedRectangle(cornerRadius: 2)
-                .fill(Color.indigo)
+                .fill(AwenTheme.accent)
                 .frame(width: 3)
 
             VStack(alignment: .leading, spacing: 4) {
@@ -691,17 +873,17 @@ struct ChannelTimelineView: View {
                         if let site = unfurl.siteName, !site.isEmpty {
                             Text(site)
                                 .font(.caption2.bold())
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(AwenTheme.textSecondary)
                         }
                         if let title = unfurl.title, !title.isEmpty {
                             Text(title)
                                 .font(.subheadline.bold())
-                                .foregroundStyle(.indigo)
+                                .foregroundStyle(AwenTheme.accentHover)
                                 .lineLimit(2)
                         } else {
                             Text(unfurl.url)
                                 .font(.caption.bold())
-                                .foregroundStyle(.indigo)
+                                .foregroundStyle(AwenTheme.accentHover)
                                 .lineLimit(1)
                         }
                     }
@@ -711,7 +893,7 @@ struct ChannelTimelineView: View {
                     } label: {
                         Image(systemName: "xmark")
                             .font(.caption2)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(AwenTheme.textMuted)
                             .padding(4)
                     }
                     .buttonStyle(.plain)
@@ -721,7 +903,7 @@ struct ChannelTimelineView: View {
                 if let desc = unfurl.description, !desc.isEmpty {
                     Text(desc)
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(AwenTheme.textSecondary)
                         .lineLimit(3)
                 }
 
@@ -729,15 +911,19 @@ struct ChannelTimelineView: View {
                     AsyncImage(url: imageUrl) { img in
                         img.resizable().scaledToFill()
                     } placeholder: {
-                        Color.white.opacity(0.05)
+                        AwenTheme.bgCard
                     }
                     .frame(maxWidth: 260, maxHeight: 130)
-                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                 }
             }
         }
         .padding(10)
-        .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 10))
+        .background(AwenTheme.bgSurface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(AwenTheme.border, lineWidth: 1)
+        )
         .onTapGesture {
             if let url = URL(string: unfurl.url) {
                 openURL(url)
@@ -755,31 +941,33 @@ struct ChannelTimelineView: View {
                 if !participantIds.isEmpty {
                     HStack(spacing: -4) {
                         ForEach(participantIds, id: \.self) { pid in
-                            let name = store.actorsById[pid]?.displayName ?? pid
-                            Circle()
-                                .fill(Color.indigo.opacity(0.45))
-                                .frame(width: 18, height: 18)
-                                .overlay(
-                                    Text(String(name.prefix(1)).uppercased())
-                                        .font(.system(size: 9, weight: .bold))
-                                        .foregroundStyle(.white)
-                                )
-                                .overlay(Circle().stroke(Color.black.opacity(0.6), lineWidth: 1))
+                            let actor = store.actorsById[pid]
+                            ActorAvatarView(
+                                name: actor?.displayName ?? pid,
+                                avatarUrl: actor?.avatarUrl,
+                                isAgent: actor?.isAgent == true,
+                                size: 20,
+                                showPresence: false
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .stroke(AwenTheme.bgMain, lineWidth: 1.5)
+                            )
                         }
                     }
                 }
                 Text("\(msg.replyCount) \(msg.replyCount == 1 ? "reply" : "replies")")
                     .font(.caption.bold())
-                    .foregroundStyle(.indigo)
+                    .foregroundStyle(AwenTheme.accentHover)
                 if let lastReplyAt = msg.lastReplyAt, lastReplyAt > 0 {
                     Text("· Last reply \(Date(timeIntervalSince1970: TimeInterval(lastReplyAt)), style: .relative) ago")
                         .font(.caption2)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(AwenTheme.textSecondary)
                 }
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 5)
-            .background(Color.indigo.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
+            .background(AwenTheme.accentSoft, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
         }
         .buttonStyle(.plain)
     }

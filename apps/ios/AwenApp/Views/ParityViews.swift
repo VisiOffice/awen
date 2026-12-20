@@ -18,6 +18,7 @@ struct ChannelDetailsSheetView: View {
     @State private var selectedTab: Tab = .pins
     @State private var showAddMember = false
     @State private var inspectedAgent: Actor?
+    @State private var inspectedMember: Actor?
     @State private var savingAutonomyAgentIds: Set<String> = []
     @State private var autonomyError: String?
 
@@ -83,6 +84,9 @@ struct ChannelDetailsSheetView: View {
             }
             .sheet(item: $inspectedAgent) { agent in
                 AgentProfileSheetView(agent: agent)
+            }
+            .sheet(item: $inspectedMember) { member in
+                MemberProfileSheetView(member: member)
             }
             .sheet(isPresented: $showAddMember) {
                 NavigationStack {
@@ -310,35 +314,55 @@ struct ChannelDetailsSheetView: View {
             Section("Members (\(humanMembers.count))") {
                 ForEach(humanMembers) { member in
                     HStack(spacing: 10) {
-                        Circle()
-                            .fill(store.isActorOnline(member.actor.id) ? Color.green : Color.gray.opacity(0.45))
-                            .frame(width: 9, height: 9)
-                        VStack(alignment: .leading, spacing: 2) {
-                            HStack(spacing: 6) {
-                                Text(member.actor.displayName)
-                                    .font(.subheadline.bold())
-                                if member.role != "member" {
-                                    Text(member.role.uppercased())
-                                        .font(.caption2.bold())
-                                        .padding(.horizontal, 5)
-                                        .padding(.vertical, 1)
-                                        .background(Color.secondary.opacity(0.2), in: Capsule())
-                                        .foregroundStyle(.secondary)
+                        Button {
+                            inspectedMember = member.actor
+                        } label: {
+                            HStack(spacing: 10) {
+                                ActorAvatarView(
+                                    name: member.actor.displayName,
+                                    avatarUrl: member.actor.avatarUrl,
+                                    isAgent: false,
+                                    size: 32,
+                                    showPresence: true,
+                                    isOnline: store.isActorOnline(member.actor.id),
+                                    isDnd: member.actor.isDndActive(),
+                                    presenceBorderColor: AwenTheme.bgSurface
+                                )
+                                VStack(alignment: .leading, spacing: 2) {
+                                    HStack(spacing: 6) {
+                                        Text(member.actor.displayName)
+                                            .font(.subheadline.bold())
+                                            .foregroundStyle(AwenTheme.textPrimary)
+                                        if member.role != "member" {
+                                            Text(member.role.uppercased())
+                                                .font(.caption2.bold())
+                                                .padding(.horizontal, 5)
+                                                .padding(.vertical, 1)
+                                                .background(AwenTheme.bgCard, in: Capsule())
+                                                .foregroundStyle(AwenTheme.textSecondary)
+                                        }
+                                    }
+                                    let status = member.actor.formattedStatus
+                                    if !status.isEmpty {
+                                        Text(status)
+                                            .font(.caption)
+                                            .foregroundStyle(AwenTheme.textSecondary)
+                                            .lineLimit(1)
+                                    } else {
+                                        Text("@\(member.actor.handle)")
+                                            .font(.caption)
+                                            .foregroundStyle(AwenTheme.textSecondary)
+                                    }
                                 }
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(.tertiary)
                             }
-                            let status = member.actor.formattedStatus
-                            if !status.isEmpty {
-                                Text(status)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                            } else {
-                                Text("@\(member.actor.handle)")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
+                            .contentShape(Rectangle())
                         }
-                        Spacer()
+                        .buttonStyle(.plain)
+
                         if !channel.isDM && member.actor.id != store.me?.id {
                             Button(role: .destructive) {
                                 Task { await store.removeChannelMember(channelId: channel.id, actorId: member.actor.id) }

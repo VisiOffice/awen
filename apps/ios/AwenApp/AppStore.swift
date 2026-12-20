@@ -75,6 +75,7 @@ final class AppStore {
     var agentStatusesByKey: [String: AgentStatus] = [:]
     var threadRepliesByRoot: [String: [Message]] = [:]
     var inspectedAgent: Actor?
+    var inspectedMember: Actor?
     @ObservationIgnored private var agentStatusExpiryTasks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var agentProfilePrefetchTask: Task<Void, Never>?
     @ObservationIgnored private var seenThreadReplyIds: Set<String> = []
@@ -333,6 +334,20 @@ final class AppStore {
         }
     }
 
+    func inspectActor(_ actor: Actor) {
+        if actor.isAgent {
+            inspectedAgent = actor
+        } else {
+            inspectedMember = actor
+        }
+    }
+
+    func inspectActor(actorId: String) {
+        if let actor = actorsById[actorId] {
+            inspectActor(actor)
+        }
+    }
+
     func dmPeerActor(for channel: Channel) -> Actor? {
         guard channel.isDM, !channel.isGroupDM else { return nil }
         let peerIds = channel.dmPeerIds(excluding: me?.id)
@@ -566,6 +581,7 @@ final class AppStore {
         threadRepliesByRoot = [:]
         seenThreadReplyIds = []
         inspectedAgent = nil
+        inspectedMember = nil
         await loadWorkspace(workspaceId: workspace.id)
     }
 
@@ -1917,6 +1933,7 @@ final class AppStore {
         threadRepliesByRoot = [:]
         seenThreadReplyIds = []
         inspectedAgent = nil
+        inspectedMember = nil
         starredChannelIDs = []
         notifPrefsByChannel = [:]
         dndUntil = 0

@@ -12,7 +12,7 @@ struct PhoneHomeView: View {
     @AppStorage("home.section.channels.expanded") private var channelsExpanded = true
     @AppStorage("home.section.dms.expanded") private var dmsExpanded = true
 
-    private let accent = Color(red: 0.39, green: 0.40, blue: 0.95)
+    private let accent = AwenTheme.accent
 
     // Unread channels and DMs are pulled up into Unreads and not repeated below.
     private var unreadChannels: [Channel] {
@@ -72,9 +72,14 @@ struct PhoneHomeView: View {
             }
         }
         .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .background(AwenTheme.bgMain.ignoresSafeArea())
         // List buttons otherwise take the accent color, making every row look like a link.
-        .tint(.primary)
+        .tint(AwenTheme.textPrimary)
         .navigationTitle(store.activeWorkspace?.name ?? "Awen")
+        #if os(iOS)
+        .toolbarBackground(AwenTheme.bgMain, for: .navigationBar)
+        #endif
         .toolbar {
             #if os(iOS)
             ToolbarItem(placement: .topBarLeading) {
@@ -183,21 +188,21 @@ struct PhoneHomeView: View {
         VStack(alignment: .leading, spacing: 6) {
             Image(systemName: systemImage)
                 .font(.title3)
-                .foregroundStyle(live ? Color.green : (highlighted ? accent : Color.primary.opacity(0.8)))
+                .foregroundStyle(live ? AwenTheme.onlineGreen : (highlighted ? accent : AwenTheme.textPrimary.opacity(0.85)))
                 .symbolEffect(.variableColor.iterative, isActive: live)
             Text(title)
                 .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.primary)
+                .foregroundStyle(AwenTheme.textPrimary)
             Text(detail)
                 .font(.caption)
-                .foregroundStyle(highlighted ? Color.primary : Color.secondary)
+                .foregroundStyle(highlighted ? AwenTheme.textPrimary : AwenTheme.textSecondary)
         }
         .frame(width: 104, alignment: .leading)
         .padding(12)
-        .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .background(AwenTheme.bgSurface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(live ? Color.green.opacity(0.5) : Color.white.opacity(0.10), lineWidth: 1)
+                .strokeBorder(live ? AwenTheme.onlineGreen.opacity(0.55) : AwenTheme.border, lineWidth: 1)
         )
         .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
@@ -234,11 +239,12 @@ struct PhoneHomeView: View {
             HStack(spacing: 8) {
                 Image(systemName: systemImage)
                     .font(.caption)
-                    .frame(width: 12)
+                    .frame(width: 18)
                 Text(title)
             }
-            .foregroundStyle(.secondary)
+            .foregroundStyle(AwenTheme.textMuted)
         }
+        .listRowBackground(Color.clear)
     }
 
     // MARK: Workspace switcher
