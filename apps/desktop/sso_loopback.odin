@@ -142,8 +142,11 @@ start_browser_sso :: proc(app: ^Desktop_App, server_url: string) {
 	lsock, lerr := net.listen_tcp(net.Endpoint{address = net.IP4_Loopback, port = 0})
 	if lerr != nil {
 		login_url := client.native_login_url(server_url, "awen://auth/callback", context.temp_allocator)
-		open_external_url(login_url)
-		set_status_banner(app, "Opened browser for SSO — waiting for awen:// callback…")
+		if open_external_url(login_url) {
+			set_status_banner(app, "Opened browser for SSO — waiting for awen:// callback…")
+		} else {
+			set_status_banner(app, "Could not launch browser — check your default browser settings")
+		}
 		return
 	}
 
@@ -151,8 +154,11 @@ start_browser_sso :: proc(app: ^Desktop_App, server_url: string) {
 	if berr != nil || bep.port == 0 {
 		net.close(lsock)
 		login_url := client.native_login_url(server_url, "awen://auth/callback", context.temp_allocator)
-		open_external_url(login_url)
-		set_status_banner(app, "Opened browser for SSO — waiting for awen:// callback…")
+		if open_external_url(login_url) {
+			set_status_banner(app, "Opened browser for SSO — waiting for awen:// callback…")
+		} else {
+			set_status_banner(app, "Could not launch browser — check your default browser settings")
+		}
 		return
 	}
 
@@ -169,6 +175,9 @@ start_browser_sso :: proc(app: ^Desktop_App, server_url: string) {
 
 	cb_uri := fmt.tprintf("http://127.0.0.1:%d/auth/callback", bep.port)
 	login_url := client.native_login_url(server_url, cb_uri, context.temp_allocator)
-	open_external_url(login_url)
-	set_status_banner(app, "Opened browser for SSO — complete sign-in in your browser…")
+	if open_external_url(login_url) {
+		set_status_banner(app, "Opened browser for SSO — complete sign-in in your browser…")
+	} else {
+		set_status_banner(app, "Could not launch browser — check your default browser settings")
+	}
 }

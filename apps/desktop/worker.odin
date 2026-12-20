@@ -11,17 +11,18 @@ import "awen:client"
 import "awen:protocol"
 
 // Opens an external URL in the user's default system browser.
-open_external_url :: proc(url: string) {
+open_external_url :: proc(url: string) -> bool {
 	if !strings.has_prefix(url, "https://") && !strings.has_prefix(url, "http://") {
-		return
+		return false
 	}
 	when ODIN_OS == .Darwin {
-		_, _ = os.process_start({command = {"open", url}})
+		_, err := os.process_start({command = {"open", url}})
+		return err == nil
 	} else when ODIN_OS == .Windows {
-		// Not `cmd /c start`: cmd splits the URL at '&' (sign-out URLs carry query strings).
-		_, _ = os.process_start({command = {"rundll32", "url.dll,FileProtocolHandler", url}})
+		return open_external_url_windows(url)
 	} else {
-		_, _ = os.process_start({command = {"xdg-open", url}})
+		_, err := os.process_start({command = {"xdg-open", url}})
+		return err == nil
 	}
 }
 
