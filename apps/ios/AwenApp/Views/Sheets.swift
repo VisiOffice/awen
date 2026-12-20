@@ -8,9 +8,12 @@ struct ThreadSheetView: View {
 
     @State private var draft = ""
     @State private var alsoSendToChannel = false
+    @State private var pendingAttachments: [Attachment] = []
     @State private var inspectedAgent: Actor?
     @State private var inspectedMember: Actor?
+    @State private var reactionPickerMessage: Message?
 
+    private let quickEmojis = ["👍", "🚀", "🔥", "👀", "✅"]
     private let avatarSize: CGFloat = 32
     private let avatarSpacing: CGFloat = 10
 
@@ -124,6 +127,8 @@ struct ThreadSheetView: View {
 
                 AgentLiveStatusBar(statuses: threadStatuses)
 
+                PendingAttachmentsStripView(attachments: $pendingAttachments)
+
                 MentionAutocompleteBar(text: $draft)
 
                 VStack(alignment: .leading, spacing: 8) {
@@ -133,42 +138,52 @@ struct ThreadSheetView: View {
                         .tint(AwenTheme.accent)
 
                     HStack(alignment: .bottom, spacing: 8) {
-                        TextField("Reply…", text: $draft, axis: .vertical)
-                            .lineLimit(1 ... 5)
-                            .foregroundStyle(AwenTheme.textPrimary)
-                            .padding(.vertical, 8)
-                            .padding(.leading, 12)
+                        ComposerAttachmentButton(
+                            channelId: root.channelId,
+                            pendingAttachments: $pendingAttachments
+                        )
 
-                        let isEmpty = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                        Button {
-                            let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-                            guard !text.isEmpty else { return }
-                            let broadcast = alsoSendToChannel
-                            draft = ""
-                            alsoSendToChannel = false
-                            Task {
-                                _ = await store.sendReply(
-                                    channelId: root.channelId,
-                                    rootId: root.id,
-                                    body: text,
-                                    alsoSendToChannel: broadcast
-                                )
+                        HStack(alignment: .bottom, spacing: 8) {
+                            TextField("Reply…", text: $draft, axis: .vertical)
+                                .lineLimit(1 ... 5)
+                                .foregroundStyle(AwenTheme.textPrimary)
+                                .padding(.vertical, 8)
+                                .padding(.leading, 12)
+
+                            let isEmpty = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && pendingAttachments.isEmpty
+                            Button {
+                                let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+                                let ids = pendingAttachments.map(\.id)
+                                guard !text.isEmpty || !ids.isEmpty else { return }
+                                let broadcast = alsoSendToChannel
+                                draft = ""
+                                pendingAttachments = []
+                                alsoSendToChannel = false
+                                Task {
+                                    _ = await store.sendReply(
+                                        channelId: root.channelId,
+                                        rootId: root.id,
+                                        body: text,
+                                        alsoSendToChannel: broadcast,
+                                        attachmentIds: ids
+                                    )
+                                }
+                            } label: {
+                                Image(systemName: "arrow.up.circle.fill")
+                                    .font(.system(size: 28))
+                                    .foregroundStyle(isEmpty ? AwenTheme.textMuted.opacity(0.6) : AwenTheme.accent)
                             }
-                        } label: {
-                            Image(systemName: "arrow.up.circle.fill")
-                                .font(.system(size: 28))
-                                .foregroundStyle(isEmpty ? AwenTheme.textMuted.opacity(0.6) : AwenTheme.accent)
+                            .buttonStyle(.plain)
+                            .disabled(isEmpty)
+                            .padding(.trailing, 5)
+                            .padding(.bottom, 4)
                         }
-                        .buttonStyle(.plain)
-                        .disabled(isEmpty)
-                        .padding(.trailing, 5)
-                        .padding(.bottom, 4)
+                        .background(AwenTheme.bgComposer, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                                .strokeBorder(AwenTheme.borderStrong, lineWidth: 1)
+                        )
                     }
-                    .background(AwenTheme.bgComposer, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 20, style: .continuous)
-                            .strokeBorder(AwenTheme.borderStrong, lineWidth: 1)
-                    )
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
@@ -194,6 +209,11 @@ struct ThreadSheetView: View {
             }
             .sheet(item: $inspectedMember) { member in
                 MemberProfileSheetView(member: member)
+            }
+            .sheet(item: $reactionPickerMessage) { msg in
+                EmojiPickerSheetView { emoji in
+                    Task { await store.toggleReaction(messageId: msg.id, emoji: emoji) }
+                }
             }
         }
     }
@@ -232,7 +252,7 @@ struct ThreadSheetView: View {
                 )
             }
 
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 4) {
                 if !isGrouped {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         if let author {
@@ -265,17 +285,45 @@ struct ThreadSheetView: View {
                         }
                     }
                 }
-                Text(.init(message.body))
-                    .font(.body)
-                    .foregroundStyle(AwenTheme.textPrimary)
-                    .textSelection(.enabled)
+                if !message.body.isEmpty {
+                    MessageBodyView(text: message.body)
+                }
                 if let approval = message.approval {
                     MessageApprovalLabel(approval: approval)
+                }
+                if let atts = message.attachments, !atts.isEmpty {
+                    MessageAttachmentsView(attachments: atts)
+                }
+                MessageReactionsBarView(message: message) {
+                    reactionPickerMessage = message
                 }
             }
         }
         .padding(.top, isGrouped ? 2 : (isRoot ? 2 : 10))
         .padding(.bottom, 2)
+        .contextMenu {
+            Button {
+                reactionPickerMessage = message
+            } label: {
+                Label("Add Reaction…", systemImage: "face.smiling")
+            }
+            ForEach(quickEmojis, id: \.self) { emoji in
+                Button("React \(emoji)") {
+                    Task { await store.toggleReaction(messageId: message.id, emoji: emoji) }
+                }
+            }
+            if let author {
+                Divider()
+                Button {
+                    inspectThreadActor(author)
+                } label: {
+                    Label(
+                        author.isAgent ? "View Agent Profile" : "View Profile",
+                        systemImage: author.isAgent ? "cpu" : "person.crop.circle"
+                    )
+                }
+            }
+        }
     }
 }
 

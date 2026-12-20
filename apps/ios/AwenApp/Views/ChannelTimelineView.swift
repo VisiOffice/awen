@@ -1,15 +1,14 @@
 import AwenKit
-import PhotosUI
 import SwiftUI
 
 struct ChannelTimelineView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.openURL) private var openURL
-    @State private var selectedPhoto: PhotosPickerItem?
     @State private var pendingAttachments: [Attachment] = []
     @State private var showCustomSchedulePicker = false
     @State private var customScheduleDate = Date().addingTimeInterval(3600)
     @State private var isNearBottom = true
+    @State private var reactionPickerMessage: Message?
 
     private let quickEmojis = ["👍", "🚀", "🔥", "👀", "✅"]
     private let avatarSize: CGFloat = 36
@@ -254,35 +253,7 @@ struct ChannelTimelineView: View {
                 }
             }
 
-            if !pendingAttachments.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        ForEach(pendingAttachments) { att in
-                            HStack(spacing: 5) {
-                                Image(systemName: "paperclip")
-                                    .font(.caption2)
-                                    .foregroundStyle(AwenTheme.accent)
-                                Text(att.filename)
-                                    .font(.caption)
-                                    .foregroundStyle(AwenTheme.textPrimary)
-                                Button {
-                                    pendingAttachments.removeAll { $0.id == att.id }
-                                } label: {
-                                    Image(systemName: "xmark.circle.fill")
-                                        .foregroundStyle(AwenTheme.textMuted)
-                                }
-                                .buttonStyle(.plain)
-                            }
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
-                            .background(AwenTheme.bgCard, in: Capsule())
-                            .overlay(Capsule().strokeBorder(AwenTheme.border, lineWidth: 1))
-                        }
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.bottom, 6)
-                }
-            }
+            PendingAttachmentsStripView(attachments: $pendingAttachments)
 
             // Agent live status line & typing indicator
             if let cid = store.activeChannelId {
@@ -330,6 +301,11 @@ struct ChannelTimelineView: View {
         .sheet(isPresented: $bindableStore.showChannelDetails) {
             if let ch = store.activeChannel {
                 ChannelDetailsSheetView(channel: ch)
+            }
+        }
+        .sheet(item: $reactionPickerMessage) { msg in
+            EmojiPickerSheetView { emoji in
+                Task { await store.toggleReaction(messageId: msg.id, emoji: emoji) }
             }
         }
         .sheet(isPresented: $showCustomSchedulePicker) {
@@ -425,25 +401,10 @@ struct ChannelTimelineView: View {
                 .frame(height: 0.5)
 
             HStack(alignment: .bottom, spacing: 8) {
-                PhotosPicker(selection: $selectedPhoto, matching: .images) {
-                    Image(systemName: "plus")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(AwenTheme.textSecondary)
-                        .frame(width: 34, height: 34)
-                        .background(AwenTheme.bgCard, in: Circle())
-                        .overlay(Circle().strokeBorder(AwenTheme.border, lineWidth: 1))
-                }
-                .onChange(of: selectedPhoto) { _, item in
-                    guard let item else { return }
-                    Task {
-                        if let data = try? await item.loadTransferable(type: Data.self),
-                           let att = await store.uploadPhotoData(data) {
-                            pendingAttachments.append(att)
-                        }
-                        selectedPhoto = nil
-                    }
-                }
-                .accessibilityLabel("Attach photo")
+                ComposerAttachmentButton(
+                    channelId: store.activeChannelId,
+                    pendingAttachments: $pendingAttachments
+                )
 
                 HStack(alignment: .bottom, spacing: 6) {
                     TextField(
@@ -581,8 +542,6 @@ struct ChannelTimelineView: View {
     private func messageRow(_ msg: Message, isGrouped: Bool, precededByDivider: Bool) -> some View {
         let author = store.actorsById[msg.authorId]
         let displayName = author?.displayName ?? msg.authorId
-        let rxList = store.reactionsByMessage[msg.id] ?? []
-        let grouped = Dictionary(grouping: rxList, by: \.emoji)
         let isHighlighted = store.highlightedMessageID == msg.id
         let isPinned = store.isMessagePinned(msg.id, in: msg.channelId)
         let isSaved = store.bookmarkedMessageIDs.contains(msg.id)
@@ -681,21 +640,22 @@ struct ChannelTimelineView: View {
                 }
 
                 if !msg.body.isEmpty {
-                    HStack(alignment: .lastTextBaseline, spacing: 6) {
-                        Text(.init(msg.body))
-                            .font(.body)
-                            .foregroundStyle(AwenTheme.textPrimary)
-                            .textSelection(.enabled)
+                    VStack(alignment: .leading, spacing: 3) {
+                        MessageBodyView(text: msg.body)
 
-                        if isGrouped, let editedAt = msg.editedAt, editedAt > 0 {
-                            Text("(edited)")
-                                .font(.caption2)
-                                .foregroundStyle(AwenTheme.textMuted)
-                        }
-                        if isGrouped, isSaved {
-                            Image(systemName: "bookmark.fill")
-                                .font(.caption2)
-                                .foregroundStyle(AwenTheme.accent)
+                        if isGrouped, (msg.editedAt ?? 0) > 0 || isSaved {
+                            HStack(spacing: 6) {
+                                if let editedAt = msg.editedAt, editedAt > 0 {
+                                    Text("(edited)")
+                                        .font(.caption2)
+                                        .foregroundStyle(AwenTheme.textMuted)
+                                }
+                                if isSaved {
+                                    Image(systemName: "bookmark.fill")
+                                        .font(.caption2)
+                                        .foregroundStyle(AwenTheme.accent)
+                                }
+                            }
                         }
                     }
                 }
@@ -704,39 +664,9 @@ struct ChannelTimelineView: View {
                     MessageApprovalLabel(approval: approval)
                 }
 
-                // Attachments (clickable images open in-app Lightbox)
+                // Attachments (images -> Lightbox, files/PDFs -> QuickLook)
                 if let atts = msg.attachments, !atts.isEmpty {
-                    ForEach(atts) { att in
-                        if att.isImage, let urlStr = att.downloadUrl, let url = URL(string: urlStr) {
-                            Button {
-                                store.lightboxAttachment = att
-                            } label: {
-                                AsyncImage(url: url) { img in
-                                    img.resizable().scaledToFit()
-                                } placeholder: {
-                                    ProgressView()
-                                        .frame(width: 120, height: 80)
-                                }
-                                .frame(maxHeight: 220)
-                                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                        .strokeBorder(AwenTheme.border, lineWidth: 1)
-                                )
-                            }
-                            .buttonStyle(.plain)
-                        } else {
-                            Label(att.filename, systemImage: "doc")
-                                .font(.footnote)
-                                .foregroundStyle(AwenTheme.textPrimary)
-                                .padding(8)
-                                .background(AwenTheme.bgSurface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                        .strokeBorder(AwenTheme.border, lineWidth: 1)
-                                )
-                        }
-                    }
+                    MessageAttachmentsView(attachments: atts)
                 }
 
                 // Link Unfurl cards
@@ -748,32 +678,9 @@ struct ChannelTimelineView: View {
                     }
                 }
 
-                // Reactions
-                if !grouped.isEmpty {
-                    HStack(spacing: 6) {
-                        ForEach(grouped.keys.sorted(), id: \.self) { emoji in
-                            let count = grouped[emoji]?.count ?? 0
-                            let mine = grouped[emoji]?.contains(where: { $0.actorId == store.me?.id }) ?? false
-                            Button {
-                                Task { await store.toggleReaction(messageId: msg.id, emoji: emoji) }
-                            } label: {
-                                Text("\(emoji) \(count)")
-                                    .font(.caption.weight(.medium))
-                                    .foregroundStyle(mine ? AwenTheme.accentHover : AwenTheme.textPrimary)
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 3)
-                                    .background(mine ? AwenTheme.accentSoft : AwenTheme.bgSurface, in: Capsule())
-                                    .overlay(
-                                        Capsule().strokeBorder(
-                                            mine ? AwenTheme.accent.opacity(0.6) : AwenTheme.border,
-                                            lineWidth: 1
-                                        )
-                                    )
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    .padding(.top, 2)
+                // Reactions (standard + workspace custom emoji + inline "+" picker trigger)
+                MessageReactionsBarView(message: msg) {
+                    reactionPickerMessage = msg
                 }
 
                 // Thread participant summary bar
@@ -798,6 +705,11 @@ struct ChannelTimelineView: View {
                 : nil
         )
         .contextMenu {
+            Button {
+                reactionPickerMessage = msg
+            } label: {
+                Label("Add Reaction…", systemImage: "face.smiling")
+            }
             ForEach(quickEmojis, id: \.self) { emoji in
                 Button("React \(emoji)") {
                     Task { await store.toggleReaction(messageId: msg.id, emoji: emoji) }

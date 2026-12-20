@@ -1341,9 +1341,18 @@ final class AppStore {
     // MARK: - Uploads, Reactions, DMs, Channels, Threads, Search, Jams
 
     func uploadPhotoData(_ data: Data, filename: String = "photo.jpg", mimeType: String = "image/jpeg") async -> Attachment? {
-        guard let client, let channelId = activeChannelId else { return nil }
+        await uploadAttachment(channelId: activeChannelId, data: data, filename: filename, mimeType: mimeType)
+    }
+
+    func uploadAttachment(
+        channelId: String?,
+        data: Data,
+        filename: String,
+        mimeType: String
+    ) async -> Attachment? {
+        guard let client, let cid = channelId ?? activeChannelId else { return nil }
         do {
-            let res = try await client.uploadFile(channelId: channelId, filename: filename, mimeType: mimeType, data: data)
+            let res = try await client.uploadFile(channelId: cid, filename: filename, mimeType: mimeType, data: data)
             return res.attachment
         } catch {
             errorMessage = error.localizedDescription
@@ -1413,14 +1422,21 @@ final class AppStore {
         return list
     }
 
-    func sendReply(channelId: String? = nil, rootId: String, body: String, alsoSendToChannel: Bool = false) async -> Message? {
+    func sendReply(
+        channelId: String? = nil,
+        rootId: String,
+        body: String,
+        alsoSendToChannel: Bool = false,
+        attachmentIds: [String] = []
+    ) async -> Message? {
         guard let client, let cid = channelId ?? activeChannelId else { return nil }
         do {
             let reply = try await client.postMessage(
                 channelId: cid,
                 body: body,
                 threadRootId: rootId,
-                alsoSendToChannel: alsoSendToChannel
+                alsoSendToChannel: alsoSendToChannel,
+                attachmentIds: attachmentIds
             )
             appendThreadReply(reply, rootId: rootId)
             if alsoSendToChannel {

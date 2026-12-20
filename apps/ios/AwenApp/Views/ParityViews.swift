@@ -1,4 +1,5 @@
 import AwenKit
+import QuickLook
 import SwiftUI
 
 // MARK: - Channel Details Sheet (Pins, Members, Shared Files)
@@ -19,6 +20,8 @@ struct ChannelDetailsSheetView: View {
     @State private var showAddMember = false
     @State private var inspectedAgent: Actor?
     @State private var inspectedMember: Actor?
+    @State private var quickLookURL: URL?
+    @State private var loadingFileId: String?
     @State private var savingAutonomyAgentIds: Set<String> = []
     @State private var autonomyError: String?
 
@@ -393,6 +396,8 @@ struct ChannelDetailsSheetView: View {
                     if file.isImage {
                         dismiss()
                         store.lightboxAttachment = file
+                    } else {
+                        Task { await previewChannelFile(file) }
                     }
                 } label: {
                     HStack(spacing: 12) {
@@ -406,9 +411,18 @@ struct ChannelDetailsSheetView: View {
                             .clipShape(RoundedRectangle(cornerRadius: 8))
                         } else {
                             RoundedRectangle(cornerRadius: 8)
-                                .fill(Color.indigo.opacity(0.2))
+                                .fill(AwenTheme.accentSoft)
                                 .frame(width: 46, height: 46)
-                                .overlay(Image(systemName: "doc.fill").foregroundStyle(.indigo))
+                                .overlay(
+                                    Group {
+                                        if loadingFileId == file.id {
+                                            ProgressView().controlSize(.small)
+                                        } else {
+                                            Image(systemName: AttachmentFormatting.iconName(for: file))
+                                                .foregroundStyle(AwenTheme.accent)
+                                        }
+                                    }
+                                )
                         }
 
                         VStack(alignment: .leading, spacing: 3) {
@@ -428,6 +442,30 @@ struct ChannelDetailsSheetView: View {
                 }
                 .buttonStyle(.plain)
             }
+            .quickLookPreview($quickLookURL)
+        }
+    }
+
+    private func previewChannelFile(_ file: Attachment) async {
+        guard let urlStr = file.downloadUrl, let remoteURL = URL(string: urlStr) else { return }
+        loadingFileId = file.id
+        defer { loadingFileId = nil }
+        let safeName = file.filename.replacingOccurrences(of: "/", with: "_")
+        let cacheDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("awen-attachments", isDirectory: true)
+            .appendingPathComponent(file.id, isDirectory: true)
+        let localURL = cacheDir.appendingPathComponent(safeName)
+        if FileManager.default.fileExists(atPath: localURL.path) {
+            quickLookURL = localURL
+            return
+        }
+        do {
+            try FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
+            let (data, _) = try await URLSession.shared.data(from: remoteURL)
+            try data.write(to: localURL, options: .atomic)
+            quickLookURL = localURL
+        } catch {
+            store.showNotice("Couldn't open \(file.filename): \(error.localizedDescription)")
         }
     }
 
