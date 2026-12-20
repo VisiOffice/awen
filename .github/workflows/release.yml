@@ -288,7 +288,7 @@ jobs:
 
   package-desktop-linux:
     name: Package Desktop (Linux x86_64 AppImage + Tarball)
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - name: Checkout repository
