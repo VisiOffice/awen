@@ -66,6 +66,12 @@ services:
       AWEN_RUNTIME_SECRET: ${AWEN_RUNTIME_SECRET:-}
       AWEN_ACCOUNTS_BASE_URL: ${AWEN_ACCOUNTS_BASE_URL:-https://accounts.visioffice.app}
       AWEN_WRITE_URL: ${AWEN_WRITE_URL:-https://app.visiwrite.app}
+      AWEN_APNS_TOPIC: ${AWEN_APNS_TOPIC:-app.visioffice.awen}
+      AWEN_APNS_KEY_ID: ${AWEN_APNS_KEY_ID:-}
+      AWEN_APNS_TEAM_ID: ${AWEN_APNS_TEAM_ID:-}
+      AWEN_APNS_PRIVATE_KEY: ${AWEN_APNS_PRIVATE_KEY:-}
+      AWEN_APNS_PRIVATE_KEY_PATH: ${AWEN_APNS_PRIVATE_KEY_PATH:-}
+      AWEN_APNS_SANDBOX: ${AWEN_APNS_SANDBOX:-false}
     depends_on:
       postgres:
         condition: service_healthy

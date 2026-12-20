@@ -8,7 +8,20 @@ import AppKit
 
 #if os(iOS)
 final class AwenAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
-    weak var store: AppStore?
+    weak var store: AppStore? {
+        didSet {
+            if let token = pendingAPNsToken, let store {
+                pendingAPNsToken = nil
+                Task { @MainActor in await store.registerAPNsToken(token) }
+            }
+            if let tap = pendingTap, let store {
+                pendingTap = nil
+                Task { @MainActor in await store.handleNotificationTap(workspaceId: tap.workspaceId, channelId: tap.channelId) }
+            }
+        }
+    }
+    private var pendingAPNsToken: String?
+    private var pendingTap: (workspaceId: String?, channelId: String)?
 
     func application(
         _ application: UIApplication,
@@ -21,19 +34,67 @@ final class AwenAppDelegate: NSObject, UIApplicationDelegate, UNUserNotification
     func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
         let hex = deviceToken.map { String(format: "%02x", $0) }.joined()
         Task { @MainActor [weak self] in
-            await self?.store?.registerAPNsToken(hex)
+            guard let self else { return }
+            if let store = self.store {
+                await store.registerAPNsToken(hex)
+            } else {
+                self.pendingAPNsToken = hex
+            }
         }
     }
 
     func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {
-        // Simulator or push entitlement unavailable — non-fatal.
+        print("[APNs] Failed to register for remote notifications: \(error.localizedDescription)")
+    }
+
+    func application(
+        _ application: UIApplication,
+        didReceiveRemoteNotification userInfo: [AnyHashable: Any],
+        fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void
+    ) {
+        let workspaceId = userInfo["workspace_id"] as? String
+        let channelId = userInfo["channel_id"] as? String
+        guard let channelId, !channelId.isEmpty else {
+            completionHandler(.noData)
+            return
+        }
+        Task { @MainActor [weak self] in
+            if let store = self?.store {
+                await store.handleBackgroundPush(workspaceId: workspaceId, channelId: channelId)
+                completionHandler(.newData)
+            } else {
+                completionHandler(.noData)
+            }
+        }
     }
 
     func userNotificationCenter(
         _ center: UNUserNotificationCenter,
         willPresent notification: UNNotification
     ) async -> UNNotificationPresentationOptions {
-        [.banner, .sound, .badge]
+        let channelId = notification.request.content.userInfo["channel_id"] as? String
+        let isViewingChannel = await MainActor.run {
+            channelId != nil && self.store?.activeChannelId == channelId
+        }
+        return isViewingChannel ? [] : [.banner, .sound, .badge]
+    }
+
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse
+    ) async {
+        let userInfo = response.notification.request.content.userInfo
+        guard let channelId = userInfo["channel_id"] as? String, !channelId.isEmpty else { return }
+        let workspaceId = userInfo["workspace_id"] as? String
+        await MainActor.run {
+            if let store = self.store {
+                Task { @MainActor in
+                    await store.handleNotificationTap(workspaceId: workspaceId, channelId: channelId)
+                }
+            } else {
+                self.pendingTap = (workspaceId, channelId)
+            }
+        }
     }
 }
 #elseif os(macOS)
@@ -57,6 +118,22 @@ final class AwenAppDelegate: NSObject, NSApplicationDelegate, UNUserNotification
     ) async -> UNNotificationPresentationOptions {
         [.banner, .sound, .badge]
     }
+
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse
+    ) async {
+        let userInfo = response.notification.request.content.userInfo
+        guard let channelId = userInfo["channel_id"] as? String, !channelId.isEmpty else { return }
+        let workspaceId = userInfo["workspace_id"] as? String
+        await MainActor.run {
+            if let store = self.store {
+                Task { @MainActor in
+                    await store.handleNotificationTap(workspaceId: workspaceId, channelId: channelId)
+                }
+            }
+        }
+    }
 }
 #endif
 
@@ -67,6 +144,7 @@ struct AwenApp: App {
     #elseif os(macOS)
     @NSApplicationDelegateAdaptor(AwenAppDelegate.self) private var delegate
     #endif
+    @Environment(\.scenePhase) private var scenePhase
     @State private var store = AppStore()
 
     var body: some Scene {
@@ -85,6 +163,18 @@ struct AwenApp: App {
                 delegate.store = store
                 #endif
                 Task { await store.bootIfNeeded() }
+            }
+            .onChange(of: scenePhase) { _, phase in
+                #if os(iOS)
+                switch phase {
+                case .background:
+                    Task { await store.handleEnterBackground() }
+                case .active:
+                    Task { await store.handleBecomeActive() }
+                default:
+                    break
+                }
+                #endif
             }
             .onOpenURL { url in
                 Task { await store.handleCallbackURL(url) }

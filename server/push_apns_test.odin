@@ -9,6 +9,8 @@ import "core:os"
 import "core:strings"
 import "core:testing"
 
+import "awen:protocol"
+
 @(private = "file")
 generate_test_p8_pem :: proc(
 	t: ^testing.T,
@@ -216,4 +218,81 @@ test_apns_escaped_newlines_file_path_and_override :: proc(t: ^testing.T) {
 	bad_signer: APNs_Token_Signer
 	bad_err := apns_signer_init(&bad_signer, "KEY1234567", "TEAM123456", "not-a-valid-pem")
 	testing.expect(t, bad_err != "", "invalid PEM must return an error")
+}
+
+@(test)
+test_apns_payload_blind_wake_and_rich_alerts :: proc(t: ^testing.T) {
+	// 1. blind_wake == true must NEVER leak message text, sender, or channel name.
+	blind_dev := protocol.Push_Device{
+		platform     = "apns",
+		device_token = "deadbeef",
+		blind_wake   = true,
+	}
+	blind_body, blind_type, blind_prio, blind_ok := build_apns_payload(
+		blind_dev,
+		"ws_1",
+		"ch_secret",
+		42,
+		"Alice",
+		"board-confidential",
+		"private",
+		"Top secret numbers",
+		context.temp_allocator,
+	)
+	testing.expect(t, blind_ok)
+	testing.expect_value(t, blind_type, "alert")
+	testing.expect_value(t, blind_prio, "10")
+	testing.expect(t, strings.contains(blind_body, `"title":"Awen"`))
+	testing.expect(t, strings.contains(blind_body, `"body":"New message"`))
+	testing.expect(t, strings.contains(blind_body, `"channel_id":"ch_secret"`))
+	testing.expect(t, !strings.contains(blind_body, "Top secret"))
+	testing.expect(t, !strings.contains(blind_body, "Alice"))
+	testing.expect(t, !strings.contains(blind_body, "board-confidential"))
+
+	// 2. blind_wake == false in a channel includes #channel title, sender subtitle, and preview.
+	rich_dev := protocol.Push_Device{
+		platform     = "apns",
+		device_token = "deadbeef",
+		blind_wake   = false,
+	}
+	ch_body, ch_type, ch_prio, ch_ok := build_apns_payload(
+		rich_dev,
+		"ws_1",
+		"ch_gen",
+		43,
+		"Robert O'Neill",
+		"general",
+		"public",
+		"Ship it!",
+		context.temp_allocator,
+	)
+	testing.expect(t, ch_ok)
+	testing.expect_value(t, ch_type, "alert")
+	testing.expect_value(t, ch_prio, "10")
+	testing.expect(t, strings.contains(ch_body, `"title":"#general"`))
+	testing.expect(t, strings.contains(ch_body, `"subtitle":"Robert O'Neill"`))
+	testing.expect(t, strings.contains(ch_body, `"body":"Ship it!"`))
+	testing.expect(t, strings.contains(ch_body, `"thread-id":"ch_gen"`))
+
+	// 3. blind_wake == false in a DM uses sender as title without redundant subtitle.
+	dm_body, _, _, dm_ok := build_apns_payload(
+		rich_dev,
+		"ws_1",
+		"ch_dm",
+		44,
+		"Robert O'Neill",
+		"Robert O'Neill",
+		"dm",
+		"Hey there",
+		context.temp_allocator,
+	)
+	testing.expect(t, dm_ok)
+	testing.expect(t, strings.contains(dm_body, `"title":"Robert O'Neill"`))
+	testing.expect(t, !strings.contains(dm_body, `"subtitle"`))
+	testing.expect(t, strings.contains(dm_body, `"body":"Hey there"`))
+
+	// 4. Preview normalization collapses whitespace and handles attachment-only messages.
+	testing.expect_value(t, push_preview_text("  hello\n\tworld  ", false), "hello world")
+	testing.expect_value(t, push_preview_text("", true), "Sent an attachment")
+	testing.expect_value(t, push_preview_text("", false), "New message")
 }

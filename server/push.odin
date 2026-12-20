@@ -3,6 +3,7 @@ package server
 import "core:encoding/json"
 import "core:fmt"
 import "core:strings"
+import "core:sync"
 import "core:thread"
 
 import "awen:httpclient"
@@ -36,11 +37,154 @@ Push_Dispatch_Job :: struct {
 	workspace_id:     string,
 	channel_id:       string,
 	event_seq:        i64,
+	sender_name:      string,
+	channel_name:     string,
+	channel_kind:     string,
+	preview:          string,
 	devices:          []protocol.Push_Device,
 }
 
-// Dispatches silent blind-wake push notifications to offline channel members.
-// NEVER includes message content, sender names, or channel names in push payloads.
+@(private)
+store_push_message_context :: proc(
+	s: ^Store,
+	channel_id, author_id: string,
+	allocator := context.allocator,
+) -> (
+	sender_name, channel_name, channel_kind: string,
+) {
+	sync.mutex_lock(&s.mu)
+	defer sync.mutex_unlock(&s.mu)
+	if act, ok := s.actors[author_id]; ok {
+		name := act.display_name if act.display_name != "" else act.handle
+		sender_name = strings.clone(name, allocator)
+	}
+	if ch, ok := s.channels[channel_id]; ok {
+		channel_name = strings.clone(ch.name, allocator)
+		channel_kind = strings.clone(ch.kind, allocator)
+	}
+	return
+}
+
+// Normalizes message text into a single-line notification preview capped at 140 runes.
+push_preview_text :: proc(body: string, has_attachments: bool, allocator := context.temp_allocator) -> string {
+	b := strings.builder_make(0, min(len(body), 160), allocator)
+	prev_space := true
+	rune_count := 0
+	truncated := false
+	for r in body {
+		is_ws := r == ' ' || r == '\n' || r == '\r' || r == '\t'
+		if is_ws {
+			if !prev_space && rune_count < 140 {
+				strings.write_byte(&b, ' ')
+				rune_count += 1
+				prev_space = true
+			}
+			continue
+		}
+		if rune_count >= 140 {
+			truncated = true
+			break
+		}
+		strings.write_rune(&b, r)
+		rune_count += 1
+		prev_space = false
+	}
+	res := strings.trim_space(strings.to_string(b))
+	if res == "" {
+		strings.builder_destroy(&b)
+		return strings.clone("Sent an attachment" if has_attachments else "New message", allocator)
+	}
+	if truncated {
+		strings.write_string(&b, "…")
+		return strings.trim_space(strings.to_string(b))
+	}
+	return res
+}
+
+// Builds the JSON payload and APNs headers for a device.
+// Devices with `blind_wake == true` NEVER receive message content, sender names,
+// or channel names — only a generic alert + wake metadata so iOS delivers reliably.
+build_apns_payload :: proc(
+	dev: protocol.Push_Device,
+	workspace_id, channel_id: string,
+	event_seq: i64,
+	sender_name, channel_name, channel_kind, preview: string,
+	allocator := context.temp_allocator,
+) -> (
+	body: string,
+	push_type: string,
+	priority: string,
+	ok: bool,
+) {
+	Aps_Alert :: struct {
+		title:    string `json:"title"`,
+		subtitle: string `json:"subtitle,omitempty"`,
+		body:     string `json:"body"`,
+	}
+	Aps_Body :: struct {
+		alert:             Aps_Alert `json:"alert"`,
+		sound:             string    `json:"sound"`,
+		thread_id:         string    `json:"thread-id"`,
+		content_available: int       `json:"content-available"`,
+	}
+	Apns_Payload :: struct {
+		aps:          Aps_Body `json:"aps"`,
+		awen_wake:    bool     `json:"awen_wake"`,
+		workspace_id: string   `json:"workspace_id"`,
+		channel_id:   string   `json:"channel_id"`,
+		event_seq:    i64      `json:"event_seq"`,
+	}
+
+	alert: Aps_Alert
+	if dev.blind_wake {
+		alert = Aps_Alert{
+			title = "Awen",
+			body  = "New message",
+		}
+	} else if channel_kind == "dm" {
+		alert = Aps_Alert{
+			title = sender_name if sender_name != "" else "Direct Message",
+			body  = preview if preview != "" else "New message",
+		}
+	} else if channel_kind == "group_dm" {
+		alert = Aps_Alert{
+			title    = channel_name if channel_name != "" else "Group Message",
+			subtitle = sender_name,
+			body     = preview if preview != "" else "New message",
+		}
+	} else {
+		title := fmt.tprintf("#%s", channel_name) if channel_name != "" else "Awen"
+		alert = Aps_Alert{
+			title    = title,
+			subtitle = sender_name,
+			body     = preview if preview != "" else "New message",
+		}
+	}
+
+	raw, err := json.marshal(
+		Apns_Payload{
+			aps = Aps_Body{
+				alert             = alert,
+				sound             = "default",
+				thread_id         = channel_id,
+				content_available = 1,
+			},
+			awen_wake    = true,
+			workspace_id = workspace_id,
+			channel_id   = channel_id,
+			event_seq    = event_seq,
+		},
+		allocator = allocator,
+	)
+	if err != nil {
+		return "", "", "", false
+	}
+	return string(raw), "alert", "10", true
+}
+
+// Dispatches push notifications to offline channel members.
+// Webhook relays and devices with `blind_wake == true` NEVER include message content,
+// sender names, or channel names.
 push_dispatch_message_wake :: proc(srv: ^Server, msg: protocol.Message) {
 	if !push_config_enabled(srv.cfg.push) {
 		return
@@ -92,6 +236,13 @@ push_dispatch_message_wake :: proc(srv: ^Server, msg: protocol.Message) {
 	job.workspace_id = strings.clone(msg.workspace_id)
 	job.channel_id = strings.clone(msg.channel_id)
 	job.event_seq = msg.seq
+	job.sender_name, job.channel_name, job.channel_kind = store_push_message_context(
+		&srv.store,
+		msg.channel_id,
+		msg.author_id,
+		context.allocator,
+	)
+	job.preview = push_preview_text(msg.body, len(msg.attachments) > 0, context.allocator)
 	job.devices = offline[:]
 
 	_ = thread.create_and_start_with_poly_data(job, push_dispatch_worker, self_cleanup = true)
@@ -112,18 +263,27 @@ push_dispatch_worker :: proc(job: ^Push_Dispatch_Job) {
 		}
 		delete(job.workspace_id)
 		delete(job.channel_id)
+		delete(job.sender_name)
+		delete(job.channel_name)
+		delete(job.channel_kind)
+		delete(job.preview)
 		free(job)
 		free_all(context.temp_allocator)
 	}
 
 	for dev in job.devices {
-		push_send_blind_wake(job.cfg, dev, job.workspace_id, job.channel_id, job.event_seq)
+		push_send_device(job, dev)
 	}
 }
 
 @(private)
-push_send_blind_wake :: proc(cfg: Push_Config, dev: protocol.Push_Device, workspace_id, channel_id: string, event_seq: i64) {
-	// 1. Generic blind-wake webhook relay (if configured)
+push_send_device :: proc(job: ^Push_Dispatch_Job, dev: protocol.Push_Device) {
+	cfg := job.cfg
+	workspace_id := job.workspace_id
+	channel_id := job.channel_id
+	event_seq := job.event_seq
+
+	// 1. Generic blind-wake webhook relay (if configured) — always zero message text
 	if cfg.webhook_url != "" {
 		Webhook_Wake :: struct {
 			awen_wake:    bool   `json:"awen_wake"`,
@@ -156,44 +316,43 @@ push_send_blind_wake :: proc(cfg: Push_Config, dev: protocol.Push_Device, worksp
 		return
 	}
 
-	// 2. Direct Apple APNs silent background wake (content-available: 1, zero message text)
+	// 2. Direct Apple APNs (HTTP/2 alert push; honors dev.blind_wake)
 	if dev.platform == "apns" && cfg.apns_bearer_token != "" {
 		host := "https://api.sandbox.push.apple.com" if cfg.apns_sandbox else "https://api.push.apple.com"
 		topic := cfg.apns_topic if cfg.apns_topic != "" else "app.visioffice.awen"
 		url := fmt.tprintf("%s/3/device/%s", host, dev.device_token)
-		Aps_Body :: struct {
-			content_available: int `json:"content-available"`,
-		}
-		Apns_Wake :: struct {
-			aps:          Aps_Body `json:"aps"`,
-			awen_wake:    bool     `json:"awen_wake"`,
-			workspace_id: string   `json:"workspace_id"`,
-			channel_id:   string   `json:"channel_id"`,
-			event_seq:    i64      `json:"event_seq"`,
-		}
-		if body, err := json.marshal(
-			Apns_Wake{
-				aps          = Aps_Body{content_available = 1},
-				awen_wake    = true,
-				workspace_id = workspace_id,
-				channel_id   = channel_id,
-				event_seq    = event_seq,
-			},
-			allocator = context.temp_allocator,
-		); err == nil {
-			_ = httpclient.post(
+		if body, push_type, priority, ok := build_apns_payload(
+			dev,
+			workspace_id,
+			channel_id,
+			event_seq,
+			job.sender_name,
+			job.channel_name,
+			job.channel_kind,
+			job.preview,
+			context.temp_allocator,
+		); ok {
+			resp := httpclient.post(
 				url,
-				string(body),
+				body,
 				{
 					"Content-Type: application/json",
 					fmt.tprintf("authorization: bearer %s", cfg.apns_bearer_token),
-					"apns-push-type: background",
-					"apns-priority: 5",
+					fmt.tprintf("apns-push-type: %s", push_type),
+					fmt.tprintf("apns-priority: %s", priority),
 					fmt.tprintf("apns-topic: %s", topic),
 				},
 				5,
 				context.temp_allocator,
 			)
+			if resp.err != "" || resp.status != 200 {
+				fmt.eprintfln(
+					"[push/apns] delivery failed status=%d err=%s body=%s",
+					resp.status,
+					resp.err,
+					resp.body,
+				)
+			}
 		}
 		return
 	}

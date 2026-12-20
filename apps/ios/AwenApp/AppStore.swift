@@ -80,6 +80,8 @@ final class AppStore {
     @ObservationIgnored private var agentProfilePrefetchTask: Task<Void, Never>?
     @ObservationIgnored private var seenThreadReplyIds: Set<String> = []
     @ObservationIgnored private var seenAcceptedSuggestionIds: Set<String> = []
+    @ObservationIgnored private var lastAPNsHexToken: String?
+    @ObservationIgnored private var pendingPushRoute: (workspaceId: String?, channelId: String)?
     var starredChannelIDs: Set<String> = []
     var notifPrefsByChannel: [String: ChannelNotifLevel] = [:]
     var dndUntil: Int64 = 0
@@ -666,12 +668,22 @@ final class AppStore {
                 if let u = ch.unreadCount, u > 0 { unread[ch.id] = u }
             }
             self.unreadByChannel = unread
+            syncAppBadgeCount()
 
-            if let first = loadedChannels.first(where: { $0.name == "general" }) ?? loadedChannels.first {
+            if let pending = pendingPushRoute,
+               pending.workspaceId == nil || pending.workspaceId == wsId,
+               loadedChannels.contains(where: { $0.id == pending.channelId }) {
+                pendingPushRoute = nil
+                await selectChannel(pending.channelId, navigate: true)
+            } else if let first = loadedChannels.first(where: { $0.name == "general" }) ?? loadedChannels.first {
                 await selectChannel(first.id, navigate: !usesTabBar)
             }
 
             await connectSocket(workspaceId: wsId, channelIds: loadedChannels.map(\.id))
+            requestPushNotifications()
+            if let token = lastAPNsHexToken {
+                await registerAPNsToken(token)
+            }
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -691,6 +703,7 @@ final class AppStore {
         if navigate { showDetail() }
         highlightedMessageID = nil
         unreadByChannel.removeValue(forKey: channelId)
+        syncAppBadgeCount()
         channelPins = pinsByChannel[channelId] ?? []
         hasMoreMessages = hasMoreByChannel[channelId] ?? false
 
@@ -1959,8 +1972,76 @@ final class AppStore {
     }
 
     func registerAPNsToken(_ hexToken: String) async {
+        lastAPNsHexToken = hexToken
         guard let client, isSignedIn else { return }
-        _ = try? await client.registerPushDevice(platform: "apns", deviceToken: hexToken, blindWake: true)
+        _ = try? await client.registerPushDevice(platform: "apns", deviceToken: hexToken, blindWake: false)
+    }
+
+    func handleNotificationTap(workspaceId: String?, channelId: String) async {
+        guard isSignedIn else {
+            pendingPushRoute = (workspaceId, channelId)
+            return
+        }
+        if let workspaceId, !workspaceId.isEmpty, workspaceId != activeWorkspace?.id {
+            if let targetWs = workspaces.first(where: { $0.id == workspaceId }) {
+                pendingPushRoute = (workspaceId, channelId)
+                await switchWorkspace(targetWs)
+                return
+            }
+        }
+        if channels.contains(where: { $0.id == channelId }) {
+            await selectChannel(channelId, navigate: true)
+        } else {
+            pendingPushRoute = (workspaceId, channelId)
+        }
+    }
+
+    func handleBackgroundPush(workspaceId: String?, channelId: String) async {
+        guard let client, isSignedIn else { return }
+        let wsId = workspaceId ?? activeWorkspace?.id
+        guard let wsId else { return }
+        if let loadedChannels = try? await client.listChannels(workspaceId: wsId) {
+            if wsId == activeWorkspace?.id {
+                var unread: [String: Int] = [:]
+                for ch in loadedChannels {
+                    if let u = ch.unreadCount, u > 0 { unread[ch.id] = u }
+                }
+                self.unreadByChannel = unread
+                syncAppBadgeCount()
+            }
+        }
+    }
+
+    func handleEnterBackground() async {
+        syncAppBadgeCount()
+        // Keep the socket alive while in a live Sync call; otherwise disconnect cleanly so
+        // the server stops treating this iOS device as actively online and delivers APNs immediately.
+        guard joinedJam == nil else { return }
+        await socket?.disconnect()
+        wsStatus = .disconnected
+    }
+
+    func handleBecomeActive() async {
+        guard let client, isSignedIn, let wsId = activeWorkspace?.id else { return }
+        if wsStatus == .disconnected {
+            await connectSocket(workspaceId: wsId, channelIds: channels.map(\.id))
+        }
+        if let loadedChannels = try? await client.listChannels(workspaceId: wsId) {
+            self.channels = loadedChannels.sorted { $0.name < $1.name }
+            var unread: [String: Int] = [:]
+            for ch in loadedChannels {
+                if let u = ch.unreadCount, u > 0, ch.id != activeChannelId {
+                    unread[ch.id] = u
+                }
+            }
+            self.unreadByChannel = unread
+            syncAppBadgeCount()
+        }
+    }
+
+    func syncAppBadgeCount() {
+        let total = unreadByChannel.values.reduce(0, +)
+        UNUserNotificationCenter.current().setBadgeCount(total) { _ in }
     }
 
     private func requestPushNotifications() {

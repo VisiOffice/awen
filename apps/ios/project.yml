@@ -18,6 +18,10 @@ targets:
     platform: iOS
     sources:
       - path: AwenApp
+    entitlements:
+      path: AwenApp/Awen.entitlements
+      properties:
+        aps-environment: development
     info:
       path: AwenApp/Info.plist
       # xcodegen regenerates Info.plist from these on every `xcodegen generate`,
