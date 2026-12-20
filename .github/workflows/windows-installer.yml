@@ -130,6 +130,8 @@ jobs:
           $dagdaDir = (Resolve-Path ".tools\dagda-$($lock.dagda.version)").Path
           $env:LIB = "C:\vcpkg\installed\x64-windows\lib;$env:LIB"
 
+          python -c "from pathlib import Path; p = Path(r'$dagdaDir') / 'scripts/dagda_package/windows.py'; s = p.read_text(encoding='utf-8'); p.write_text(s.replace('wintrust', 'wintrust wldap32', 1), encoding='utf-8') if 'wldap32' not in s else None"
+
           python (Join-Path $dagdaDir 'scripts\dagda-package.py') windows `
             --installer dagda `
             --manifest apps/desktop/package.json `
