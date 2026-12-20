@@ -27,7 +27,7 @@ ID_POLISH_TH_SEND_ICON        :: dagda.Object_Id(4_906)
 // Per-visible-row saved-message bookmark SVG icon (4_920 .. 4_967, MAX_VISIBLE_MSGS = 48).
 ID_POLISH_MSG_SAVED_ICON_BASE :: dagda.Object_Id(4_920)
 
-NUM_UI_TRANSITIONS :: 5
+NUM_UI_TRANSITIONS :: 6
 
 THREAD_COMP_MARGIN_X    :: f32(14)
 THREAD_COMP_TOP_PAD     :: f32(8)
@@ -101,6 +101,11 @@ init_ui_transitions :: proc(app: ^Desktop_App) {
 			id         = ID_MSG_PILL_BG,
 			properties = {.Opacity, .Color},
 			curve      = dagda.transition_ease_out(90),
+		},
+		{
+			id         = ID_SIGNIN_MARK_TAIL,
+			properties = {.Geometry, .Opacity, .Color},
+			curve      = dagda.transition_ease_out(140),
 		},
 	}
 }

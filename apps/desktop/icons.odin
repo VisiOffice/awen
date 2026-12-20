@@ -35,6 +35,13 @@ IMG_ICON_SIDEBAR       :: u64(20)
 IMG_ICON_CHEVRON_RIGHT :: u64(22)
 IMG_ICON_HASH          :: u64(23)
 IMG_ICON_USERS         :: u64(24)
+// Official Awen brand mark layers (body + detached coral speech tail)
+IMG_LOGO_BODY          :: u64(25)
+IMG_LOGO_TAIL          :: u64(26)
+
+AWEN_BRAND_CORAL       :: dagda.Color{249, 104, 56, 255}
+AWEN_BRAND_LIGHT_BODY  :: dagda.Color{245, 247, 252, 255}
+AWEN_BRAND_NAVY_TILE   :: dagda.Color{25, 32, 47, 255}
 
 // Clean filled/stroked 20x20 Lucide-style SVGs rasterized and tinted by Dagda's SVG engine.
 @(private = "file")
@@ -199,6 +206,20 @@ SVG_USERS_STR :: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" wi
 	`<path fill="none" stroke="#ffffff" stroke-width="2.0" stroke-linecap="round" stroke-linejoin="round" d="M16 3.13a4 4 0 0 1 0 7.75"/>` +
 	`</svg>`
 
+// Official Awen vector mark: split into two monochrome white SVGs so Dagda tints
+// the lowercase 'a' body and the detached coral speech-bubble tail independently.
+@(private = "file")
+SVG_LOGO_BODY_STR :: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">` +
+	`<g transform="translate(0 512) scale(0.045714 -0.045714)" fill="#ffffff" stroke="none">` +
+	`<path d="M4900 10409 c-1172 -112 -2192 -589 -3011 -1408 -1134 -1135 -1623 -2717 -1330 -4304 360 -1946 1963 -3520 3922 -3851 366 -62 968 -85 1274 -48 607 73 1092 215 1521 443 l115 61 442 492 c243 270 555 617 692 771 138 153 340 378 450 500 488 539 1095 1213 1119 1242 l26 31 -3 2689 c-3 3050 8 2716 -93 2918 -116 234 -295 385 -534 452 -99 28 -1052 27 -1150 0 -303 -86 -517 -302 -605 -612 -23 -81 -21 -79 -68 -47 -466 318 -1206 579 -1867 658 -158 19 -749 28 -900 13z m664 -2404 c1366 -160 2331 -1417 2126 -2770 -189 -1245 -1338 -2154 -2585 -2046 -1800 156 -2809 2132 -1873 3666 490 801 1415 1257 2332 1150z"/>` +
+	`</g></svg>`
+
+@(private = "file")
+SVG_LOGO_TAIL_STR :: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">` +
+	`<g transform="translate(0 512) scale(0.045714 -0.045714)" fill="#ffffff" stroke="none">` +
+	`<path d="M9955 3579 c-204 -221 -864 -956 -1285 -1428 -179 -201 -357 -401 -397 -445 -40 -45 -73 -84 -73 -88 -1 -40 453 -343 701 -468 510 -257 1178 -424 1417 -355 352 102 516 510 328 816 -18 30 -55 90 -83 134 -166 266 -296 598 -372 945 -49 225 -63 372 -70 744 l-6 320 -160 -175z"/>` +
+	`</g></svg>`
+
 // Populates the reserved trailing slots of app.dagda_images with monochrome SVG icons.
 register_ui_svg_icons :: proc(app: ^Desktop_App) {
 	base := MAX_CACHED_IMAGES
@@ -231,6 +252,31 @@ register_ui_svg_icons :: proc(app: ^Desktop_App) {
 	app.dagda_images[base + 20] = {id = IMG_ICON_CHEVRON_RIGHT, format = .SVG, bytes = transmute([]byte)string(SVG_CHEVRON_RIGHT_STR)}
 	app.dagda_images[base + 21] = {id = IMG_ICON_HASH,          format = .SVG, bytes = transmute([]byte)string(SVG_HASH_STR)}
 	app.dagda_images[base + 22] = {id = IMG_ICON_USERS,         format = .SVG, bytes = transmute([]byte)string(SVG_USERS_STR)}
+	// Official Awen brand mark layers
+	app.dagda_images[base + 23] = {id = IMG_LOGO_BODY,          format = .SVG, bytes = transmute([]byte)string(SVG_LOGO_BODY_STR)}
+	app.dagda_images[base + 24] = {id = IMG_LOGO_TAIL,          format = .SVG, bytes = transmute([]byte)string(SVG_LOGO_TAIL_STR)}
+}
+
+// Emits the two-layer vector Awen mark (lowercase 'a' + detached coral speech tail).
+// When loading is true, nudges the tail slightly outward along the diagonal cut so
+// Dagda's transition engine animates it smoothly (and snaps cleanly under reduced motion).
+add_awen_logo_mark :: proc(
+	app: ^Desktop_App,
+	c: ^Builder_Cursor,
+	body_id: dagda.Object_Id,
+	tail_id: dagda.Object_Id,
+	bounds: dagda.Rect,
+	body_tint: dagda.Color,
+	loading := false,
+) {
+	add_svg_icon(app, c, body_id, "signin.mark_glyph", IMG_LOGO_BODY, bounds, body_tint)
+	tail_bounds := bounds
+	if loading {
+		shift := max(bounds.width * 0.05, 1.5)
+		tail_bounds.x += shift
+		tail_bounds.y += shift
+	}
+	add_svg_icon(app, c, tail_id, "signin.mark_tail", IMG_LOGO_TAIL, tail_bounds, AWEN_BRAND_CORAL)
 }
 
 // Emits a crisp monochrome tinted SVG icon element (non-interactive; safe to layer over buttons).

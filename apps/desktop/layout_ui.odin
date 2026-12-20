@@ -470,11 +470,9 @@ build_signin_screen :: proc(app: ^Desktop_App, c: ^Builder_Cursor, win: dagda.Si
 	fw := card_w - pad * 2
 	y := cy + 28
 
-	// Brand gradient mark + title + subtitle.
-	add_rect(app, c, ID_SIGNIN_MARK_BG, "signin.mark", {cx + pad, y, 44, 44}, t.accent, radius = 12)
-	add_label(app, c, ID_SIGNIN_MARK_TXT, "signin.mark_glyph", "A", {cx + pad, y - 1, 44, 44}, {
-		box = .None, color = {255, 255, 255, 255}, font_size = 24, align = .Center, valign = .Middle, inset = 0,
-	})
+	// Official Awen rounded dark tile + two-layer vector mark (animates tail while connecting).
+	add_rect(app, c, ID_SIGNIN_MARK_BG, "signin.mark", {cx + pad, y, 44, 44}, AWEN_BRAND_NAVY_TILE, radius = 12)
+	add_awen_logo_mark(app, c, ID_SIGNIN_MARK_TXT, ID_SIGNIN_MARK_TAIL, {cx + pad + 6, y + 6, 32, 32}, AWEN_BRAND_LIGHT_BODY, app.connecting)
 	signed_out := app.signed_out_notice
 	title_txt := "You've been signed out" if signed_out else "Awen"
 	subtitle_txt := "Your session ended. Sign in again to continue." if signed_out else "Fast, open-source team chat for humans & AI agents"

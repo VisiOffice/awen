@@ -1619,13 +1619,22 @@ init_menus_and_actions :: proc(app: ^Desktop_App) {
 		{position = 0.0, color = {99, 102, 241, 255}},  // Indigo #6366F1
 		{position = 1.0, color = {56, 189, 248, 255}},  // Sky    #38BDF8
 	}
+	app.logo_tile_stops = {
+		{position = 0.0, color = {30, 39, 59, 255}},    // Midnight #1E273B
+		{position = 1.0, color = {17, 22, 35, 255}},    // Deep     #111623
+	}
 	brand_grad := dagda.Gradient{
 		kind          = .Linear,
 		angle_degrees = 135,
 		stops         = app.brand_stops[:],
 	}
+	logo_tile_grad := dagda.Gradient{
+		kind          = .Linear,
+		angle_degrees = 180,
+		stops         = app.logo_tile_stops[:],
+	}
 	app.gradients = {
-		{id = ID_SIGNIN_MARK_BG, gradient = brand_grad},
+		{id = ID_SIGNIN_MARK_BG, gradient = logo_tile_grad},
 		{id = ID_WS_MARK_BG,     gradient = brand_grad},
 	}
 

@@ -65,6 +65,7 @@ import {
   type AcceptedSuggestionNotice,
 } from "./components/AgentSuggestionCard";
 import { AuthScreen } from "./components/AuthScreen";
+import { AwenLogo } from "./components/AwenLogo";
 import { ChannelDetailsDrawer, type ChannelDetailsTab } from "./components/ChannelDetailsDrawer";
 import { CustomEmojiModal } from "./components/CustomEmojiModal";
 import { EmojiPicker } from "./components/EmojiPicker";
@@ -3608,7 +3609,10 @@ export function App() {
   if (probing) {
     return (
       <div className="auth-page">
-        <div style={{ color: "var(--text-secondary)", fontSize: 14 }}>Loading Awen...</div>
+        <div className="awen-loading-splash">
+          <AwenLogo size={56} animated />
+          <div className="awen-loading-label">Loading Awen…</div>
+        </div>
       </div>
     );
   }
@@ -6491,7 +6495,7 @@ function SignedOutScreen() {
     <div className="auth-page">
       <div className="auth-card">
         <div className="brand-row">
-          <div className="brand-mark">A</div>
+          <AwenLogo size={34} />
           <h1 className="auth-title">You&apos;ve been signed out</h1>
         </div>
         <p className="auth-subtitle">

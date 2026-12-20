@@ -232,13 +232,14 @@ test_p2_transitions_registration_and_reduced_motion :: proc(t: ^testing.T) {
 		testing.expectf(t, id >= 4_900 && id <= 4_999, "ID_POLISH_* %d must stay within 4_900..4_999", id)
 	}
 
-	// 2. Verify all 5 transition specs are registered with valid IDs and crisp short ease-out curves.
+	// 2. Verify all transition specs are registered with valid IDs and crisp short ease-out curves.
 	expected_ids := [NUM_UI_TRANSITIONS]dagda.Object_Id{
 		ID_BG_RIGHT,
 		ID_HDR_DRAWER_SCRIM_BG,
 		ID_PREFS_CARD,
 		ID_PREFS_SCRIM,
 		ID_MSG_PILL_BG,
+		ID_SIGNIN_MARK_TAIL,
 	}
 	for exp, i in expected_ids {
 		tr := app.polish.transitions[i]

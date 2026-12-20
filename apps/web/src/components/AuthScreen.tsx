@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from "react";
 import { AwenApi } from "../lib/api";
+import { AwenLogo } from "./AwenLogo";
 import type { AuthSessionResponse, SessionConfig } from "../lib/types";
 
 interface AuthScreenProps {
@@ -58,7 +59,7 @@ export function AuthScreen({ initialServerUrl, authProbe, onAuthenticated }: Aut
       <div className="auth-page">
         <div className="auth-card">
           <div className="brand-row">
-            <div className="brand-mark">A</div>
+            <AwenLogo size={34} />
             <h1 className="auth-title">Awen</h1>
           </div>
           <p className="auth-subtitle">
@@ -88,7 +89,7 @@ export function AuthScreen({ initialServerUrl, authProbe, onAuthenticated }: Aut
     <div className="auth-page">
       <form className="auth-card" onSubmit={handleSubmit}>
         <div className="brand-row">
-          <div className="brand-mark">A</div>
+          <AwenLogo size={34} />
           <h1 className="auth-title">Awen</h1>
         </div>
         <p className="auth-subtitle">

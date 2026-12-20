@@ -97,6 +97,68 @@ button {
   margin-bottom: 6px;
 }
 
+.awen-logo {
+  display: block;
+  flex-shrink: 0;
+  color: var(--text-primary);
+}
+
+.awen-logo--animated .awen-logo-body {
+  transform-origin: 256px 256px;
+  animation: awen-breathe 1.6s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+}
+
+.awen-logo--animated .awen-logo-tail {
+  transform-origin: 396px 404px;
+  animation: awen-tail-pop 1.6s cubic-bezier(0.34, 1.56, 0.64, 1) infinite;
+}
+
+@keyframes awen-breathe {
+  0%, 100% {
+    transform: scale(1);
+    opacity: 0.92;
+  }
+  50% {
+    transform: scale(1.035);
+    opacity: 1;
+  }
+}
+
+@keyframes awen-tail-pop {
+  0%, 100% {
+    transform: translate(0, 0) scale(1);
+    opacity: 0.85;
+  }
+  35% {
+    transform: translate(-10px, -10px) scale(0.86);
+    opacity: 0.55;
+  }
+  65% {
+    transform: translate(6px, 6px) scale(1.08);
+    opacity: 1;
+  }
+}
+
+.awen-loading-splash {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+}
+
+.awen-loading-label {
+  color: var(--text-secondary);
+  font-size: 13px;
+  letter-spacing: 0.01em;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .awen-logo--animated .awen-logo-body,
+  .awen-logo--animated .awen-logo-tail {
+    animation: none;
+  }
+}
+
 .brand-mark {
   width: 34px;
   height: 34px;

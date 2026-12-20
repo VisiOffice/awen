@@ -35,7 +35,7 @@ TRAY_ICON_SZ  :: 24
 // Fixed capacities for Dagda's borrowed App slices (host-thread refreshed in build_canvas).
 MAX_RAIL_WORKSPACES         :: 9
 // Hover Pill (+3) + Preferences (+1) + #40 Composer (+3) + #41/#42 Header (+4) + #43/#44 Sidebar (+3)
-NUM_UI_ICONS                :: 23
+NUM_UI_ICONS                :: 25
 MAX_TOOLTIPS                :: 96
 MAX_ADMIN_AGENTS            :: 16
 MAX_DM_PICKER_ROWS          :: 32
@@ -89,6 +89,7 @@ ID_COMPOSER_CARD     :: dagda.Object_Id(11)
 // Sign-in form IDs.
 ID_SIGNIN_MARK_BG    :: dagda.Object_Id(18)
 ID_SIGNIN_MARK_TXT   :: dagda.Object_Id(19)
+ID_SIGNIN_MARK_TAIL  :: dagda.Object_Id(33)
 ID_SIGNIN_TITLE      :: dagda.Object_Id(20)
 ID_SIGNIN_SUBTITLE   :: dagda.Object_Id(21)
 ID_SIGNIN_SERVER_LBL :: dagda.Object_Id(22)
@@ -957,6 +958,7 @@ Desktop_App :: struct {
 	tokens:            controls.Tokens,
 	palette:           dagda.Palette,
 	brand_stops:       [2]dagda.Gradient_Stop,
+	logo_tile_stops:   [2]dagda.Gradient_Stop,
 	gradients:         [2]dagda.Element_Gradient,
 	elements:          [MAX_ELEMENTS]dagda.Canvas_Element,
 	graphics:          [MAX_GRAPHICS]sdlhost.Graphic,

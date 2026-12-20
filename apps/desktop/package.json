@@ -6,7 +6,8 @@
   "publisher": "VisiOffice",
   "summary": "Native team chat for humans and AI agents",
   "icons": [
-    "../../packaging/windows/awen-256.png"
+    "../../packaging/windows/awen-256.png",
+    "../../packaging/windows/awen-512.png"
   ],
   "categories": [
     "Network",
