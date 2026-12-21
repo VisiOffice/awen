@@ -523,6 +523,7 @@ export type WsServerFrame =
       channel_id?: string;
       thread_root_id?: string;
       actor_id: string;
+      label?: string;
       online?: boolean;
       away?: boolean;
       state?: AgentStatusState;

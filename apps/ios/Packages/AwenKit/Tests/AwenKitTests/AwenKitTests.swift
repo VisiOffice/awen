@@ -817,4 +817,39 @@ final class AwenKitTests: XCTestCase {
         XCTAssertEqual(roleProfile.role, "Release manager & QA watcher")
         XCTAssertEqual(roleProfile.roleSummary, "Release manager & QA watcher")
     }
+
+    func testDecodeThreadScopedTypingFrameWithLabel() throws {
+        let threadTypingJson = """
+        {
+          "op": "ephemeral",
+          "type": "typing",
+          "channel_id": "ch_1",
+          "thread_root_id": "msg_1",
+          "actor_id": "act_2",
+          "label": "Visitor",
+          "ts": 1734180002
+        }
+        """.data(using: .utf8)!
+        let frame = try JSONDecoder().decode(WsServerFrame.self, from: threadTypingJson)
+        XCTAssertEqual(frame.op, "ephemeral")
+        XCTAssertEqual(frame.type, "typing")
+        XCTAssertEqual(frame.channelId, "ch_1")
+        XCTAssertEqual(frame.threadRootId, "msg_1")
+        XCTAssertEqual(frame.actorId, "act_2")
+        XCTAssertEqual(frame.label, "Visitor")
+        XCTAssertEqual(frame.ts, 1734180002)
+
+        let channelTypingJson = """
+        {
+          "op": "ephemeral",
+          "type": "typing",
+          "channel_id": "ch_1",
+          "actor_id": "act_3",
+          "ts": 1734180003
+        }
+        """.data(using: .utf8)!
+        let chFrame = try JSONDecoder().decode(WsServerFrame.self, from: channelTypingJson)
+        XCTAssertNil(chFrame.threadRootId)
+        XCTAssertNil(chFrame.label)
+    }
 }

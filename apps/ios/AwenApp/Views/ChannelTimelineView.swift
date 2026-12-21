@@ -290,8 +290,8 @@ struct ChannelTimelineView: View {
                 AgentLiveStatusBar(statuses: store.activeAgentStatuses(in: cid, threadRootId: nil))
             }
 
-            if let cid = store.activeChannelId, let typers = store.typingByChannel[cid], !typers.isEmpty {
-                let names = typers.compactMap { store.actorsById[$0]?.displayName }
+            if let cid = store.activeChannelId {
+                let names = store.typingNames(channelId: cid)
                 if !names.isEmpty {
                     Text("\(names.joined(separator: ", ")) \(names.count == 1 ? "is" : "are") typing…")
                         .font(.caption2)

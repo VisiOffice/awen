@@ -605,8 +605,16 @@ fun formatAgentStatusLine(status: AgentStatus, actorDisplayName: String): String
     }
 }
 
-fun formatTypingLine(actorIds: Collection<String>, actorsById: Map<String, Actor>): String {
-    val names = actorIds.map { actorsById[it]?.displayName ?: it }.distinct()
+fun formatTypingLine(
+    actorIds: Collection<String>,
+    actorsById: Map<String, Actor>,
+    labelOverrides: Map<String, String> = emptyMap(),
+): String {
+    val names = actorIds.map { id ->
+        labelOverrides[id]?.trim()?.takeIf { it.isNotEmpty() }
+            ?: actorsById[id]?.displayName
+            ?: id
+    }.distinct()
     return when (names.size) {
         0 -> ""
         1 -> "${names[0]} is typing…"

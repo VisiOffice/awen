@@ -27,7 +27,12 @@ struct ThreadSheetView: View {
     private var threadDraftBinding: Binding<String> {
         Binding(
             get: { store.threadDraft(for: root.id) },
-            set: { store.setThreadDraft($0, for: root.id) }
+            set: { newValue in
+                store.setThreadDraft(newValue, for: root.id)
+                if !newValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    store.notifyTyping(channelId: root.channelId, threadRootId: root.id)
+                }
+            }
         )
     }
 
@@ -141,6 +146,16 @@ struct ThreadSheetView: View {
                 }
 
                 AgentLiveStatusBar(statuses: threadStatuses)
+
+                let threadTypingNames = store.typingNames(channelId: root.channelId, threadRootId: root.id)
+                if !threadTypingNames.isEmpty {
+                    Text("\(threadTypingNames.joined(separator: ", ")) \(threadTypingNames.count == 1 ? "is" : "are") typing…")
+                        .font(.caption2)
+                        .foregroundStyle(AwenTheme.textSecondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 4)
+                }
 
                 PendingAttachmentsStripView(attachments: $pendingAttachments)
 

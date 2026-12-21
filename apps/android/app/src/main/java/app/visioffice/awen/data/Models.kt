@@ -410,6 +410,7 @@ data class WsServerFrame(
     @SerialName("channel_id") val channelId: String? = null,
     @SerialName("thread_root_id") val threadRootId: String? = null,
     @SerialName("actor_id") val actorId: String? = null,
+    val label: String? = null,
     @SerialName("latest_seq") val latestSeq: Long? = null,
     val online: Boolean? = null,
     val state: String? = null,

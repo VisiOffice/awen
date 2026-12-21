@@ -925,8 +925,10 @@ fun ThreadSheet(
     actorsById: Map<String, Actor>,
     onlineActorIds: Set<String>,
     agentState: AgentWorkspaceState,
+    threadTypingLabels: Map<String, String> = emptyMap(),
     myActorId: String?,
     canResolveDrafts: Boolean,
+    onTyping: () -> Unit = {},
     onLoadReplies: suspend () -> List<Message>,
     onSendReply: suspend (body: String, alsoSendToChannel: Boolean) -> Message?,
     onSendDraft: suspend (draftId: String, channelId: String, editedBody: String?) -> Result<DraftSendResponse>,
@@ -1078,9 +1080,10 @@ fun ThreadSheet(
             }
 
             ChannelActivityStatusBar(
-                typingActorIds = emptyList(),
+                typingActorIds = threadTypingLabels.keys,
                 agentStatuses = threadStatuses,
                 actorsById = actorsById,
+                typingLabelOverrides = threadTypingLabels,
             )
 
             if (mentionMatch != null && mentionCandidates.isNotEmpty()) {
@@ -1109,7 +1112,10 @@ fun ThreadSheet(
             ) {
                 OutlinedTextField(
                     value = replyDraft,
-                    onValueChange = { replyDraft = it },
+                    onValueChange = { next ->
+                        replyDraft = next
+                        if (next.isNotBlank()) onTyping()
+                    },
                     placeholder = { Text("Reply in thread…") },
                     modifier = Modifier.weight(1f),
                     maxLines = 3,

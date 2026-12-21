@@ -45,8 +45,15 @@ public actor AwenSocket {
         sendJSON(["op": "subscribe", "channel_ids": Array(subscribedChannels)])
     }
 
-    public func sendTyping(channelId: String) {
-        sendJSON(["op": "typing", "channel_id": channelId])
+    public func sendTyping(channelId: String, threadRootId: String? = nil, label: String? = nil) {
+        var payload: [String: Any] = ["op": "typing", "channel_id": channelId]
+        if let threadRootId, !threadRootId.isEmpty {
+            payload["thread_root_id"] = threadRootId
+        }
+        if let label, !label.isEmpty {
+            payload["label"] = label
+        }
+        sendJSON(payload)
     }
 
     public func disconnect() {

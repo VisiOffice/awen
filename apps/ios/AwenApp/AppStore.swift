@@ -63,7 +63,10 @@ final class AppStore {
     @ObservationIgnored private var jamCallTask: Task<Void, Never>?
     var jamTranscripts: [JamTranscript] = []
     var wsStatus: AwenSocketStatus = .disconnected
-    var typingByChannel: [String: Set<String>] = [:]
+    var typingByChannel: [String: [String: String]] = [:]
+    var typingByThread: [String: [String: String]] = [:]
+    @ObservationIgnored private var typingExpiryTasks: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored private var lastTypingSentAtByScope: [String: Date] = [:]
 
     // v0.2.0 / v0.3.0 parity state
     var onlineActorIDs: Set<String> = []
@@ -122,6 +125,10 @@ final class AppStore {
                 composerDraftsByChannel.removeValue(forKey: cid)
             } else {
                 composerDraftsByChannel[cid] = newValue
+                let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty && !trimmed.hasPrefix("/") {
+                    notifyTyping(channelId: cid)
+                }
             }
             WorkspaceCacheStore.saveChannelDrafts(composerDraftsByChannel)
         }
@@ -2114,12 +2121,92 @@ final class AppStore {
         }
     }
 
+    func notifyTyping(channelId: String, threadRootId: String? = nil) {
+        let cleanRoot = threadRootId?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let scopeRoot = (cleanRoot?.isEmpty == false) ? cleanRoot : nil
+        let scopeKey = "\(channelId):\(scopeRoot ?? "")"
+        let now = Date()
+        if let last = lastTypingSentAtByScope[scopeKey], now.timeIntervalSince(last) < 3.0 {
+            return
+        }
+        lastTypingSentAtByScope[scopeKey] = now
+        Task { await socket?.sendTyping(channelId: channelId, threadRootId: scopeRoot) }
+    }
+
+    func typingNames(channelId: String, threadRootId: String? = nil) -> [String] {
+        let cleanRoot = threadRootId?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let entries: [String: String]
+        if let cleanRoot, !cleanRoot.isEmpty {
+            entries = typingByThread[cleanRoot] ?? [:]
+        } else {
+            entries = typingByChannel[channelId] ?? [:]
+        }
+        guard !entries.isEmpty else { return [] }
+        return entries.keys.sorted().compactMap { aid in
+            if let customLabel = entries[aid], !customLabel.isEmpty {
+                return customLabel
+            }
+            return actorsById[aid]?.displayName
+        }
+    }
+
+    private func recordTyping(channelId: String, actorId: String, threadRootId: String?, label: String?) {
+        let cleanRoot = threadRootId?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let scopeRoot = (cleanRoot?.isEmpty == false) ? cleanRoot : nil
+        let cleanLabel = label?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let taskKey = "\(channelId):\(scopeRoot ?? ""):\(actorId)"
+        typingExpiryTasks[taskKey]?.cancel()
+
+        if let scopeRoot {
+            var map = typingByThread[scopeRoot] ?? [:]
+            map[actorId] = cleanLabel
+            typingByThread[scopeRoot] = map
+        } else {
+            var map = typingByChannel[channelId] ?? [:]
+            map[actorId] = cleanLabel
+            typingByChannel[channelId] = map
+        }
+
+        typingExpiryTasks[taskKey] = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 3_500_000_000)
+            guard !Task.isCancelled, let self else { return }
+            self.clearTyping(channelId: channelId, actorId: actorId, threadRootId: scopeRoot)
+        }
+    }
+
+    private func clearTyping(channelId: String, actorId: String, threadRootId: String?) {
+        let cleanRoot = threadRootId?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let scopeRoot = (cleanRoot?.isEmpty == false) ? cleanRoot : nil
+        let taskKey = "\(channelId):\(scopeRoot ?? ""):\(actorId)"
+        typingExpiryTasks[taskKey]?.cancel()
+        typingExpiryTasks.removeValue(forKey: taskKey)
+
+        if let scopeRoot {
+            typingByThread[scopeRoot]?.removeValue(forKey: actorId)
+            if typingByThread[scopeRoot]?.isEmpty == true {
+                typingByThread.removeValue(forKey: scopeRoot)
+            }
+        } else {
+            typingByChannel[channelId]?.removeValue(forKey: actorId)
+            if typingByChannel[channelId]?.isEmpty == true {
+                typingByChannel.removeValue(forKey: channelId)
+            }
+        }
+    }
+
     private func clearAllAgentStatuses() {
         for task in agentStatusExpiryTasks.values {
             task.cancel()
         }
         agentStatusExpiryTasks.removeAll()
         agentStatusesByKey.removeAll()
+        for task in typingExpiryTasks.values {
+            task.cancel()
+        }
+        typingExpiryTasks.removeAll()
+        typingByChannel.removeAll()
+        typingByThread.removeAll()
+        lastTypingSentAtByScope.removeAll()
     }
 
     private func appendThreadReply(_ reply: Message, rootId: String) {
@@ -2388,13 +2475,12 @@ final class AppStore {
             }
 
             if frame.type == "typing", let cid = frame.channelId, let aid = frame.actorId, aid != me?.id {
-                var set = typingByChannel[cid] ?? []
-                set.insert(aid)
-                typingByChannel[cid] = set
-                Task {
-                    try? await Task.sleep(nanoseconds: 3_500_000_000)
-                    typingByChannel[cid]?.remove(aid)
-                }
+                recordTyping(
+                    channelId: cid,
+                    actorId: aid,
+                    threadRootId: frame.threadRootId,
+                    label: frame.label
+                )
                 return
             }
         }
@@ -2421,6 +2507,7 @@ final class AppStore {
             }
         case AwenEventType.messageCreated:
             if let msg = try? dec.decode(Message.self, from: data) {
+                clearTyping(channelId: msg.channelId, actorId: msg.authorId, threadRootId: msg.threadRootId)
                 clearAcceptedSuggestionsMatching(
                     channelId: msg.channelId,
                     agentActorId: msg.authorId,

@@ -374,3 +374,46 @@ test_agent_suggestion_and_channel_autonomy_roundtrip :: proc(t: ^testing.T) {
 	testing.expect(t, has_dauth)
 	testing.expect_value(t, dauth.accounts_subject, "sub-alice-123")
 }
+
+@(test)
+test_typing_ephemeral_json_roundtrip_and_omitempty :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	// Channel-level typing omits thread_root_id and label.
+	ch_frame := Typing_Ephemeral{
+		op         = "ephemeral",
+		type       = "typing",
+		channel_id = "ch_1",
+		actor_id   = "act_1",
+		ts         = 1734180002,
+	}
+	ch_bytes, ch_err := json.marshal(ch_frame, allocator = context.temp_allocator)
+	testing.expect(t, ch_err == nil)
+	ch_str := string(ch_bytes)
+	testing.expect(t, !strings.contains(ch_str, "thread_root_id"), "channel typing should omit empty thread_root_id")
+	testing.expect(t, !strings.contains(ch_str, "label"), "channel typing should omit empty label")
+
+	// Thread-scoped typing with agent label includes both fields.
+	th_frame := Typing_Ephemeral{
+		op             = "ephemeral",
+		type           = "typing",
+		channel_id     = "ch_1",
+		thread_root_id = "msg_1",
+		actor_id       = "act_2",
+		label          = "Visitor",
+		ts             = 1734180002,
+	}
+	th_bytes, th_err := json.marshal(th_frame, allocator = context.temp_allocator)
+	testing.expect(t, th_err == nil)
+	th_str := string(th_bytes)
+	testing.expect(t, strings.contains(th_str, `"thread_root_id":"msg_1"`))
+	testing.expect(t, strings.contains(th_str, `"label":"Visitor"`))
+
+	decoded: Typing_Ephemeral
+	testing.expect(t, json.unmarshal(th_bytes, &decoded, allocator = context.temp_allocator) == nil)
+	testing.expect_value(t, decoded.channel_id, "ch_1")
+	testing.expect_value(t, decoded.thread_root_id, "msg_1")
+	testing.expect_value(t, decoded.actor_id, "act_2")
+	testing.expect_value(t, decoded.label, "Visitor")
+	testing.expect_value(t, decoded.ts, i64(1734180002))
+}

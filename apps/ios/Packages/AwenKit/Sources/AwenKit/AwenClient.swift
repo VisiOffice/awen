@@ -421,10 +421,23 @@ public final class AwenClient: @unchecked Sendable {
         )
     }
 
-    public func sendTyping(channelId: String) async throws {
-        struct Empty: Encodable {}
+    public func sendTyping(channelId: String, threadRootId: String? = nil, label: String? = nil) async throws {
+        struct Body: Encodable {
+            let threadRootId: String?
+            let label: String?
+            enum CodingKeys: String, CodingKey {
+                case threadRootId = "thread_root_id"
+                case label
+            }
+        }
         struct Ignored: Decodable {}
-        let _: Ignored = try await request(method: "POST", path: "/v1/channels/\(channelId)/typing", body: Empty())
+        let cleanRoot = threadRootId?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanLabel = label?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let body = Body(
+            threadRootId: (cleanRoot?.isEmpty == false) ? cleanRoot : nil,
+            label: (cleanLabel?.isEmpty == false) ? cleanLabel : nil
+        )
+        let _: Ignored = try await request(method: "POST", path: "/v1/channels/\(channelId)/typing", body: body)
     }
 
     // MARK: - Global Threads, Activity & Later Bookmarks

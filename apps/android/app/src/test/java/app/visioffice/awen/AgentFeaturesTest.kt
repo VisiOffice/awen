@@ -363,6 +363,24 @@ class AgentFeaturesTest {
         assertEquals("Alex is typing…", formatTypingLine(listOf("u1"), actors))
         assertEquals("Alex and Maya are typing…", formatTypingLine(listOf("u1", "u2"), actors))
         assertEquals("Alex, Maya and 1 more are typing…", formatTypingLine(listOf("u1", "u2", "u3"), actors))
+        assertEquals(
+            "Visitor is typing…",
+            formatTypingLine(listOf("u1"), actors, labelOverrides = mapOf("u1" to "Visitor")),
+        )
+        assertEquals(
+            "Visitor and Maya are typing…",
+            formatTypingLine(listOf("u1", "u2"), actors, labelOverrides = mapOf("u1" to "Visitor", "u2" to "")),
+        )
+
+        val typingFrame = AwenSocket.parseFrame(
+            """{"op":"ephemeral","type":"typing","channel_id":"ch_1","thread_root_id":"msg_1","actor_id":"act_2","label":"Visitor","ts":1734180002}""",
+        )
+        assertNotNull(typingFrame)
+        assertEquals("typing", typingFrame!!.type)
+        assertEquals("ch_1", typingFrame.channelId)
+        assertEquals("msg_1", typingFrame.threadRootId)
+        assertEquals("act_2", typingFrame.actorId)
+        assertEquals("Visitor", typingFrame.label)
 
         val pWithRole = AgentProfile(actorId = "agt_1", role = "Release watcher", instructions = "Long instructions")
         assertEquals("Release watcher", getAgentRoleSummary(pWithRole))
