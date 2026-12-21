@@ -1415,7 +1415,7 @@ handle_messages_route :: proc(srv: ^Server, req: Http_Request, actor: protocol.A
 		if err := json.unmarshal(transmute([]byte)req.body, &b, allocator = context.temp_allocator); err != nil {
 			return json_error(400, "invalid JSON body")
 		}
-		msg, evt, serr := store_edit_message(&srv.store, actor, msg_id, b.body)
+		msg, evt, serr := store_edit_message(&srv.store, actor, msg_id, b.body, srv.cfg.s3)
 		if serr != "" {
 			return json_error(403 if strings.has_prefix(serr, "forbidden") else 404, serr)
 		}
@@ -1443,15 +1443,18 @@ handle_messages_route :: proc(srv: ^Server, req: Http_Request, actor: protocol.A
 		if err := json.unmarshal(transmute([]byte)req.body, &b, allocator = context.temp_allocator); err != nil {
 			return json_error(400, "invalid JSON body")
 		}
-		rx, evt, serr := store_add_reaction(&srv.store, actor, msg_id, b.emoji)
+		rx, evt, already, serr := store_add_reaction(&srv.store, actor, msg_id, b.emoji)
 		if serr != "" {
 			return json_error(400, serr)
 		}
-		if via_hosted_runtime {
-			audit_runtime_reaction_add(srv, actor, msg_id, b.emoji)
+		if !already {
+			if via_hosted_runtime {
+				audit_runtime_reaction_add(srv, actor, msg_id, b.emoji)
+			}
+			hub_broadcast_event(&srv.hub, evt)
+			server_notify_triggers_for_seq(srv, evt.seq)
 		}
-		hub_broadcast_event(&srv.hub, evt)
-		return json_response(201, rx)
+		return json_response(200 if already else 201, rx)
 	}
 
 	if len(segs) == 5 && segs[3] == "reactions" && req.method == "DELETE" {
@@ -1461,6 +1464,7 @@ handle_messages_route :: proc(srv: ^Server, req: Http_Request, actor: protocol.A
 			return json_error(404, serr)
 		}
 		hub_broadcast_event(&srv.hub, evt)
+		server_notify_triggers_for_seq(srv, evt.seq)
 		return json_response(200, evt)
 	}
 

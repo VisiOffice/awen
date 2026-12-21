@@ -74,5 +74,5 @@ store_update_actor_status :: proc(
 		},
 	)
 
-	return existing, evt, ""
+	return hydrate_actor_locked(s, existing), evt, ""
 }

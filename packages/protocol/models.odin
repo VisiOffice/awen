@@ -55,19 +55,20 @@ Push_Device :: struct {
 }
 
 Actor :: struct {
-	id:             string `json:"id"`,
-	workspace_id:   string `json:"workspace_id"`,
-	user_id:        string `json:"user_id,omitempty"`,
-	kind:           string `json:"kind"`, // "human" | "agent"
-	handle:         string `json:"handle"`,
-	display_name:   string `json:"display_name"`,
-	avatar_url:     string `json:"avatar_url"`,
-	owner_actor_id: string `json:"owner_actor_id,omitempty"`,
-	status:         string `json:"status"`, // "active" | "revoked"
-	status_text:    string `json:"status_text,omitempty"`,
-	status_emoji:   string `json:"status_emoji,omitempty"`,
-	dnd_until:      i64    `json:"dnd_until,omitempty"`,
-	created_at:     i64    `json:"created_at"`,
+	id:               string `json:"id"`,
+	workspace_id:     string `json:"workspace_id"`,
+	user_id:          string `json:"user_id,omitempty"`,
+	accounts_subject: string `json:"accounts_subject,omitempty"`,
+	kind:             string `json:"kind"`, // "human" | "agent"
+	handle:           string `json:"handle"`,
+	display_name:     string `json:"display_name"`,
+	avatar_url:       string `json:"avatar_url"`,
+	owner_actor_id:   string `json:"owner_actor_id,omitempty"`,
+	status:           string `json:"status"`, // "active" | "revoked"
+	status_text:      string `json:"status_text,omitempty"`,
+	status_emoji:     string `json:"status_emoji,omitempty"`,
+	dnd_until:        i64    `json:"dnd_until,omitempty"`,
+	created_at:       i64    `json:"created_at"`,
 }
 
 Agent_Profile :: struct {
@@ -467,25 +468,28 @@ Agent_Automation_Due :: struct {
 }
 
 Agent_Trigger :: struct {
-	id:             string   `json:"id"`,
-	workspace_id:   string   `json:"workspace_id"`,
-	agent_actor_id: string   `json:"agent_actor_id"`,
-	kind:           string   `json:"kind"`, // "mention" | "dm" | "thread_reply" | "suggestion_accepted" | "automation_run" | "channel_activity" | "sync_mention" | "sync_ended"
-	channel_id:     string   `json:"channel_id"`,
-	thread_root_id: string   `json:"thread_root_id,omitempty"`,
-	message_id:     string   `json:"message_id,omitempty"`,
-	automation_id:  string   `json:"automation_id,omitempty"`,
-	prompt:         string   `json:"prompt,omitempty"`,
-	source_seq:     i64      `json:"source_seq"`,
-	hop_count:      i32      `json:"hop_count"`,
-	state:          string   `json:"state"`, // "pending" | "claimed" | "done" | "failed" | "dropped"
-	claimed_at:     i64      `json:"claimed_at,omitempty"`,
-	completed_at:   i64      `json:"completed_at,omitempty"`,
-	created_at:     i64      `json:"created_at"`,
-	suggestion_id:  string   `json:"suggestion_id,omitempty"`,
-	message_ids:    []string `json:"message_ids,omitempty"`,
-	jam_id:         string   `json:"jam_id,omitempty"`,
-	transcript_id:  string   `json:"transcript_id,omitempty"`,
+	id:                string   `json:"id"`,
+	workspace_id:      string   `json:"workspace_id"`,
+	agent_actor_id:    string   `json:"agent_actor_id"`,
+	kind:              string   `json:"kind"`, // "mention" | "dm" | "thread_reply" | "thread_reaction" | "suggestion_accepted" | "automation_run" | "channel_activity" | "sync_mention" | "sync_ended"
+	channel_id:        string   `json:"channel_id"`,
+	thread_root_id:    string   `json:"thread_root_id,omitempty"`,
+	message_id:        string   `json:"message_id,omitempty"`,
+	automation_id:     string   `json:"automation_id,omitempty"`,
+	prompt:            string   `json:"prompt,omitempty"`,
+	source_seq:        i64      `json:"source_seq"`,
+	hop_count:         i32      `json:"hop_count"`,
+	state:             string   `json:"state"`, // "pending" | "claimed" | "done" | "failed" | "dropped"
+	claimed_at:        i64      `json:"claimed_at,omitempty"`,
+	completed_at:      i64      `json:"completed_at,omitempty"`,
+	created_at:        i64      `json:"created_at"`,
+	suggestion_id:     string   `json:"suggestion_id,omitempty"`,
+	message_ids:       []string `json:"message_ids,omitempty"`,
+	jam_id:            string   `json:"jam_id,omitempty"`,
+	transcript_id:     string   `json:"transcript_id,omitempty"`,
+	reaction_actor_id: string   `json:"reaction_actor_id,omitempty"`,
+	emoji:             string   `json:"emoji,omitempty"`,
+	action:            string   `json:"action,omitempty"`, // "added" | "removed"
 }
 
 Agent_Trigger_Context :: struct {
@@ -494,6 +498,9 @@ Agent_Trigger_Context :: struct {
 	channel_kind:       string                `json:"channel_kind"`,
 	channel_topic:      string                `json:"channel_topic,omitempty"`,
 	thread_root_id:     string                `json:"thread_root_id,omitempty"`,
+	message_id:         string                `json:"message_id,omitempty"`,
+	emoji:              string                `json:"emoji,omitempty"`,
+	action:             string                `json:"action,omitempty"`, // "added" | "removed"
 	message:            Maybe(Message)        `json:"message,omitempty"`,
 	author:             Maybe(Actor)          `json:"author,omitempty"`,
 	prompt:             string                `json:"prompt,omitempty"`,

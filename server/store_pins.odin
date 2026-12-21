@@ -215,7 +215,7 @@ store_list_channel_members :: proc(
 			append(
 				&out,
 				protocol.Channel_Member_Info{
-					actor     = a,
+					actor     = hydrate_actor_locked(s, a, allocator),
 					role      = role,
 					joined_at = joined_at,
 				},
@@ -233,7 +233,7 @@ store_list_channel_members :: proc(
 			append(
 				&out,
 				protocol.Channel_Member_Info{
-					actor     = a,
+					actor     = hydrate_actor_locked(s, a, allocator),
 					role      = cm.role,
 					joined_at = cm.joined_at,
 				},

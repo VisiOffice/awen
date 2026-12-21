@@ -414,6 +414,24 @@ store_bootstrap :: proc(
 	return Bootstrap_Result{workspace = ws, actor = actor, channel = ch, token = token}, ""
 }
 
+@(private)
+hydrate_actor_locked :: proc(
+	s: ^Store,
+	a: protocol.Actor,
+	allocator := context.temp_allocator,
+) -> protocol.Actor {
+	res := a
+	res.accounts_subject = ""
+	if res.kind == "human" && res.user_id != "" {
+		if ws, ws_ok := s.workspaces[res.workspace_id]; ws_ok && ws.external_org_id != "" {
+			if u, u_ok := s.users[res.user_id]; u_ok && u.issuer != "" && u.subject != "" {
+				res.accounts_subject = strings.clone(u.subject, allocator)
+			}
+		}
+	}
+	return res
+}
+
 store_authenticate :: proc(s: ^Store, raw_token: string) -> (actor: protocol.Actor, ok: bool) {
 	if raw_token == "" {
 		return {}, false
@@ -438,7 +456,7 @@ store_authenticate :: proc(s: ^Store, raw_token: string) -> (actor: protocol.Act
 			return {}, false
 		}
 	}
-	return act, true
+	return hydrate_actor_locked(s, act), true
 }
 
 Agent_Result :: struct {
@@ -541,7 +559,7 @@ store_list_actors :: proc(
 	out := make([dynamic]protocol.Actor, allocator)
 	for _, a in s.actors {
 		if a.workspace_id == workspace_id {
-			append(&out, a)
+			append(&out, hydrate_actor_locked(s, a, allocator))
 		}
 	}
 	return out[:]
@@ -1394,6 +1412,8 @@ store_edit_message :: proc(
 	actor: protocol.Actor,
 	message_id: string,
 	new_body: string,
+	s3_cfg := protocol.S3_Config{},
+	allocator := context.temp_allocator,
 ) -> (
 	msg: protocol.Message,
 	evt: protocol.Event,
@@ -1426,8 +1446,9 @@ store_edit_message :: proc(
 		}
 	}
 
-	evt = append_event_locked(s, m.workspace_id, m.channel_id, actor.id, "message.updated", m)
-	return m, evt, ""
+	hydrated := hydrate_message_locked(s, m, s3_cfg, allocator)
+	evt = append_event_locked(s, m.workspace_id, m.channel_id, actor.id, "message.updated", hydrated)
+	return hydrated, evt, ""
 }
 
 store_delete_message :: proc(
@@ -1521,6 +1542,7 @@ store_add_reaction :: proc(
 ) -> (
 	rx: protocol.Reaction,
 	evt: protocol.Event,
+	already: bool,
 	err_msg: string,
 ) {
 	sync.mutex_lock(&s.mu)
@@ -1528,14 +1550,19 @@ store_add_reaction :: proc(
 
 	m, ok := s.messages[message_id]
 	if !ok || m.deleted_at != 0 {
-		return {}, {}, "message not found"
+		return {}, {}, false, "message not found"
 	}
 	ch, cok := s.channels[m.channel_id]
 	if !cok || !can_access_channel_locked(s, actor, ch) {
-		return {}, {}, "message not found"
+		return {}, {}, false, "message not found"
 	}
 	if emoji == "" {
-		return {}, {}, "emoji is required"
+		return {}, {}, false, "emoji is required"
+	}
+
+	rk_lookup := fmt.tprintf("%s:%s:%s", m.id, actor.id, emoji)
+	if existing, exists := s.reactions[rk_lookup]; exists {
+		return existing, {}, true, ""
 	}
 
 	rk := fmt.aprintf("%s:%s:%s", m.id, actor.id, emoji)
@@ -1558,7 +1585,8 @@ store_add_reaction :: proc(
 	}
 
 	evt = append_event_locked(s, m.workspace_id, m.channel_id, actor.id, "reaction.added", rx)
-	return rx, evt, ""
+	evaluate_reaction_trigger_locked(s, m, actor, rx.emoji, "added", evt.seq, rx.created_at)
+	return rx, evt, false, ""
 }
 
 store_remove_reaction :: proc(
@@ -1598,6 +1626,7 @@ store_remove_reaction :: proc(
 	}
 
 	evt = append_event_locked(s, m.workspace_id, m.channel_id, actor.id, "reaction.removed", rx)
+	evaluate_reaction_trigger_locked(s, m, actor, rx.emoji, "removed", evt.seq, evt.created_at)
 	return evt, ""
 }
 

@@ -295,4 +295,82 @@ test_agent_suggestion_and_channel_autonomy_roundtrip :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(decoded_tr.message_ids), 2)
 	testing.expect_value(t, decoded_tr.message_ids[0], "msg_1")
 	testing.expect_value(t, decoded_tr.message_ids[1], "msg_2")
+
+	// Actor.accounts_subject is serialized when set and omitted when empty.
+	oidc_actor := Actor{
+		id               = "act_1",
+		workspace_id     = "ws_1",
+		user_id          = "usr_1",
+		accounts_subject = "sub-alice-123",
+		kind             = "human",
+		handle           = "alice",
+		display_name     = "Alice",
+		status           = "active",
+		created_at       = 1765897200,
+	}
+	ab, aerr := json.marshal(oidc_actor, allocator = context.temp_allocator)
+	testing.expect(t, aerr == nil)
+	testing.expect(t, strings.contains(string(ab), `"accounts_subject":"sub-alice-123"`))
+	decoded_actor: Actor
+	testing.expect(t, json.unmarshal(ab, &decoded_actor, allocator = context.temp_allocator) == nil)
+	testing.expect_value(t, decoded_actor.accounts_subject, "sub-alice-123")
+
+	agent_actor := Actor{
+		id           = "agt_1",
+		workspace_id = "ws_1",
+		kind         = "agent",
+		handle       = "bridge",
+		display_name = "Bridge",
+		status       = "active",
+		created_at   = 1765897200,
+	}
+	agb, agerr := json.marshal(agent_actor, allocator = context.temp_allocator)
+	testing.expect(t, agerr == nil)
+	testing.expect(t, !strings.contains(string(agb), "accounts_subject"))
+
+	// thread_reaction trigger + context fields round-trip cleanly.
+	rx_tr := Agent_Trigger{
+		id                = "trg_rx_1",
+		workspace_id      = "ws_1",
+		agent_actor_id    = "agt_1",
+		kind              = "thread_reaction",
+		channel_id        = "ch_1",
+		thread_root_id    = "msg_root",
+		message_id        = "msg_root",
+		source_seq        = 77,
+		state             = "pending",
+		created_at        = 1765897200,
+		reaction_actor_id = "act_1",
+		emoji             = "✅",
+		action            = "added",
+	}
+	rx_ctx := Agent_Trigger_Context{
+		channel_id     = "ch_1",
+		channel_name   = "support",
+		channel_kind   = "public",
+		thread_root_id = "msg_root",
+		message_id     = "msg_root",
+		emoji          = "✅",
+		action         = "added",
+		author         = oidc_actor,
+	}
+	del := Agent_Trigger_Delivery{trigger = rx_tr, ctx = rx_ctx}
+	db, derr := json.marshal(del, allocator = context.temp_allocator)
+	testing.expect(t, derr == nil)
+	decoded_del: Agent_Trigger_Delivery
+	testing.expect(t, json.unmarshal(db, &decoded_del, allocator = context.temp_allocator) == nil)
+	dtr, has_dtr := decoded_del.trigger.?
+	testing.expect(t, has_dtr)
+	testing.expect_value(t, dtr.kind, "thread_reaction")
+	testing.expect_value(t, dtr.emoji, "✅")
+	testing.expect_value(t, dtr.action, "added")
+	testing.expect_value(t, dtr.reaction_actor_id, "act_1")
+	dctx, has_dctx := decoded_del.ctx.?
+	testing.expect(t, has_dctx)
+	testing.expect_value(t, dctx.message_id, "msg_root")
+	testing.expect_value(t, dctx.emoji, "✅")
+	testing.expect_value(t, dctx.action, "added")
+	dauth, has_dauth := dctx.author.?
+	testing.expect(t, has_dauth)
+	testing.expect_value(t, dauth.accounts_subject, "sub-alice-123")
 }
