@@ -366,7 +366,7 @@ default_preferences :: proc() -> Preferences {
 		enter_sends_message      = true,
 		mute_all_notifs          = false,
 		flash_on_mention         = true,
-		notif_default_rule       = .Mentions_And_DMs,
+		notif_default_rule       = .All,
 		notif_thread_replies     = true,
 		notif_new_jams           = true,
 		notif_keywords           = "",
@@ -436,7 +436,7 @@ prefs_flash_on_mention :: proc(app: ^Desktop_App) -> bool {
 
 prefs_notif_default_rule :: proc(app: ^Desktop_App) -> Prefs_Notif_Rule {
 	if !app.prefs.initialized {
-		return .Mentions_And_DMs
+		return default_preferences().notif_default_rule
 	}
 	return app.prefs.data.notif_default_rule
 }
@@ -672,6 +672,16 @@ default_channel_notif_level :: proc(rule: Prefs_Notif_Rule) -> string {
 	case .Nothing:          return "muted"
 	}
 	return "mentions"
+}
+
+// The level that applies to a channel: its own setting, or the default rule
+// when it has none.
+effective_channel_notif_level :: proc(app: ^Desktop_App, raw: string) -> string {
+	switch raw {
+	case "all", "mentions", "muted":
+		return raw
+	}
+	return default_channel_notif_level(prefs_notif_default_rule(app))
 }
 
 is_channel_notif_exception :: proc(level: string, rule: Prefs_Notif_Rule) -> bool {

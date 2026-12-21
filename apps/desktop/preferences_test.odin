@@ -172,7 +172,7 @@ test_preferences_json_roundtrip_and_reset :: proc(t: ^testing.T) {
 	testing.expect_value(t, app2.prefs.data.name_display, Prefs_Name_Display.Display_Name)
 	testing.expect_value(t, app2.prefs.data.time_format, Prefs_Time_Format.Hour_12)
 	testing.expect_value(t, app2.prefs.data.enter_sends_message, true)
-	testing.expect_value(t, app2.prefs.data.notif_default_rule, Prefs_Notif_Rule.Mentions_And_DMs)
+	testing.expect_value(t, app2.prefs.data.notif_default_rule, Prefs_Notif_Rule.All)
 	testing.expect_value(t, app2.prefs.data.notif_thread_replies, true)
 	testing.expect_value(t, app2.prefs.data.notif_new_jams, true)
 	testing.expect_value(t, app2.prefs.data.notif_keywords, "")
@@ -596,6 +596,7 @@ test_notif_v2_should_notify_desktop_matrix :: proc(t: ^testing.T) {
 	now_work := Local_Clock{unix_ts = 1_700_000_000, wday = 3, hour = 11, minute = 0} // Wed 11:00
 	now_late := Local_Clock{unix_ts = 1_700_040_000, wday = 3, hour = 21, minute = 30} // Wed 21:30
 
+	app.prefs.data.notif_default_rule = .Mentions_And_DMs
 	// 1. Default rule = Mentions_And_DMs: normal channel msg suppressed; mention & DM allowed.
 	n, att, prev := should_notify_desktop(app, "ch1", false, false, false, false, "Hello team", "", now_work, author_name = "Alice")
 	testing.expect(t, !n && !att && prev == "")
@@ -707,6 +708,7 @@ test_notif_v2_exceptions_reset_and_test_notification :: proc(t: ^testing.T) {
 	app := make_prefs_test_app()
 	defer destroy_prefs_test_app(app)
 
+	app.prefs.data.notif_default_rule = .Mentions_And_DMs
 	// Add 2 more channels and configure per-channel overrides.
 	append(&app.client_state.channels, protocol.Channel{id = "ch2", workspace_id = "ws1", kind = "public", name = "engineering"})
 	append(&app.client_state.channels, protocol.Channel{id = "ch3", workspace_id = "ws1", kind = "public", name = "random"})
@@ -892,4 +894,52 @@ test_notif_v2_all_subtabs_no_overlap_and_no_clipping :: proc(t: ^testing.T) {
 			}
 		}
 	}
+}
+
+@(test)
+test_message_already_in_view :: proc(t: ^testing.T) {
+	// The open channel in the focused window is already on screen.
+	testing.expect(t, message_already_in_view(true, "ch1", "ch1", false, false, false, false))
+
+	// Another channel, or a window in the background or hidden in the tray, notifies.
+	testing.expect(t, !message_already_in_view(true, "ch1", "ch2", false, false, false, false))
+	testing.expect(t, !message_already_in_view(false, "ch1", "ch1", false, false, false, false))
+	testing.expect(t, !message_already_in_view(true, "", "", false, false, false, false))
+
+	// Mentions, thread replies, Syncs and reminders always notify.
+	testing.expect(t, !message_already_in_view(true, "ch1", "ch1", true, false, false, false))
+	testing.expect(t, !message_already_in_view(true, "ch1", "ch1", false, true, false, false))
+	testing.expect(t, !message_already_in_view(true, "ch1", "ch1", false, false, true, false))
+	testing.expect(t, !message_already_in_view(true, "ch1", "ch1", false, false, false, true))
+}
+
+@(test)
+test_effective_channel_notif_level_follows_default_rule :: proc(t: ^testing.T) {
+	app := make_prefs_test_app()
+	defer destroy_prefs_test_app(app)
+
+	// A channel with no setting shows what the default rule really does.
+	testing.expect_value(t, effective_channel_notif_level(app, ""), "all")
+	app.prefs.data.notif_default_rule = .Mentions_And_DMs
+	testing.expect_value(t, effective_channel_notif_level(app, ""), "mentions")
+	app.prefs.data.notif_default_rule = .Nothing
+	testing.expect_value(t, effective_channel_notif_level(app, ""), "muted")
+
+	// The channel's own setting wins.
+	testing.expect_value(t, effective_channel_notif_level(app, "all"), "all")
+}
+
+// Drawing must not consume a pending notification: Dagda refuses to post while
+// the canvas is being built, so it would be lost.
+@(test)
+test_canvas_build_leaves_notification_pending :: proc(t: ^testing.T) {
+	app := make_prefs_test_app()
+	defer destroy_prefs_test_app(app)
+
+	app.client_state.notification_seq = app.last_notif_seq + 1
+	_ = build_canvas(app)
+	testing.expect(t, app.last_notif_seq < app.client_state.notification_seq)
+
+	post_pending_notifications(app, false)
+	testing.expect_value(t, app.last_notif_seq, app.client_state.notification_seq)
 }

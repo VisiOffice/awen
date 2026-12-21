@@ -295,7 +295,7 @@ build_channel_header :: proc(
 		if j, ok := app.client_state.active_jam_by_channel[active_ch.id]; ok && j.id != "" {
 			has_active_jam = true
 		}
-		notif_level = normalize_notif_level(app.client_state.notif_level_by_channel[active_ch.id])
+		notif_level = effective_channel_notif_level(app, app.client_state.notif_level_by_channel[active_ch.id])
 		sync.mutex_unlock(&app.client_state.mu)
 	}
 

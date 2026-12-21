@@ -7,6 +7,7 @@ import "core:sync"
 import "core:time"
 import "dagda:dagda"
 import "dagda:dagda/sdlhost"
+import sdl "vendor:sdl3"
 
 import "awen:client"
 import "awen:protocol"
@@ -348,17 +349,10 @@ vlist_measure_row :: proc(data: rawptr, row_index: int, id: dagda.Object_Id) -> 
 	return clamp(hdr_h + vis_h + att_h + unfurl_h + footer_h + pad_b, min_h, 1600) + date_h + div_h, true
 }
 
+// Tray and menu state read by the host after each canvas build.
 @(private = "file")
-sync_host_notifications_and_tray :: proc(app: ^Desktop_App) {
+sync_tray_state :: proc(app: ^Desktop_App) {
 	unread := client.state_total_unread(&app.client_state)
-	if unread != app.last_badge_count {
-		app.last_badge_count = unread
-		if unread > 0 {
-			_ = sdlhost.set_unread_badge({kind = .Count, count = unread})
-		} else {
-			_ = sdlhost.set_unread_badge({kind = .None})
-		}
-	}
 	app.tray.unread = unread > 0
 	if app.muted_global {
 		app.tray.tooltip = fmt.bprintf(app.tray_tooltip_buf[:], "Awen — Muted (%d unread)", unread)
@@ -370,6 +364,57 @@ sync_host_notifications_and_tray :: proc(app: ^Desktop_App) {
 	app.menu_checks[0] = {id = ID_MENU_MUTE, checked = app.muted_global}
 	// #41/#42 Header & Responsive
 	app.menu_checks[1] = {id = ID_MENU_TOGGLE_SIDE, checked = responsive_layout_for_app(app).sidebar_visible}
+}
+
+// How often the host thread checks for a new notification or unread count.
+@(private = "file")
+NOTIFICATION_POLL_MS :: 100
+
+// Dagda ignores post_notification, set_unread_badge and request_attention while
+// the canvas is being built, and builds no canvas while the window is hidden in
+// the tray. So notifications are posted from a host timer instead.
+start_notification_timer :: proc(app: ^Desktop_App) {
+	if app.notif_timer == 0 {
+		app.notif_timer = sdlhost.set_interval(NOTIFICATION_POLL_MS, on_notification_timer, app)
+	}
+}
+
+@(private = "file")
+on_notification_timer :: proc(ud: rawptr, _: sdlhost.Timer_Id) -> bool {
+	app := (^Desktop_App)(ud)
+	post_pending_notifications(app, sdl.GetKeyboardFocus() != nil)
+	return false
+}
+
+// True when the message is already on screen: its channel is open in the
+// focused window. Mentions, Syncs, reminders and thread replies still notify.
+message_already_in_view :: proc(
+	window_focused: bool,
+	active_channel, channel: string,
+	is_mention, is_thread_reply, is_jam, is_reminder: bool,
+) -> bool {
+	if is_mention || is_thread_reply || is_jam || is_reminder {
+		return false
+	}
+	return window_focused && channel != "" && channel == active_channel
+}
+
+// Posts the unread badge and the latest pending notification. Must run on the
+// host thread, outside the canvas builder.
+post_pending_notifications :: proc(app: ^Desktop_App, window_focused: bool) {
+	unread := client.state_total_unread(&app.client_state)
+	if unread != app.last_badge_count {
+		app.last_badge_count = unread
+		if unread > 0 {
+			_ = sdlhost.set_unread_badge({kind = .Count, count = unread})
+		} else {
+			_ = sdlhost.set_unread_badge({kind = .None})
+		}
+		// A hidden window builds no canvas, so refresh the tray state here and
+		// ask the host to apply it.
+		sync_tray_state(app)
+		_ = sdlhost.request_rebuild(app.rebuild_handle)
+	}
 
 	notif_seq: u64 = 0
 	notif_title := ""
@@ -383,6 +428,7 @@ sync_host_notifications_and_tray :: proc(app: ^Desktop_App) {
 	notif_is_thread_reply := false
 	notif_is_jam := false
 	notif_is_reminder := false
+	notif_in_view := false
 	sync.mutex_lock(&app.client_state.mu)
 	notif_seq = app.client_state.notification_seq
 	if notif_seq > app.last_notif_seq {
@@ -395,6 +441,10 @@ sync_host_notifications_and_tray :: proc(app: ^Desktop_App) {
 		notif_is_thread_reply = app.client_state.notification_is_thread_reply
 		notif_is_jam = app.client_state.notification_is_jam
 		notif_is_reminder = app.client_state.notification_kind == .Reminder || strings.has_prefix(notif_title, "⏰ Reminder")
+		notif_in_view = message_already_in_view(
+			window_focused, app.client_state.active_channel_id, notif_ch,
+			notif_is_mention, app.client_state.notification_kind == .Thread_Reply, notif_is_jam, notif_is_reminder,
+		)
 		if notif_ch != "" {
 			if ov, has_ov := app.client_state.notif_level_by_channel[notif_ch]; has_ov {
 				notif_ch_override = strings.clone(ov, context.temp_allocator)
@@ -434,7 +484,7 @@ sync_host_notifications_and_tray :: proc(app: ^Desktop_App) {
 				is_reminder  = notif_is_reminder,
 				allocator    = context.temp_allocator,
 			)
-			if should_send {
+			if should_send && !notif_in_view {
 				nid := fmt.tprintf("awen-msg-%d-%s", notif_seq, notif_ch)
 				_ = sdlhost.post_notification({
 					id    = nid,
@@ -914,7 +964,8 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 	// the in-window bar is hidden by default for a clean edge-to-edge layout (toggleable via Ctrl+K).
 	top_y := (sdlhost.menu_bar_is_native() || app.menus_hidden) ? f32(0) : sdlhost.menu_bar_height()
 
-	sync_host_notifications_and_tray(app)
+	start_notification_timer(app)
+	sync_tray_state(app)
 
 	c: Builder_Cursor
 	app.inline_target_n = 0
