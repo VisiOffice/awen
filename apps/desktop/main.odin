@@ -71,48 +71,10 @@ copy_into :: proc(dst: []u8, src: string) -> string {
 	return string(dst[:n])
 }
 
-@(private = "file")
-build_awen_tray_icon :: proc(dst: []u8, bg, glyph, badge: dagda.Color, show_badge: bool) {
-	for y in 0 ..< TRAY_ICON_SZ {
-		for x in 0 ..< TRAY_ICON_SZ {
-			idx := (y * TRAY_ICON_SZ + x) * 4
-			in_box := x >= 2 && x < TRAY_ICON_SZ - 2 && y >= 2 && y < TRAY_ICON_SZ - 2
-			corner := (x == 2 || x == TRAY_ICON_SZ - 3) && (y == 2 || y == TRAY_ICON_SZ - 3)
-			if !in_box || corner {
-				dst[idx + 0], dst[idx + 1], dst[idx + 2], dst[idx + 3] = 0, 0, 0, 0
-				continue
-			}
-			col := bg
-			// Crisp geometric "A" monogram centered inside 24x24 icon.
-			in_a := false
-			if y >= 6 && y <= 17 {
-				t := y - 6 // 0..11
-				left_x := 11 - (t * 5) / 11
-				right_x := 12 + (t * 5) / 11
-				if (x >= left_x && x <= left_x + 1) || (x >= right_x - 1 && x <= right_x) {
-					in_a = true
-				}
-				if (y == 13 || y == 14) && x >= left_x && x <= right_x {
-					in_a = true
-				}
-			}
-			if in_a {
-				col = glyph
-			}
-			if show_badge && x >= TRAY_ICON_SZ - 8 && y <= 7 {
-				dx := x - (TRAY_ICON_SZ - 5)
-				dy := y - 4
-				if dx * dx + dy * dy <= 9 {
-					col = badge
-				}
-			}
-			dst[idx + 0] = col.r
-			dst[idx + 1] = col.g
-			dst[idx + 2] = col.b
-			dst[idx + 3] = col.a
-		}
-	}
-}
+// Tray icons: the official Awen mark (assets/brand/awen-icon.svg) rendered at
+// 32x32 by tray/README.md, plus a copy with the unread badge.
+TRAY_ICON_PNG        :: #load("tray/awen-tray-32.png")
+TRAY_UNREAD_ICON_PNG :: #load("tray/awen-tray-unread-32.png")
 
 // Preferences Modal: package-visible so preferences.odin can apply Dark/Light/System immediately.
 apply_scheme :: proc(app: ^Desktop_App, scheme: controls.Scheme) {
@@ -1802,8 +1764,6 @@ init_menus_and_actions :: proc(app: ^Desktop_App) {
 	register_ui_svg_icons(app)
 	init_ui_transitions(app)
 
-	build_awen_tray_icon(app.tray_icon_rgba[:], {79, 70, 229, 255}, {255, 255, 255, 255}, {239, 68, 68, 255}, false)
-	build_awen_tray_icon(app.tray_unread_rgba[:], {79, 70, 229, 255}, {255, 255, 255, 255}, {239, 68, 68, 255}, true)
 	app.tray_items = {
 		{info = {id = ID_MENU_OPEN, role = "tray.open"}, text = "&Open Awen", enabled = true},
 		{info = {id = ID_MENU_MUTE, role = "tray.mute"}, text = "&Mute Notifications", enabled = true},
@@ -1813,8 +1773,8 @@ init_menus_and_actions :: proc(app: ^Desktop_App) {
 	app.tray = {
 		enabled       = true,
 		close_to_tray = app.close_to_tray,
-		icon          = {id = 1, format = .RGBA, width = TRAY_ICON_SZ, height = TRAY_ICON_SZ, bytes = app.tray_icon_rgba[:]},
-		unread_icon   = {id = 2, format = .RGBA, width = TRAY_ICON_SZ, height = TRAY_ICON_SZ, bytes = app.tray_unread_rgba[:]},
+		icon          = {id = 1, format = .PNG, bytes = TRAY_ICON_PNG},
+		unread_icon   = {id = 2, format = .PNG, bytes = TRAY_UNREAD_ICON_PNG},
 		items         = app.tray_items[:],
 	}
 }

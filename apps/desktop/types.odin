@@ -30,7 +30,6 @@ COMPOSER_H    :: f32(94)
 EDIT_BANNER_H :: f32(32)
 PENDING_BAR_H :: f32(34)
 DATE_DIV_H    :: f32(28)
-TRAY_ICON_SZ  :: 24
 
 // Fixed capacities for Dagda's borrowed App slices (host-thread refreshed in build_canvas).
 MAX_RAIL_WORKSPACES         :: 9
@@ -993,8 +992,6 @@ Desktop_App :: struct {
 	menu_shortcuts:    [1]sdlhost.Menu_Shortcut,
 	tray_items:        [4]sdlhost.Menu_Item,
 	tray:              sdlhost.Tray_Config,
-	tray_icon_rgba:    [TRAY_ICON_SZ * TRAY_ICON_SZ * 4]u8,
-	tray_unread_rgba:  [TRAY_ICON_SZ * TRAY_ICON_SZ * 4]u8,
 	url_schemes:       [1]string,
 	menus_hidden:      bool,
 	// #36 (+3) + #32 (+1) + #33 (+2) + #35 (+11) + #34 (+1) + Preferences (+1) + #37 (+3) + Auto-Updater (+1) palette actions
