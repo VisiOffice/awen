@@ -1820,13 +1820,56 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 			pop_w = max(pop_w, math.ceil(sdlhost.measure_text(lbl, 13).width) + 32)
 		}
 		pop_w = min(pop_w, 420)
+		is_mention := app.ac_kind == .Mention
+		if is_mention {
+			row_h = 34
+			pop_w = max(pop_w + 30, 300)
+			pop_w = min(pop_w, 460)
+		}
+		n_content := 0
 		for k in 0 ..< app.ac_count {
 			pid := ID_POPOVER_ITEM_BASE + dagda.Object_Id(k)
 			lbl := strings.trim_right(string(app.ac_labels[k][:]), "\x00")
-			add_label(app, &c, pid, "autocomplete.option", lbl, {row_pad, row_pad + f32(k) * row_h, pop_w - 2 * row_pad, row_h}, {
-				box = .None, color = t.text_primary, font_size = 13, align = .Left, valign = .Middle, inset = 10,
+			ry := row_pad + f32(k) * row_h
+			inset: f32 = 10
+			if is_mention {
+				row := app.ac_people[k]
+				inset = 42
+				av := dagda.Rect{row_pad + 10, ry + 6, 22, 22}
+				av_id := ID_AC_AV_BASE + dagda.Object_Id(k)
+				add_rect(app, &c, av_id, "autocomplete.avatar", av, row.color, radius = 11 if row.is_person && !row.is_agent else 6)
+				app.ac_content[n_content] = av_id
+				n_content += 1
+				init_id := ID_AC_INIT_BASE + dagda.Object_Id(k)
+				add_label(app, &c, init_id, "autocomplete.initials", string(row.initials[:row.init_len]), av, {
+					box = .None, color = {255, 255, 255, 255} if row.is_person else t.text_muted, font_size = 9 if row.is_person else 12, align = .Center, valign = .Middle, inset = 0,
+				})
+				app.ac_content[n_content] = init_id
+				n_content += 1
+				if row.is_person {
+					dot_id := ID_AC_DOT_BASE + dagda.Object_Id(k)
+					add_presence_dot(app, &c, dot_id, "autocomplete.presence", {av.x + 15, av.y + 15, 9, 9}, row.presence, t.bg_surface, 1.5)
+					app.ac_content[n_content] = dot_id
+					n_content += 1
+				}
+				if row.handle_len > 0 && c.styled_n < MAX_STYLED_TEXTS {
+					hl := min(row.handle_len, len(lbl))
+					app.ac_spans[k][0] = {start = 0, end = hl, style = {bold = true, color = t.text_primary}}
+					n_sp := 1
+					if hl < len(lbl) {
+						app.ac_spans[k][1] = {start = hl, end = len(lbl), style = {color = t.text_secondary}}
+						n_sp = 2
+					}
+					app.styled_texts[c.styled_n] = {id = pid, spans = app.ac_spans[k][:n_sp]}
+					c.styled_n += 1
+				}
+			}
+			add_label(app, &c, pid, "autocomplete.option", lbl, {row_pad, ry, pop_w - 2 * row_pad, row_h}, {
+				box = .None, color = t.text_primary, font_size = 13, align = .Left, valign = .Middle, inset = inset,
 			})
-			app.ac_content[k] = pid
+			app.ac_content[n_content] = pid
+			n_content += 1
+			app.ac_items[k] = pid
 		}
 		app.popovers[0] = {
 			info      = {id = ID_AUTOCOMPLETE_POP, role = "composer.autocomplete"},
@@ -1834,8 +1877,8 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 			anchor_id = ID_COMPOSER_FIELD,
 			side      = .Above,
 			size      = {pop_w, f32(app.ac_count) * row_h + 2 * row_pad},
-			content   = app.ac_content[:app.ac_count],
-			items     = app.ac_content[:app.ac_count],
+			content   = app.ac_content[:n_content],
+			items     = app.ac_items[:app.ac_count],
 		}
 	} else {
 		app.popovers[0] = {}

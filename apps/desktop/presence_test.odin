@@ -61,3 +61,22 @@ test_idle_reports_away_and_activity_brings_back :: proc(t: ^testing.T) {
 	}
 	delete(app.ws.outgoing_queue)
 }
+
+@(test)
+test_composer_highlights_known_mentions_only :: proc(t: ^testing.T) {
+	app := new(Desktop_App)
+	defer free(app)
+	append(&app.client_state.actors, protocol.Actor{id = "an", kind = "human", status = "active", handle = "antonio"})
+	defer delete(app.client_state.actors)
+
+	text := "hi @Antonio, @nobody @here x@antonio"
+	c: Builder_Cursor
+	add_composer_mention_highlights(app, &c, ID_COMPOSER_FIELD, text, app.composer_mention_spans[:])
+	testing.expect_value(t, c.styled_n, 1)
+	spans := app.styled_texts[0].spans
+	testing.expect_value(t, len(spans), 2)
+	if len(spans) == 2 {
+		testing.expect_value(t, text[spans[0].start:spans[0].end], "@Antonio")
+		testing.expect_value(t, text[spans[1].start:spans[1].end], "@here")
+	}
+}

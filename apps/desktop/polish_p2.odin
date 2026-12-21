@@ -176,6 +176,7 @@ build_unified_thread_composer :: proc(
 		text   = app.thread_text,
 		bounds = {card_x + 5, card_y + 3, lay.field_w, lay.input_h - 3},
 	})
+	add_composer_mention_highlights(app, c, ID_THREAD_FIELD, app.thread_text, app.thread_mention_spans[:])
 
 	// 3. Integrated bottom row inside the card:
 	//    Left:  styled pill/checkbox toggle `Also send to #channel` (`ID_THREAD_BROADCAST`)

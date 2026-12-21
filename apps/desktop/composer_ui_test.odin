@@ -379,7 +379,9 @@ test_unified_composer_toolbar_actions_and_seamless_focus_border :: proc(t: ^test
 
 	_ = build_canvas(app)
 	testing.expect_value(t, app.ac_kind, Autocomplete_Kind.Mention)
-	testing.expect(t, app.ac_count >= 2, "mention autocomplete must list workspace actors immediately")
+	// Everyone but you: Alice (signed in) is left out, Bob is listed.
+	testing.expect_value(t, app.ac_count, 1)
+	testing.expect_value(t, strings.trim_right(string(app.ac_inserts[0][:]), "\x00"), "@bob ")
 	g_card_focused, ok_cf := comp_find_graphic(app, ID_COMPOSER_CARD)
 	testing.expect(t, ok_cf)
 	testing.expect_value(t, g_card_focused.stroke, app.theme.accent)
@@ -426,6 +428,7 @@ test_composer_drag_across_mention :: proc(t: ^testing.T) {
 	app := comp_make_test_app()
 	defer comp_destroy_test_app(app)
 	app.composer_text = "@alice hello world"
+	app.client_state.me.id = "someone_else" // you aren't suggested to yourself
 
 	// Start at the end of the mention, with a suggestion showing.
 	testing.expect(t, on_text_selection(app, {active = true, id = ID_COMPOSER_FIELD, anchor = 6, caret = 6}))

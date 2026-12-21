@@ -633,8 +633,8 @@ awen_dark_theme :: proc() -> Awen_Theme {
 		danger         = {239, 68, 68, 255},
 		link_fg        = {110, 188, 255, 255},
 		link_hover     = {166, 216, 255, 255},
-		mention_fg     = {122, 232, 168, 255},
-		mention_bg     = {26, 60, 46, 255},
+		mention_fg     = {180, 190, 254, 255},
+		mention_bg     = {40, 42, 82, 255},
 		channel_fg     = {190, 176, 255, 255},
 		channel_bg     = {45, 41, 82, 255},
 		code_fg        = {247, 182, 124, 255},
@@ -667,8 +667,8 @@ awen_light_theme :: proc() -> Awen_Theme {
 		danger         = {220, 38, 38, 255},
 		link_fg        = {29, 104, 216, 255},
 		link_hover     = {18, 78, 178, 255},
-		mention_fg     = {16, 122, 70, 255},
-		mention_bg     = {220, 247, 232, 255},
+		mention_fg     = {67, 56, 202, 255},
+		mention_bg     = {224, 231, 255, 255},
 		channel_fg     = {88, 66, 206, 255},
 		channel_bg     = {236, 233, 255, 255},
 		code_fg        = {182, 68, 28, 255},
@@ -721,6 +721,9 @@ Desktop_App :: struct {
 	// Search & composer text storage (host-thread owned).
 	composer_text:       string,
 	composer_buf:        [2048]u8,
+	// @mention highlights in the message boxes, rebuilt each frame.
+	composer_mention_spans: [16]dagda.Text_Style_Span,
+	thread_mention_spans:   [16]dagda.Text_Style_Span,
 	composer_focused:    bool,
 	composer_caret:      int,
 	// #35 Formatting, Block Markdown & Hotkeys
@@ -902,7 +905,11 @@ Desktop_App :: struct {
 	ac_count:          int,
 	ac_labels:         [MAX_POPOVER_ITEMS][96]u8,
 	ac_inserts:        [MAX_POPOVER_ITEMS][96]u8,
-	ac_content:        [MAX_POPOVER_ITEMS]dagda.Object_Id,
+	ac_content:        [MAX_POPOVER_ITEMS * 4]dagda.Object_Id,
+	ac_items:          [MAX_POPOVER_ITEMS]dagda.Object_Id,
+	// @mention rows: who each row is, so the list can show an avatar and presence.
+	ac_people:         [MAX_POPOVER_ITEMS]Mention_Row,
+	ac_spans:          [MAX_POPOVER_ITEMS][2]dagda.Text_Style_Span,
 
 	// Emoji reaction picker popover state (#29, #36 Admin Tabs & Custom Emoji).
 	emoji_picker_open:    bool,
