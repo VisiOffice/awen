@@ -535,6 +535,7 @@ Mention_Row :: struct {
 ID_AC_AV_BASE   :: dagda.Object_Id(4_520) // 4_520 .. 4_527
 ID_AC_INIT_BASE :: dagda.Object_Id(4_528) // 4_528 .. 4_535
 ID_AC_DOT_BASE  :: dagda.Object_Id(4_536) // 4_536 .. 4_543
+ID_AC_TEXT_BASE :: dagda.Object_Id(4_544) // 4_544 .. 4_551
 
 // Fills the @mention list: everyone but you whose handle starts with, or name
 // contains, the query. Handle matches first, then people online, then people
