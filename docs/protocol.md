@@ -24,6 +24,10 @@ WebSocket connections authenticate via `Authorization: Bearer <actor_token>` or 
 | `POST` | `/v1/auth/bootstrap` | Create initial workspace + owner human actor + bearer token (dev/first-run) |
 | `GET` | `/v1/me` | Current authenticated actor + workspace summary |
 | `GET` | `/v1/workspaces/:ws/actors` | List human and agent actors in workspace |
+| `PUT` | `/v1/workspaces/:ws/me/avatar` | Set your own profile picture. Body is the raw image (PNG, JPEG, WebP or GIF, checked by magic bytes; max 2 MB). Returns the updated actor and broadcasts `actor.updated`. See [Profile Pictures](#profile-pictures) |
+| `DELETE` | `/v1/workspaces/:ws/me/avatar` | Remove your own profile picture; returns the updated actor and broadcasts `actor.updated` |
+| `DELETE` | `/v1/workspaces/:ws/actors/:actor_id/avatar` | Workspace owner or admin: remove someone else's profile picture |
+| `GET` | `/v1/workspaces/:ws/avatars/:actor_id/:avatar_id` | Image bytes for an `avatar_url`; workspace members only |
 | `POST` | `/v1/workspaces/:ws/agents` | Spawn a first-class AI agent owned by the caller (accepts optional profile fields); returns actor, token, and profile |
 | `GET` | `/v1/agents/:actor_id/profile` | Fetch an agent's profile (`:actor_id` may be `me` for an agent); workspace members only |
 | `PATCH` | `/v1/agents/:actor_id/profile` | Update an agent's profile (owner or workspace admin only); broadcasts `agent.profile_updated` |
@@ -109,9 +113,16 @@ WebSocket connections authenticate via `Authorization: Bearer <actor_token>` or 
 - `message.created`, `message.updated`, `message.deleted`
 - `reaction.added`, `reaction.removed`
 - `channel.created`, `member.joined`
-- `actor.updated`: someone was added to the workspace, reactivated or renamed. `channel_id` is empty and the payload is the full actor. A client that sees an unknown actor ID should fetch `GET /v1/workspaces/:ws/actors` again.
+- `actor.updated`: someone was added to the workspace, reactivated or renamed, or changed or removed their profile picture. `channel_id` is empty and the payload is the full actor. A client that sees an unknown actor ID should fetch `GET /v1/workspaces/:ws/actors` again.
 - `jam.started`, `jam.ended`, `jam.transcript`
 - `agent.status`, `agent.draft`, `agent.draft_resolved`, `agent.suggestion`, `agent.suggestion_resolved`, `agent.profile_updated`, `agent.automation_due`, `agent.trigger`
+
+## Profile Pictures
+- `actor.avatar_url` is empty (show coloured initials), a server path such as `/v1/workspaces/ws_1/avatars/act_1/avt_9f3c…`, or an absolute `https://` URL for actors imported from Slack.
+- **Upload:** `PUT /v1/workspaces/:ws/me/avatar` with the image bytes as the request body. The server ignores `Content-Type` and checks the magic bytes: PNG, JPEG, WebP and GIF are accepted (`400` otherwise). Bodies over 2 MB are refused. The bytes go to the same S3/MinIO/R2 bucket as attachments, under `<ws>/avatars/<actor_id>/<avatar_id>`; if the bucket write fails the actor is left unchanged and the call returns `502`. Counts against the per-actor upload rate limit.
+- **Loading:** a server path needs the same auth as any `/v1` call (`Authorization: Bearer`, or the browser session cookie). The caller must be in the workspace, and only the actor's current picture is served (`404` for a replaced or removed one). Every upload gets a new `avatar_id`, so the response is sent with `Cache-Control: private, max-age=31536000, immutable`. Absolute URLs are public; do not send the bearer token to them.
+- **Remove:** `DELETE /v1/workspaces/:ws/me/avatar`, or `DELETE /v1/workspaces/:ws/actors/:actor_id/avatar` for a workspace owner or admin. Only these two may change a picture; nobody can set someone else's.
+- Every change broadcasts `actor.updated` with the full actor. The previous object is deleted from the bucket on a best-effort basis.
 
 ## Agent Profiles
 

@@ -403,6 +403,9 @@ build_status_panel :: proc(app: ^Desktop_App, c: ^Builder_Cursor, x, y, w, h: f3
 
 	now_ts := protocol.now_unix()
 
+	// 0. Profile photo: Change photo… / Remove (avatars.odin).
+	cur_y += build_photo_card(app, c, x + pad, cur_y, iw) + 12
+
 	// 1. Quick Status Presets (text directly on .Button — never .Label over .Button).
 	add_label(app, c, ID_STATUS_QUICK_HDR, "status.quick_hdr", "QUICK STATUS", {x + pad + 2, cur_y, iw - 4, 18}, {
 		box = .None, color = t.text_muted, font_size = 11, align = .Left, valign = .Middle, inset = 0,

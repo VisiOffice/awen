@@ -50,6 +50,9 @@ import type {
 /** Fired on window when a cookie session gets 401: Accounts or the server ended it. */
 export const SIGNED_OUT_EVENT = "awen:signed-out";
 
+/** Largest profile picture the server accepts (it drops larger bodies without a clean response). */
+export const MAX_AVATAR_BYTES = 2 * 1024 * 1024;
+
 export class AwenApiError extends Error {
   readonly status: number;
 
@@ -69,22 +72,32 @@ export class AwenApi {
     this.token = token;
   }
 
-  private async request<T>(method: string, path: string, body?: unknown, workspaceId?: string): Promise<T> {
-    const headers: Record<string, string> = {
-      "Content-Type": "application/json",
-    };
+  private authHeaders(workspaceId?: string): Record<string, string> {
+    const headers: Record<string, string> = {};
     if (this.token) {
       headers.Authorization = `Bearer ${this.token}`;
     }
     if (workspaceId) {
       headers["X-Awen-Workspace"] = workspaceId;
     }
+    return headers;
+  }
+
+  private async send<T>(
+    method: string,
+    path: string,
+    init: { body?: BodyInit; contentType?: string; workspaceId?: string },
+  ): Promise<T> {
+    const headers = this.authHeaders(init.workspaceId);
+    if (init.contentType) {
+      headers["Content-Type"] = init.contentType;
+    }
 
     const res = await fetch(`${this.baseUrl}${path}`, {
       method,
       headers,
       credentials: "include",
-      body: body !== undefined ? JSON.stringify(body) : undefined,
+      body: init.body,
     });
 
     if (res.status === 401 && !this.token) {
@@ -104,6 +117,67 @@ export class AwenApi {
       throw new AwenApiError(res.status, parsed?.error || `HTTP ${res.status}`);
     }
     return parsed as T;
+  }
+
+  private request<T>(method: string, path: string, body?: unknown, workspaceId?: string): Promise<T> {
+    return this.send<T>(method, path, {
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+      contentType: "application/json",
+      workspaceId,
+    });
+  }
+
+  /** Upload a new profile picture for the signed-in actor. The body is the raw image bytes. */
+  setMyAvatar(workspaceId: string, file: File | Blob) {
+    if (file.size > MAX_AVATAR_BYTES) {
+      return Promise.reject(new AwenApiError(413, "That image is larger than 2 MB."));
+    }
+    return this.send<Actor>("PUT", `/v1/workspaces/${workspaceId}/me/avatar`, {
+      body: file,
+      contentType: file.type || "application/octet-stream",
+      workspaceId,
+    });
+  }
+
+  removeMyAvatar(workspaceId: string) {
+    return this.request<Actor>("DELETE", `/v1/workspaces/${workspaceId}/me/avatar`, undefined, workspaceId);
+  }
+
+  /**
+   * Whether an avatar URL is served by this API (and so needs our auth to load).
+   * Relative paths always are; absolute URLs only when they point at our server.
+   */
+  isServerUrl(url: string): boolean {
+    if (!/^[a-z][a-z0-9+.-]*:/i.test(url)) return true;
+    try {
+      const target = new URL(url);
+      const base = new URL(this.baseUrl || window.location.origin, window.location.origin);
+      return target.origin === base.origin;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Fetch avatar image bytes. Server URLs get the same auth as other API calls;
+   * any other absolute URL is fetched anonymously, never with our bearer token.
+   */
+  async fetchAvatarBlob(url: string): Promise<Blob> {
+    let res: Response;
+    if (this.isServerUrl(url)) {
+      const full = /^[a-z][a-z0-9+.-]*:/i.test(url) ? url : `${this.baseUrl}${url.startsWith("/") ? "" : "/"}${url}`;
+      const ws = /\/v1\/workspaces\/([^/]+)\//.exec(url)?.[1];
+      res = await fetch(full, {
+        headers: this.authHeaders(ws ? decodeURIComponent(ws) : undefined),
+        credentials: "include",
+      });
+    } else {
+      res = await fetch(url, { credentials: "omit" });
+    }
+    if (!res.ok) {
+      throw new AwenApiError(res.status, `HTTP ${res.status}`);
+    }
+    return res.blob();
   }
 
   getAuthSession() {

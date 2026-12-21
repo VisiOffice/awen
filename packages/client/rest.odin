@@ -632,3 +632,43 @@ api_start_or_join_jam :: proc(
 	}
 	return res, ""
 }
+
+// Profile pictures (see docs/protocol.md "Profile Pictures").
+
+// Uploads image bytes (PNG, JPEG, WebP or GIF, at most 2 MB) as the signed-in
+// person's profile picture and returns their updated actor.
+api_set_my_avatar :: proc(
+	c: ^API_Client,
+	workspace_id: string,
+	data: []byte,
+	mime_type: string,
+	allocator := context.allocator,
+) -> (
+	actor: protocol.Actor,
+	err: string,
+) {
+	url := fmt.tprintf("%s/v1/workspaces/%s/me/avatar", c.base_url, workspace_id)
+	hdrs := make([dynamic]string, 0, 5, context.temp_allocator)
+	append(&hdrs, ..api_headers(c, workspace_override = workspace_id))
+	append(&hdrs, fmt.tprintf("Content-Type: %s", mime_type if mime_type != "" else "application/octet-stream"))
+	resp := httpclient.put_bytes(url, data, hdrs[:], 60, context.temp_allocator)
+	if resp.err != "" || resp.status != 200 {
+		return {}, api_error_message(resp, context.temp_allocator)
+	}
+	if uerr := json.unmarshal(transmute([]byte)resp.body, &actor, allocator = allocator); uerr != nil {
+		return {}, "failed to decode actor"
+	}
+	return actor, ""
+}
+
+api_remove_my_avatar :: proc(c: ^API_Client, workspace_id: string, allocator := context.allocator) -> (actor: protocol.Actor, err: string) {
+	url := fmt.tprintf("%s/v1/workspaces/%s/me/avatar", c.base_url, workspace_id)
+	resp := httpclient.del(url, api_headers(c, workspace_override = workspace_id), 10, context.temp_allocator)
+	if resp.err != "" || resp.status != 200 {
+		return {}, api_error_message(resp, context.temp_allocator)
+	}
+	if uerr := json.unmarshal(transmute([]byte)resp.body, &actor, allocator = allocator); uerr != nil {
+		return {}, "failed to decode actor"
+	}
+	return actor, ""
+}

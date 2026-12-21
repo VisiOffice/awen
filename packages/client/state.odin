@@ -989,21 +989,7 @@ state_apply_ws_frame :: proc(st: ^Client_State, raw_json: string) {
 	case "actor.updated":
 		a: protocol.Actor
 		if json.unmarshal(transmute([]byte)evt.payload_json, &a) == nil && a.id != "" {
-			found := false
-			for &existing in st.actors {
-				if existing.id == a.id {
-					existing = a
-					found = true
-					break
-				}
-			}
-			if !found {
-				append(&st.actors, a)
-			}
-			if st.has_me && st.me.id == a.id {
-				st.me.display_name = a.display_name
-			}
-			bump_version_locked(st)
+			state_upsert_actor_locked(st, a)
 		}
 
 	case "actor.status_updated":
@@ -1918,4 +1904,25 @@ clear_away_locked :: proc(st: ^Client_State) {
 // Whether a person is shown as away: online, but every window of theirs is idle.
 actor_is_away_locked :: proc(st: ^Client_State, actor_id: string) -> bool {
 	return st.online_actor_ids[actor_id] && st.away_actor_ids[actor_id]
+}
+
+// Replaces (or adds) an actor from an actor.updated event or a REST response, and
+// keeps st.me's name and profile picture in step. Takes ownership of a's strings.
+state_upsert_actor_locked :: proc(st: ^Client_State, a: protocol.Actor) {
+	found := false
+	for &existing in st.actors {
+		if existing.id == a.id {
+			existing = a
+			found = true
+			break
+		}
+	}
+	if !found {
+		append(&st.actors, a)
+	}
+	if st.has_me && st.me.id == a.id {
+		st.me.display_name = a.display_name
+		st.me.avatar_url = a.avatar_url
+	}
+	bump_version_locked(st)
 }

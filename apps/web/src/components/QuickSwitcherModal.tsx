@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Bot, Hash, Lock, MessageCircle, Search, Users, X } from "lucide-react";
+import { Hash, Lock, MessageCircle, Search, Users, X } from "lucide-react";
 import type { Actor, Channel } from "../lib/types";
+import { ActorAvatar } from "./Avatar";
 
 export type QuickSwitcherMode = "all" | "dm";
 
@@ -238,16 +239,12 @@ export function QuickSwitcherModal({
                         <Hash size={14} color="var(--text-secondary)" />
                       )
                     ) : item.kind === "actor" ? (
-                      <span
-                        className={`avatar ${item.actor.kind === "agent" ? "agent" : ""}`}
-                        style={{ width: 20, height: 20, fontSize: 10 }}
-                      >
-                        {item.actor.kind === "agent" ? (
-                          <Bot size={11} />
-                        ) : (
-                          item.actor.display_name.slice(0, 1).toUpperCase()
-                        )}
-                      </span>
+                      <ActorAvatar
+                        name={item.actor.display_name}
+                        isAgent={item.actor.kind === "agent"}
+                        avatarUrl={item.actor.avatar_url}
+                        size="xs"
+                      />
                     ) : (
                       <Search size={14} color="#a5b4fc" />
                     )}
