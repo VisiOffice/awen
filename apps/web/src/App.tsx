@@ -1422,7 +1422,12 @@ export function App() {
         }
         setMessagesByChannel((prev) => ({ ...prev, [activeChannelId]: msgs }));
         setPinsByChannel((prev) => ({ ...prev, [activeChannelId]: pinRes.pins ?? [] }));
-        setDraftsByChannel((prev) => ({ ...prev, [activeChannelId]: draftsRes.drafts ?? [] }));
+        setDraftsByChannel((prev) => ({
+          ...prev,
+          [activeChannelId]: (draftsRes.drafts ?? []).filter(
+            (d) => d.state === "pending" || d.state === "sending" || d.state === "failed",
+          ),
+        }));
         setSuggestionsByChannel((prev) => ({
           ...prev,
           [activeChannelId]: (suggestionsRes.suggestions ?? []).filter((s) => s.state === "pending"),
@@ -2091,17 +2096,24 @@ export function App() {
           break;
         }
 
-        case "agent.draft": {
+        case "agent.draft":
+        case "agent.draft_updated": {
           const d = payload as AgentDraft;
-          if (!d?.id || !d.channel_id || d.state !== "pending") break;
+          if (!d?.id || !d.channel_id) break;
+          const visible = d.state === "pending" || d.state === "sending" || d.state === "failed";
           setDraftsByChannel((prev) => {
             const list = prev[d.channel_id] ?? [];
+            if (!visible) {
+              return { ...prev, [d.channel_id]: list.filter((x) => x.id !== d.id) };
+            }
             const next = [...list.filter((x) => x.id !== d.id), d].sort((a, b) =>
               a.created_at !== b.created_at ? a.created_at - b.created_at : a.id.localeCompare(b.id),
             );
             return { ...prev, [d.channel_id]: next };
           });
-          clearAcceptedSuggestionsMatching(d.channel_id, d.agent_actor_id, d.thread_root_id);
+          if (evt.type === "agent.draft") {
+            clearAcceptedSuggestionsMatching(d.channel_id, d.agent_actor_id, d.thread_root_id);
+          }
           break;
         }
 
@@ -3971,21 +3983,31 @@ export function App() {
     if (!api) return;
     const res = await api.sendDraft(draftId, editedBody);
     const chId = res.draft.channel_id;
-    setDraftsByChannel((prev) => ({
-      ...prev,
-      [chId]: (prev[chId] ?? []).filter((d) => d.id !== res.draft.id),
-    }));
-    const msg = res.message;
-    if (msg.thread_root_id) {
-      if (openThreadId === msg.thread_root_id) {
-        setThreadReplies((prev) => (prev.some((r) => r.id === msg.id) ? prev : [...prev, msg]));
+    const staysVisible =
+      res.draft.state === "pending" || res.draft.state === "sending" || res.draft.state === "failed";
+    setDraftsByChannel((prev) => {
+      const list = prev[chId] ?? [];
+      if (staysVisible) {
+        const next = [...list.filter((d) => d.id !== res.draft.id), res.draft].sort((a, b) =>
+          a.created_at !== b.created_at ? a.created_at - b.created_at : a.id.localeCompare(b.id),
+        );
+        return { ...prev, [chId]: next };
       }
-    } else {
-      setMessagesByChannel((prev) => {
-        const list = prev[msg.channel_id] ?? [];
-        if (list.some((m) => m.id === msg.id)) return prev;
-        return { ...prev, [msg.channel_id]: [...list, msg] };
-      });
+      return { ...prev, [chId]: list.filter((d) => d.id !== res.draft.id) };
+    });
+    const msg = res.message;
+    if (msg) {
+      if (msg.thread_root_id) {
+        if (openThreadId === msg.thread_root_id) {
+          setThreadReplies((prev) => (prev.some((r) => r.id === msg.id) ? prev : [...prev, msg]));
+        }
+      } else {
+        setMessagesByChannel((prev) => {
+          const list = prev[msg.channel_id] ?? [];
+          if (list.some((m) => m.id === msg.id)) return prev;
+          return { ...prev, [msg.channel_id]: [...list, msg] };
+        });
+      }
     }
   }
 

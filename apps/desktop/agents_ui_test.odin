@@ -385,6 +385,29 @@ test_agent_draft_suggestion_cards_and_approval_meta :: proc(t: ^testing.T) {
 	ag_check_unique_ids(t, canvas_after.elements, "after_resolve")
 	testing.expect_value(t, app.agents.draft_count, 0)
 	testing.expect_value(t, app.agents.sug_count, 0)
+
+	// External draft states: sending (no Send/Edit buttons), timed-out warning, failed (error + Dismiss), voided (hidden)
+	client.state_apply_ws_frame(&app.client_state, `{"op":"event","event":{"seq":14,"id":"e14","workspace_id":"ws1","channel_id":"ch1","actor_id":"ag1","type":"agent.draft_updated","payload_json":"{\"id\":\"dr_ext\",\"workspace_id\":\"ws1\",\"channel_id\":\"ch1\",\"agent_actor_id\":\"ag1\",\"body\":\"External reply\",\"state\":\"sending\",\"delivery_mode\":\"external\",\"resolved_at\":1,\"sending_timed_out\":true,\"created_at\":320}","created_at":320}}`)
+	canvas_sending := build_canvas(app)
+	ag_check_unique_ids(t, canvas_sending.elements, "draft_sending")
+	testing.expect_value(t, app.agents.draft_count, 1)
+	_, has_send_sending := ag_find_el(canvas_sending.elements, ID_DRAFT_CARD_SEND_BTN_BASE)
+	_, has_edit_sending := ag_find_el(canvas_sending.elements, ID_DRAFT_CARD_EDIT_BTN_BASE)
+	testing.expect(t, !has_send_sending && !has_edit_sending, "sending draft must not render Send/Edit buttons")
+	st_el, has_st := ag_find_el(canvas_sending.elements, ID_DRAFT_CARD_STATUS_BASE)
+	testing.expect(t, has_st && strings.contains(st_el.text, "do not retry blindly"), "expected timeout warning label")
+
+	client.state_apply_ws_frame(&app.client_state, `{"op":"event","event":{"seq":15,"id":"e15","workspace_id":"ws1","channel_id":"ch1","actor_id":"ag1","type":"agent.draft_updated","payload_json":"{\"id\":\"dr_ext\",\"workspace_id\":\"ws1\",\"channel_id\":\"ch1\",\"agent_actor_id\":\"ag1\",\"body\":\"External reply\",\"state\":\"failed\",\"delivery_mode\":\"external\",\"delivery_error\":\"SMTP 550\",\"created_at\":320}","created_at":325}}`)
+	canvas_failed := build_canvas(app)
+	ag_check_unique_ids(t, canvas_failed.elements, "draft_failed")
+	err_el, has_err := ag_find_el(canvas_failed.elements, ID_DRAFT_CARD_STATUS_BASE)
+	testing.expect(t, has_err && strings.contains(err_el.text, "SMTP 550"), "expected delivery_error in failed draft card")
+	disc_btn, has_dismiss := ag_find_el(canvas_failed.elements, ID_DRAFT_CARD_DISCARD_BTN_BASE)
+	testing.expect(t, has_dismiss && disc_btn.text == "Dismiss", "expected Dismiss button on failed draft card")
+
+	client.state_apply_ws_frame(&app.client_state, `{"op":"event","event":{"seq":16,"id":"e16","workspace_id":"ws1","channel_id":"ch1","actor_id":"ag1","type":"agent.draft_resolved","payload_json":"{\"id\":\"dr_ext\",\"channel_id\":\"ch1\",\"state\":\"voided\"}","created_at":330}}`)
+	_ = build_canvas(app)
+	testing.expect_value(t, app.agents.draft_count, 0)
 }
 
 @(test)

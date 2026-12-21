@@ -1078,7 +1078,9 @@ fun ThreadSheet(
                         onInspectAgent = onInspectAgent,
                         onSendDraft = { editedBody ->
                             onSendDraft(draft.id, draft.channelId, editedBody).onSuccess { res ->
-                                if (replies.none { it.id == res.message.id }) replies = replies + res.message
+                                res.message?.let { msg ->
+                                    if (replies.none { it.id == msg.id }) replies = replies + msg
+                                }
                             }
                         },
                         onDiscardDraft = { onDiscardDraft(draft.id, draft.channelId) },

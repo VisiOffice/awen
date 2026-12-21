@@ -34,6 +34,7 @@ ID_DRAFT_CARD_BODY_BASE       :: dagda.Object_Id(6_140) // 6_140 .. 6_143
 ID_DRAFT_CARD_SEND_BTN_BASE   :: dagda.Object_Id(6_144) // 6_144 .. 6_147
 ID_DRAFT_CARD_EDIT_BTN_BASE   :: dagda.Object_Id(6_148) // 6_148 .. 6_151
 ID_DRAFT_CARD_DISCARD_BTN_BASE:: dagda.Object_Id(6_152) // 6_152 .. 6_155
+ID_DRAFT_CARD_STATUS_BASE     :: dagda.Object_Id(6_156) // 6_156 .. 6_159
 ID_DRAFT_EDIT_FLD             :: dagda.Object_Id(6_160)
 ID_DRAFT_EDIT_SAVE_BTN        :: dagda.Object_Id(6_161)
 ID_DRAFT_EDIT_CANCEL_BTN      :: dagda.Object_Id(6_162)
@@ -184,6 +185,7 @@ Draft_Card_Slot :: struct {
 	agent_lbl_buf:  [96]u8,
 	badge_buf:      [64]u8,
 	body_buf:       [1024]u8,
+	status_buf:     [256]u8,
 	in_thread:      bool,
 }
 
@@ -479,13 +481,23 @@ compute_channel_agent_cards_height :: proc(app: ^Desktop_App, channel_id: string
 	}
 	editing_in_main := app.agents.editing_draft_id != "" && !app.agents.editing_draft_in_thread
 	editing_first_draft := false
+	first_draft_failed := false
+	failed_visible_extra: f32 = 0
 	sync.mutex_lock(&app.client_state.mu)
 	drafts_n := 0
 	if dlist, ok := app.client_state.drafts_by_channel[channel_id]; ok {
 		for d in dlist {
-			if d.state == "pending" {
-				if drafts_n == 0 && editing_in_main && d.id == app.agents.editing_draft_id {
-					editing_first_draft = true
+			if client.is_draft_visible(d.state) {
+				if drafts_n == 0 {
+					if d.state == "pending" && editing_in_main && d.id == app.agents.editing_draft_id {
+						editing_first_draft = true
+					}
+					if d.state == "failed" {
+						first_draft_failed = true
+					}
+				}
+				if drafts_n < 2 && d.state == "failed" {
+					failed_visible_extra += 20
 				}
 				drafts_n += 1
 			}
@@ -508,7 +520,13 @@ compute_channel_agent_cards_height :: proc(app: ^Desktop_App, channel_id: string
 	// Ensure at least one card can actually render; otherwise reserve 0 so there is no empty gap.
 	first_card_h: f32 = 0
 	if drafts_n > 0 {
-		first_card_h = 144 if editing_first_draft else 102
+		if editing_first_draft {
+			first_card_h = 144
+		} else if first_draft_failed {
+			first_card_h = 122
+		} else {
+			first_card_h = 102
+		}
 	} else {
 		first_card_h = 94
 	}
@@ -517,7 +535,7 @@ compute_channel_agent_cards_height :: proc(app: ^Desktop_App, channel_id: string
 	}
 
 	_ = main_w
-	total: f32 = 6
+	total: f32 = 6 + failed_visible_extra
 	vis_d := min(drafts_n, 2)
 	for i in 0 ..< vis_d {
 		_ = i
@@ -569,7 +587,7 @@ build_channel_agent_cards :: proc(
 	drafts := make([dynamic]protocol.Agent_Draft, 0, 4, context.temp_allocator)
 	if dlist, ok := app.client_state.drafts_by_channel[channel_id]; ok {
 		for d in dlist {
-			if d.state != "pending" {
+			if !client.is_draft_visible(d.state) {
 				continue
 			}
 			if only_thread {
@@ -617,16 +635,34 @@ build_channel_agent_cards :: proc(
 	sug_border := t.accent
 
 	// 1. Draft cards
+	now_unix := protocol.now_unix()
 	shown_d := 0
 	for d in drafts {
 		if shown_d >= max_d || app.agents.draft_count >= MAX_VISIBLE_DRAFT_CARDS {
 			break
 		}
-		is_editing := !app.agents.draft_edit_emitted &&
+		is_sending := d.state == "sending"
+		is_failed := d.state == "failed"
+		is_pending := d.state == "pending"
+		sending_timed_out := d.sending_timed_out || (is_sending && d.resolved_at > 0 && now_unix - d.resolved_at >= 60)
+
+		if !is_pending && app.agents.editing_draft_id == d.id {
+			app.agents.editing_draft_id = ""
+			app.agents.editing_draft_in_thread = false
+			app.agents.draft_edit_text = ""
+		}
+
+		is_editing := is_pending &&
+			!app.agents.draft_edit_emitted &&
 			app.agents.editing_draft_id != "" &&
 			app.agents.editing_draft_id == d.id &&
 			(only_thread == app.agents.editing_draft_in_thread)
-		card_h: f32 = is_editing ? 144 : 102
+		card_h: f32 = 102
+		if is_editing {
+			card_h = 144
+		} else if is_failed {
+			card_h = 122
+		}
 		if cur_y + card_h > max_y + 4 {
 			break
 		}
@@ -649,11 +685,25 @@ build_channel_agent_cards :: proc(
 			ag_name = d.agent_actor_id
 		}
 		ag_lbl := fmt.bprintf(ds.agent_lbl_buf[:], "%s", truncate_preview(ag_name, 22))
-		badge_lbl := fmt.bprintf(ds.badge_buf[:], "AI · Draft · Pending approval")
+
+		card_border := draft_border
+		badge_color := t.amber_star
+		badge_lbl := ""
+		if is_sending {
+			card_border = t.amber_star if sending_timed_out else t.accent
+			badge_color = t.amber_star if sending_timed_out else t.accent_hover
+			badge_lbl = fmt.bprintf(ds.badge_buf[:], "%s", "AI · Draft · Sending… (delayed)" if sending_timed_out else "AI · Draft · Sending…")
+		} else if is_failed {
+			card_border = t.danger
+			badge_color = t.danger
+			badge_lbl = fmt.bprintf(ds.badge_buf[:], "AI · Draft · Delivery failed")
+		} else {
+			badge_lbl = fmt.bprintf(ds.badge_buf[:], "AI · Draft · Pending approval")
+		}
 
 		// Background & accent stripe first.
-		add_rect(app, c, ID_DRAFT_CARD_BG_BASE + dagda.Object_Id(slot), "agent_draft.card", {x + pad, cur_y, iw, card_h}, draft_bg, draft_border, 1, 9)
-		add_rect(app, c, ID_DRAFT_CARD_BAR_BASE + dagda.Object_Id(slot), "agent_draft.stripe", {x + pad, cur_y + 4, 3, card_h - 8}, draft_border, radius = 2)
+		add_rect(app, c, ID_DRAFT_CARD_BG_BASE + dagda.Object_Id(slot), "agent_draft.card", {x + pad, cur_y, iw, card_h}, draft_bg, card_border, 1, 9)
+		add_rect(app, c, ID_DRAFT_CARD_BAR_BASE + dagda.Object_Id(slot), "agent_draft.stripe", {x + pad, cur_y + 4, 3, card_h - 8}, card_border, radius = 2)
 
 		// Compute header row geometry: [cur_y + 6 .. cur_y + 26].
 		hx := x + pad + 12
@@ -666,7 +716,7 @@ build_channel_agent_cards :: proc(
 		// Emit decorative labels BEFORE interactive buttons so Dagda hit-testing never covers a button.
 		if badge_w >= 24 {
 			add_label(app, c, ID_DRAFT_CARD_BADGE_BASE + dagda.Object_Id(slot), "agent_draft.badge", badge_lbl, {badge_x, hy, badge_w, 20}, {
-				box = .None, color = t.amber_star, font_size = 11, align = .Left, valign = .Middle, inset = 0,
+				box = .None, color = badge_color, font_size = 11, align = .Left, valign = .Middle, inset = 0,
 			})
 		}
 		if is_editing {
@@ -682,7 +732,7 @@ build_channel_agent_cards :: proc(
 				c.wrap_n += 1
 			}
 		} else {
-			// Draft preview body: [cur_y + 28 .. cur_y + 64] (cleanly below header [6..26] & above buttons [68..94]).
+			// Draft preview body: [cur_y + 28 .. cur_y + 64] (cleanly below header [6..26] & above buttons/status).
 			plain := strip_markdown_for_measure(d.body, context.temp_allocator)
 			body_s := fmt.bprintf(ds.body_buf[:], "%s", truncate_preview(plain, 180))
 			body_id := ID_DRAFT_CARD_BODY_BASE + dagda.Object_Id(slot)
@@ -693,6 +743,21 @@ build_channel_agent_cards :: proc(
 				app.wrap_targets[c.wrap_n] = body_id
 				c.wrap_n += 1
 			}
+		}
+
+		// Status / error banner for sending and failed external drafts.
+		if is_sending {
+			status_txt := "Still waiting for delivery confirmation — do not retry blindly" if sending_timed_out else "Sending… waiting for external delivery confirmation"
+			status_s := fmt.bprintf(ds.status_buf[:], "%s", status_txt)
+			add_label(app, c, ID_DRAFT_CARD_STATUS_BASE + dagda.Object_Id(slot), "agent_draft.status", status_s, {hx, cur_y + 68, iw - 24, 24}, {
+				box = .None, color = t.amber_star if sending_timed_out else t.text_secondary, font_size = 11, align = .Left, valign = .Middle, inset = 0,
+			})
+		} else if is_failed {
+			err_txt := d.delivery_error if strings.trim_space(d.delivery_error) != "" else "External delivery failed"
+			status_s := fmt.bprintf(ds.status_buf[:], "Delivery failed: %s", truncate_preview(err_txt, 160))
+			add_label(app, c, ID_DRAFT_CARD_STATUS_BASE + dagda.Object_Id(slot), "agent_draft.error", status_s, {hx, cur_y + 64, iw - 24, 20}, {
+				box = .None, color = t.danger, font_size = 11, align = .Left, valign = .Middle, inset = 0,
+			})
 		}
 
 		// Interactive header & action buttons emitted AFTER decorative labels.
@@ -713,7 +778,12 @@ build_channel_agent_cards :: proc(
 			add_button(app, c, ID_DRAFT_EDIT_CANCEL_BTN, "agent_draft.cancel_edit", "Cancel", {hx + 104, by, 68, 26}, {
 				fill = t.bg_surface, hover = t.bg_hover, border = t.border, text = t.text_secondary, corner_radius = 6, font_size = 12,
 			})
-		} else if can_resolve {
+		} else if is_failed && can_resolve {
+			by := cur_y + 88
+			add_button(app, c, ID_DRAFT_CARD_DISCARD_BTN_BASE + dagda.Object_Id(slot), "agent_draft.dismiss", "Dismiss", {hx, by, 76, 26}, {
+				fill = t.bg_surface, hover = t.bg_hover, border = t.danger, text = t.danger, corner_radius = 6, font_size = 12,
+			})
+		} else if is_pending && can_resolve {
 			by := cur_y + 68
 			add_button(app, c, ID_DRAFT_CARD_SEND_BTN_BASE + dagda.Object_Id(slot), "agent_draft.send", "Send", {hx, by, 66, 26}, {
 				fill = t.online_green, hover = t.online_green, border = t.online_green, text = {255, 255, 255, 255}, corner_radius = 6, font_size = 12,
@@ -972,6 +1042,10 @@ worker_send_agent_draft :: proc(app: ^Desktop_App, job: ^Net_Job) {
 	defer client.free_agent_draft(res.draft)
 	if err != "" {
 		set_status_banner(app, "Send draft failed: %s", err)
+	} else if client.is_draft_visible(res.draft.state) {
+		// External-delivery draft transitioned to `sending` (awaiting delivery confirmation).
+		client.state_upsert_draft(&app.client_state, res.draft)
+		set_status_banner(app, "Sending draft externally…")
 	} else {
 		ch_id := res.draft.channel_id if res.draft.channel_id != "" else job.str1
 		client.state_remove_draft(&app.client_state, ch_id, job.str2)

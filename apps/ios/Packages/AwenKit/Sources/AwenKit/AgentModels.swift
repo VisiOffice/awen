@@ -488,13 +488,28 @@ public struct AgentDraft: Codable, Identifiable, Hashable, Sendable {
     public let threadRootId: String?
     public let agentActorId: String
     public let body: String
-    public let state: String // "pending" | "sent" | "edited_sent" | "discarded"
+    public let state: String // "pending" | "sending" | "sent" | "edited_sent" | "discarded" | "failed" | "voided"
+    public let deliveryMode: String // "awen" | "external"
+    public let externalRef: String?
+    public let edited: Bool
+    public let deliveryError: String?
+    public let voidReason: String?
+    public let sendingTimedOut: Bool
     public let resolvedBy: String?
     public let resolvedAt: Int64?
     public let messageId: String?
     public let createdAt: Int64
 
     public var isPending: Bool { state == "pending" }
+    public var isSending: Bool { state == "sending" }
+    public var isFailed: Bool { state == "failed" }
+    public var isVisible: Bool { state == "pending" || state == "sending" || state == "failed" }
+
+    public func isSendingTimedOut(nowUnix: Int64 = Int64(Date().timeIntervalSince1970)) -> Bool {
+        if sendingTimedOut { return true }
+        guard isSending, let resolvedAt, resolvedAt > 0 else { return false }
+        return nowUnix - resolvedAt >= 60
+    }
 
     public var normalizedThreadRootId: String? {
         guard let threadRootId, !threadRootId.isEmpty else { return nil }
@@ -509,6 +524,12 @@ public struct AgentDraft: Codable, Identifiable, Hashable, Sendable {
         agentActorId: String,
         body: String,
         state: String = "pending",
+        deliveryMode: String = "awen",
+        externalRef: String? = nil,
+        edited: Bool = false,
+        deliveryError: String? = nil,
+        voidReason: String? = nil,
+        sendingTimedOut: Bool = false,
         resolvedBy: String? = nil,
         resolvedAt: Int64? = nil,
         messageId: String? = nil,
@@ -521,6 +542,12 @@ public struct AgentDraft: Codable, Identifiable, Hashable, Sendable {
         self.agentActorId = agentActorId
         self.body = body
         self.state = state
+        self.deliveryMode = deliveryMode.isEmpty ? "awen" : deliveryMode
+        self.externalRef = (externalRef?.isEmpty == false) ? externalRef : nil
+        self.edited = edited
+        self.deliveryError = (deliveryError?.isEmpty == false) ? deliveryError : nil
+        self.voidReason = (voidReason?.isEmpty == false) ? voidReason : nil
+        self.sendingTimedOut = sendingTimedOut
         self.resolvedBy = (resolvedBy?.isEmpty == false) ? resolvedBy : nil
         self.resolvedAt = resolvedAt
         self.messageId = (messageId?.isEmpty == false) ? messageId : nil
@@ -537,6 +564,16 @@ public struct AgentDraft: Codable, Identifiable, Hashable, Sendable {
         self.agentActorId = try container.decode(String.self, forKey: .agentActorId)
         self.body = try container.decodeIfPresent(String.self, forKey: .body) ?? ""
         self.state = try container.decodeIfPresent(String.self, forKey: .state) ?? "pending"
+        let rawMode = try container.decodeIfPresent(String.self, forKey: .deliveryMode)
+        self.deliveryMode = (rawMode?.isEmpty == false) ? rawMode! : "awen"
+        let rawExtRef = try container.decodeIfPresent(String.self, forKey: .externalRef)
+        self.externalRef = (rawExtRef?.isEmpty == false) ? rawExtRef : nil
+        self.edited = try container.decodeIfPresent(Bool.self, forKey: .edited) ?? false
+        let rawDeliveryErr = try container.decodeIfPresent(String.self, forKey: .deliveryError)
+        self.deliveryError = (rawDeliveryErr?.isEmpty == false) ? rawDeliveryErr : nil
+        let rawVoidReason = try container.decodeIfPresent(String.self, forKey: .voidReason)
+        self.voidReason = (rawVoidReason?.isEmpty == false) ? rawVoidReason : nil
+        self.sendingTimedOut = try container.decodeIfPresent(Bool.self, forKey: .sendingTimedOut) ?? false
         let rawResolvedBy = try container.decodeIfPresent(String.self, forKey: .resolvedBy)
         self.resolvedBy = (rawResolvedBy?.isEmpty == false) ? rawResolvedBy : nil
         self.resolvedAt = try container.decodeIfPresent(Int64.self, forKey: .resolvedAt)
@@ -546,11 +583,16 @@ public struct AgentDraft: Codable, Identifiable, Hashable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, body, state
+        case id, body, state, edited
         case workspaceId = "workspace_id"
         case channelId = "channel_id"
         case threadRootId = "thread_root_id"
         case agentActorId = "agent_actor_id"
+        case deliveryMode = "delivery_mode"
+        case externalRef = "external_ref"
+        case deliveryError = "delivery_error"
+        case voidReason = "void_reason"
+        case sendingTimedOut = "sending_timed_out"
         case resolvedBy = "resolved_by"
         case resolvedAt = "resolved_at"
         case messageId = "message_id"
@@ -560,9 +602,9 @@ public struct AgentDraft: Codable, Identifiable, Hashable, Sendable {
 
 public struct DraftSendResponse: Codable, Hashable, Sendable {
     public let draft: AgentDraft
-    public let message: Message
+    public let message: Message?
 
-    public init(draft: AgentDraft, message: Message) {
+    public init(draft: AgentDraft, message: Message? = nil) {
         self.draft = draft
         self.message = message
     }

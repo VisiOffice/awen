@@ -321,7 +321,7 @@ final class AppStore {
     }
 
     func pendingDrafts(in channelId: String, threadRootId: String? = nil, excludingThreadRootId: String? = nil) -> [AgentDraft] {
-        let all = (draftsByChannel[channelId] ?? []).filter(\.isPending)
+        let all = (draftsByChannel[channelId] ?? []).filter(\.isVisible)
         if let threadRootId {
             return all.filter { $0.normalizedThreadRootId == threadRootId }
         }
@@ -864,7 +864,7 @@ final class AppStore {
                 }
             }
             if let drafts {
-                draftsByChannel[channelId] = drafts.filter(\.isPending).sorted {
+                draftsByChannel[channelId] = drafts.filter(\.isVisible).sorted {
                     if $0.createdAt != $1.createdAt { return $0.createdAt < $1.createdAt }
                     return $0.id < $1.id
                 }
@@ -1760,16 +1760,21 @@ final class AppStore {
     func sendDraft(draftId: String, editedBody: String? = nil) async throws -> DraftSendResponse {
         guard let client else { throw AwenAPIError.invalidURL }
         let res = try await client.sendDraft(draftId: draftId, body: editedBody)
-        removeDraft(id: res.draft.id, channelId: res.draft.channelId)
-        let msg = res.message
-        if let rootId = msg.threadRootId, !rootId.isEmpty {
-            appendThreadReply(msg, rootId: rootId)
-            updateThreadSummaryOnRoot(channelId: msg.channelId, rootId: rootId, reply: msg)
-            if msg.alsoSendToChannel == true {
+        if res.draft.isVisible {
+            upsertPendingDraft(res.draft)
+        } else {
+            removeDraft(id: res.draft.id, channelId: res.draft.channelId)
+        }
+        if let msg = res.message {
+            if let rootId = msg.threadRootId, !rootId.isEmpty {
+                appendThreadReply(msg, rootId: rootId)
+                updateThreadSummaryOnRoot(channelId: msg.channelId, rootId: rootId, reply: msg)
+                if msg.alsoSendToChannel == true {
+                    appendMessage(msg)
+                }
+            } else {
                 appendMessage(msg)
             }
-        } else {
-            appendMessage(msg)
         }
         return res
     }
@@ -2009,7 +2014,7 @@ final class AppStore {
     }
 
     private func upsertPendingDraft(_ draft: AgentDraft) {
-        guard draft.isPending else {
+        guard draft.isVisible else {
             removeDraft(id: draft.id, channelId: draft.channelId)
             return
         }
@@ -2544,6 +2549,10 @@ final class AppStore {
                     agentActorId: draft.agentActorId,
                     threadRootId: draft.threadRootId
                 )
+            }
+        case AwenEventType.agentDraftUpdated:
+            if let draft = try? dec.decode(AgentDraft.self, from: data) {
+                upsertPendingDraft(draft)
             }
         case AwenEventType.agentDraftResolved:
             if let draft = try? dec.decode(AgentDraft.self, from: data) {

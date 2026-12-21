@@ -926,6 +926,7 @@ public enum AwenEventType {
     public static let jamEnded = "jam.ended"
     public static let jamTranscript = "jam.transcript"
     public static let agentDraft = "agent.draft"
+    public static let agentDraftUpdated = "agent.draft_updated"
     public static let agentDraftResolved = "agent.draft_resolved"
     public static let agentSuggestion = "agent.suggestion"
     public static let agentSuggestionResolved = "agent.suggestion_resolved"
