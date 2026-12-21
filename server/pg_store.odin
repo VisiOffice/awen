@@ -1,5 +1,6 @@
 package server
 
+import "core:encoding/json"
 import "core:fmt"
 import "core:strings"
 
@@ -27,6 +28,7 @@ MIGRATION_0018_SQL :: #load("../schema/migrations/0018_agent_suggestions.sql", s
 MIGRATION_0019_SQL :: #load("../schema/migrations/0019_accounts_agent_link.sql", string)
 MIGRATION_0020_SQL :: #load("../schema/migrations/0020_sync_agent_triggers.sql", string)
 MIGRATION_0021_SQL :: #load("../schema/migrations/0021_agent_team_memory.sql", string)
+MIGRATION_0023_SQL :: #load("../schema/migrations/0023_external_threads.sql", string)
 
 pg_run_migrations :: proc(conn: ^pq.PGconn) -> string {
 	if err := pq.exec_sql(conn, INITIAL_MIGRATION_SQL); err != "" {
@@ -89,7 +91,10 @@ pg_run_migrations :: proc(conn: ^pq.PGconn) -> string {
 	if err := pq.exec_sql(conn, MIGRATION_0020_SQL); err != "" {
 		return err
 	}
-	return pq.exec_sql(conn, MIGRATION_0021_SQL)
+	if err := pq.exec_sql(conn, MIGRATION_0021_SQL); err != "" {
+		return err
+	}
+	return pq.exec_sql(conn, MIGRATION_0023_SQL)
 }
 
 pg_exec_checked :: proc(conn: ^pq.PGconn, sql: string, params: []pq.Param) -> string {
@@ -363,7 +368,7 @@ store_hydrate_from_pg :: proc(s: ^Store) -> string {
 	{
 		res, ok := pq.exec_params(
 			s.pg,
-			"SELECT id, seq, workspace_id, channel_id, thread_root_id, also_send_to_channel, author_id, body, client_nonce, reply_count, last_reply_at, edited_at, deleted_at, created_at, approved_by, approval_edited, approval_draft_id FROM messages ORDER BY seq ASC, created_at ASC",
+			"SELECT id, seq, workspace_id, channel_id, thread_root_id, also_send_to_channel, author_id, body, client_nonce, reply_count, last_reply_at, edited_at, deleted_at, created_at, approved_by, approval_edited, approval_draft_id, COALESCE(external_thread_json::text, ''), internal FROM messages ORDER BY seq ASC, created_at ASC",
 			nil,
 		)
 		if res == nil || !ok {
@@ -387,12 +392,19 @@ store_hydrate_from_pg :: proc(s: ^Store) -> string {
 				edited_at            = pq.cell_i64(res, i, 11),
 				deleted_at           = pq.cell_i64(res, i, 12),
 				created_at           = pq.cell_i64(res, i, 13),
+				internal             = pq.cell_bool(res, i, 18),
 			}
 			if approved_by := pq.cell_string(res, i, 14); approved_by != "" {
 				m.approval = protocol.Message_Approval{
 					approved_by = approved_by,
 					edited      = pq.cell_bool(res, i, 15),
 					draft_id    = pq.cell_string(res, i, 16),
+				}
+			}
+			if ext_raw := pq.cell_string(res, i, 17, context.temp_allocator); ext_raw != "" {
+				ext: protocol.External_Thread
+				if uerr := json.unmarshal(transmute([]byte)ext_raw, &ext, allocator = context.allocator); uerr == nil {
+					m.external_thread = ext
 				}
 			}
 			if m.seq > max_seq {

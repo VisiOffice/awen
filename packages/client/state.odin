@@ -1222,6 +1222,12 @@ state_apply_ws_frame :: proc(st: ^Client_State, raw_json: string) {
 					}
 				}
 			}
+			for &ts in st.threads {
+				if ts.root.id == msg.id {
+					ts.root = msg
+					updated = true
+				}
+			}
 			if updated {
 				bump_version_locked(st)
 			}

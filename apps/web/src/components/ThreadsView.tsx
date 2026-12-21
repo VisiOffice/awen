@@ -2,6 +2,12 @@ import { useState, type KeyboardEvent } from "react";
 import { Bot, Hash, Lock, Menu, MessageCircle, MessageSquare, PanelLeft, RefreshCw, Send } from "lucide-react";
 import type { Actor, CustomEmoji, ThreadSummary } from "../lib/types";
 import { UNKNOWN_ACTOR_NAME } from "../lib/types";
+import {
+  ExternalThreadBadge,
+  ExternalThreadBanner,
+  InternalNoteBadge,
+  resolveInternalNoteSend,
+} from "./ExternalThreadBadge";
 import { MarkdownBody } from "./MarkdownBody";
 
 interface ThreadsViewProps {
@@ -15,7 +21,13 @@ interface ThreadsViewProps {
   onRefresh: () => void;
   onOpenChannel: (channelId: string) => void;
   onOpenThread: (channelId: string, rootId: string) => void;
-  onReplyInThread: (channelId: string, rootId: string, body: string, alsoSend: boolean) => Promise<void>;
+  onReplyInThread: (
+    channelId: string,
+    rootId: string,
+    body: string,
+    alsoSend: boolean,
+    internal?: boolean,
+  ) => Promise<void>;
   onMentionClick?: (handle: string) => void;
   onChannelClick?: (channelName: string) => void;
 }
@@ -51,14 +63,23 @@ export function ThreadsView({
 }: ThreadsViewProps) {
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [broadcastByRoot, setBroadcastByRoot] = useState<Record<string, boolean>>({});
+  const [internalByRoot, setInternalByRoot] = useState<Record<string, boolean>>({});
   const [sendingRoot, setSendingRoot] = useState<string | null>(null);
 
   async function submitReply(t: ThreadSummary) {
-    const body = (drafts[t.root.id] ?? "").trim();
-    if (!body || sendingRoot === t.root.id) return;
+    const raw = (drafts[t.root.id] ?? "").trim();
+    const isExt = Boolean(t.root.external_thread);
+    const resolved = resolveInternalNoteSend(raw, isExt, Boolean(internalByRoot[t.root.id]));
+    if (!resolved.body || sendingRoot === t.root.id) return;
     setSendingRoot(t.root.id);
     try {
-      await onReplyInThread(t.channel_id, t.root.id, body, Boolean(broadcastByRoot[t.root.id]));
+      await onReplyInThread(
+        t.channel_id,
+        t.root.id,
+        resolved.body,
+        resolved.internal ? false : Boolean(broadcastByRoot[t.root.id]),
+        resolved.internal,
+      );
       setDrafts((prev) => ({ ...prev, [t.root.id]: "" }));
       setBroadcastByRoot((prev) => ({ ...prev, [t.root.id]: false }));
     } finally {
@@ -174,6 +195,7 @@ export function ThreadsView({
                           </span>
                         )}
                         <span className="message-time">{formatTime(t.root.created_at)}</span>
+                        {t.root.external_thread && <ExternalThreadBadge ext={t.root.external_thread} />}
                       </div>
                       <MarkdownBody
                         text={t.root.body}
@@ -199,7 +221,10 @@ export function ThreadsView({
                       const ra = actorsById[r.author_id];
                       const rAgent = ra?.kind === "agent";
                       return (
-                        <div key={r.id} className={`message-card compact ${rAgent ? "from-agent" : ""}`}>
+                        <div
+                          key={r.id}
+                          className={`message-card compact ${rAgent ? "from-agent" : ""} ${r.internal ? "is-internal-note" : ""}`}
+                        >
                           <div className={`avatar ${rAgent ? "agent" : ""}`}>
                             {rAgent ? <Bot size={13} /> : (ra?.display_name ?? "?").slice(0, 1).toUpperCase()}
                           </div>
@@ -207,6 +232,7 @@ export function ThreadsView({
                             <div className="message-meta">
                               <span className="message-author">{ra?.display_name ?? UNKNOWN_ACTOR_NAME}</span>
                               <span className="message-time">{formatTime(r.created_at)}</span>
+                              {r.internal && <InternalNoteBadge />}
                             </div>
                             <MarkdownBody
                               text={r.body}
@@ -221,13 +247,65 @@ export function ThreadsView({
                   </div>
 
                   <div className="thread-inbox-composer">
-                    <div className="composer-box">
+                    {t.root.external_thread && (
+                      <>
+                        <ExternalThreadBanner
+                          ext={t.root.external_thread}
+                          internalMode={Boolean(internalByRoot[t.root.id])}
+                        />
+                        <div className="thread-mode-row" role="tablist" aria-label="Reply destination">
+                          <div className="thread-mode-segmented">
+                            <button
+                              type="button"
+                              role="tab"
+                              aria-selected={!internalByRoot[t.root.id]}
+                              className={`thread-mode-btn ${!internalByRoot[t.root.id] ? "active" : ""}`}
+                              onClick={() =>
+                                setInternalByRoot((prev) => ({ ...prev, [t.root.id]: false }))
+                              }
+                            >
+                              <MessageSquare size={12} />
+                              <span>Reply</span>
+                            </button>
+                            <button
+                              type="button"
+                              role="tab"
+                              aria-selected={Boolean(internalByRoot[t.root.id])}
+                              className={`thread-mode-btn is-internal ${internalByRoot[t.root.id] ? "active" : ""}`}
+                              onClick={() => {
+                                setInternalByRoot((prev) => ({ ...prev, [t.root.id]: true }));
+                                setBroadcastByRoot((prev) => ({ ...prev, [t.root.id]: false }));
+                              }}
+                            >
+                              <Lock size={12} />
+                              <span>Internal note</span>
+                            </button>
+                          </div>
+                        </div>
+                      </>
+                    )}
+                    <div className={`composer-box ${t.root.external_thread && internalByRoot[t.root.id] ? "internal-note-mode" : ""}`}>
                       <textarea
                         className="composer-input"
                         rows={1}
-                        placeholder={`Reply in thread (${chLabel})...`}
+                        placeholder={
+                          t.root.external_thread
+                            ? internalByRoot[t.root.id]
+                              ? "Write an internal note… (not sent to visitor)"
+                              : "Reply to visitor… (type // for internal note)"
+                            : `Reply in thread (${chLabel})...`
+                        }
                         value={drafts[t.root.id] ?? ""}
-                        onChange={(e) => setDrafts((prev) => ({ ...prev, [t.root.id]: e.target.value }))}
+                        onChange={(e) => {
+                          const next = e.target.value;
+                          if (t.root.external_thread && !internalByRoot[t.root.id] && next.startsWith("// ")) {
+                            setInternalByRoot((prev) => ({ ...prev, [t.root.id]: true }));
+                            setBroadcastByRoot((prev) => ({ ...prev, [t.root.id]: false }));
+                            setDrafts((prev) => ({ ...prev, [t.root.id]: next.slice(3) }));
+                          } else {
+                            setDrafts((prev) => ({ ...prev, [t.root.id]: next }));
+                          }
+                        }}
                         onKeyDown={(e) => onReplyKeyDown(e, t)}
                       />
                       <button
@@ -239,16 +317,18 @@ export function ThreadsView({
                         <Send size={13} />
                       </button>
                     </div>
-                    <label className="thread-broadcast-toggle">
-                      <input
-                        type="checkbox"
-                        checked={Boolean(broadcastByRoot[t.root.id])}
-                        onChange={(e) =>
-                          setBroadcastByRoot((prev) => ({ ...prev, [t.root.id]: e.target.checked }))
-                        }
-                      />
-                      <span>Also send to {chLabel}</span>
-                    </label>
+                    {!(t.root.external_thread && internalByRoot[t.root.id]) && (
+                      <label className="thread-broadcast-toggle">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(broadcastByRoot[t.root.id])}
+                          onChange={(e) =>
+                            setBroadcastByRoot((prev) => ({ ...prev, [t.root.id]: e.target.checked }))
+                          }
+                        />
+                        <span>Also send to {chLabel}</span>
+                      </label>
+                    )}
                   </div>
                 </div>
               </section>

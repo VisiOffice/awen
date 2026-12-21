@@ -1160,12 +1160,14 @@ handle_channels_route :: proc(srv: ^Server, req: Http_Request, actor: protocol.A
 				return resp
 			}
 			Body :: struct {
-				body:                 string   `json:"body"`,
-				thread_root_id:       string   `json:"thread_root_id"`,
-				also_send_to_channel: bool     `json:"also_send_to_channel"`,
-				client_nonce:         string   `json:"client_nonce"`,
-				attachment_ids:       []string `json:"attachment_ids"`,
-				proactive:            bool     `json:"proactive"`,
+				body:                 string                          `json:"body"`,
+				thread_root_id:       string                          `json:"thread_root_id"`,
+				also_send_to_channel: bool                            `json:"also_send_to_channel"`,
+				client_nonce:         string                          `json:"client_nonce"`,
+				attachment_ids:       []string                        `json:"attachment_ids"`,
+				proactive:            bool                            `json:"proactive"`,
+				external_thread:      Maybe(protocol.External_Thread) `json:"external_thread"`,
+				internal:             bool                            `json:"internal"`,
 			}
 			b: Body
 			if err := json.unmarshal(transmute([]byte)req.body, &b, allocator = context.temp_allocator); err != nil {
@@ -1182,6 +1184,8 @@ handle_channels_route :: proc(srv: ^Server, req: Http_Request, actor: protocol.A
 				srv.cfg.s3,
 				b.also_send_to_channel,
 				b.proactive || request_has_proactive_header(req),
+				b.external_thread,
+				b.internal,
 			)
 			if serr != "" {
 				status := 400
@@ -1408,16 +1412,56 @@ handle_messages_route :: proc(srv: ^Server, req: Http_Request, actor: protocol.A
 	msg_id := segs[2]
 
 	if len(segs) == 3 && req.method == "PATCH" {
+		val, perr := json.parse(transmute([]byte)req.body, allocator = context.temp_allocator)
+		if perr != .None {
+			return json_error(400, "invalid JSON body")
+		}
+		obj, is_obj := val.(json.Object)
+		if !is_obj {
+			return json_error(400, "JSON object expected")
+		}
+		has_body := false
+		if bv, ok := obj["body"]; ok {
+			if _, is_str := bv.(json.String); !is_str {
+				return json_error(400, "body must be a string")
+			}
+			has_body = true
+		}
+		has_ext := false
+		if ev, ok := obj["external_thread"]; ok {
+			if _, is_ext_obj := ev.(json.Object); !is_ext_obj {
+				return json_error(400, "external_thread must be an object")
+			}
+			has_ext = true
+		}
+		if !has_body && !has_ext {
+			return json_error(400, "body or external_thread is required")
+		}
 		Body :: struct {
-			body: string `json:"body"`,
+			body:            string                          `json:"body"`,
+			external_thread: Maybe(protocol.External_Thread) `json:"external_thread"`,
 		}
 		b: Body
 		if err := json.unmarshal(transmute([]byte)req.body, &b, allocator = context.temp_allocator); err != nil {
 			return json_error(400, "invalid JSON body")
 		}
-		msg, evt, serr := store_edit_message(&srv.store, actor, msg_id, b.body)
+		ext_val: protocol.External_Thread
+		if has_ext {
+			ev, eok := b.external_thread.?
+			if !eok {
+				return json_error(400, "invalid external_thread")
+			}
+			ext_val = ev
+		}
+		msg, evt, serr := store_edit_message(&srv.store, actor, msg_id, b.body, has_body, has_ext, ext_val, srv.cfg.s3)
 		if serr != "" {
-			return json_error(403 if strings.has_prefix(serr, "forbidden") else 404, serr)
+			status := 400
+			if strings.has_prefix(serr, "forbidden") {
+				status = 403
+			} else if serr == "message not found" {
+				status = 404
+			}
+			return json_error(status, serr)
 		}
 		hub_broadcast_event(&srv.hub, evt)
 		return json_response(200, msg)

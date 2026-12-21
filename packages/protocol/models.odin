@@ -180,28 +180,38 @@ Message_Approval :: struct {
 	draft_id:    string `json:"draft_id,omitempty"`,
 }
 
+External_Thread :: struct {
+	app:     string `json:"app"`,
+	channel: string `json:"channel"`,
+	label:   string `json:"label"`,
+	state:   string `json:"state"`, // "waiting" | "active" | "resolved"
+	url:     string `json:"url,omitempty"`,
+}
+
 Message :: struct {
-	id:                     string        `json:"id"`,
-	seq:                    i64           `json:"seq"`,
-	workspace_id:           string        `json:"workspace_id"`,
-	channel_id:             string        `json:"channel_id"`,
-	thread_root_id:         string        `json:"thread_root_id,omitempty"`,
-	also_send_to_channel:   bool          `json:"also_send_to_channel,omitempty"`,
-	author_id:              string        `json:"author_id"`,
-	body:                   string        `json:"body"`,
-	client_nonce:           string        `json:"client_nonce,omitempty"`,
-	reply_count:            i32           `json:"reply_count"`,
-	last_reply_at:          i64           `json:"last_reply_at,omitempty"`,
-	thread_participant_ids: []string      `json:"thread_participant_ids,omitempty"`,
-	attachments:            []Attachment  `json:"attachments,omitempty"`,
-	reactions:              []Reaction    `json:"reactions,omitempty"`,
-	unfurls:                []Link_Unfurl `json:"unfurls,omitempty"`,
-	edited_at:              i64           `json:"edited_at,omitempty"`,
-	deleted_at:             i64           `json:"deleted_at,omitempty"`,
-	created_at:             i64           `json:"created_at"`,
+	id:                     string                  `json:"id"`,
+	seq:                    i64                     `json:"seq"`,
+	workspace_id:           string                  `json:"workspace_id"`,
+	channel_id:             string                  `json:"channel_id"`,
+	thread_root_id:         string                  `json:"thread_root_id,omitempty"`,
+	also_send_to_channel:   bool                    `json:"also_send_to_channel,omitempty"`,
+	author_id:              string                  `json:"author_id"`,
+	body:                   string                  `json:"body"`,
+	client_nonce:           string                  `json:"client_nonce,omitempty"`,
+	reply_count:            i32                     `json:"reply_count"`,
+	last_reply_at:          i64                     `json:"last_reply_at,omitempty"`,
+	thread_participant_ids: []string                `json:"thread_participant_ids,omitempty"`,
+	attachments:            []Attachment            `json:"attachments,omitempty"`,
+	reactions:              []Reaction              `json:"reactions,omitempty"`,
+	unfurls:                []Link_Unfurl           `json:"unfurls,omitempty"`,
+	edited_at:              i64                     `json:"edited_at,omitempty"`,
+	deleted_at:             i64                     `json:"deleted_at,omitempty"`,
+	created_at:             i64                     `json:"created_at"`,
 	approval:               Maybe(Message_Approval) `json:"approval,omitempty"`,
 	// True when an agent posted this without being asked (proactive post or approved proactive draft).
-	proactive:              bool          `json:"proactive,omitempty"`,
+	proactive:              bool                    `json:"proactive,omitempty"`,
+	external_thread:        Maybe(External_Thread)  `json:"external_thread,omitempty"`,
+	internal:               bool                    `json:"internal,omitempty"`,
 }
 
 Agent_Draft :: struct {

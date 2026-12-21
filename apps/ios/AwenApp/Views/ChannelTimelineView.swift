@@ -669,6 +669,10 @@ struct ChannelTimelineView: View {
                     .foregroundStyle(AwenTheme.textSecondary)
                 }
 
+                if let ext = msg.externalThread {
+                    ExternalThreadBadgeView(externalThread: ext)
+                }
+
                 if !msg.body.isEmpty {
                     VStack(alignment: .leading, spacing: 3) {
                         MessageBodyView(text: msg.body)

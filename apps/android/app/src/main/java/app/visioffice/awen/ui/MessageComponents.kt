@@ -26,6 +26,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -223,6 +224,13 @@ fun MessageCard(
                         approval = approval,
                         actorsById = actorsById,
                         modifier = Modifier.padding(top = 2.dp),
+                    )
+                }
+
+                msg.externalThread?.let { ext ->
+                    ExternalThreadBadge(
+                        externalThread = ext,
+                        modifier = Modifier.padding(top = 4.dp),
                     )
                 }
 
@@ -755,4 +763,150 @@ fun EditMessageDialog(
             TextButton(onClick = onDismiss) { Text("Cancel") }
         },
     )
+}
+
+@Composable
+fun ExternalThreadBadge(
+    externalThread: ExternalThread,
+    modifier: Modifier = Modifier,
+) {
+    val uriHandler = LocalUriHandler.current
+    val stateColor = when (externalThread.state) {
+        "waiting" -> Color(0xFFF59E0B)
+        "active" -> Color(0xFF22C55E)
+        else -> Color(0xFF94A3B8)
+    }
+    Surface(
+        shape = RoundedCornerShape(99.dp),
+        color = stateColor.copy(alpha = 0.14f),
+        border = BorderStroke(1.dp, stateColor.copy(alpha = 0.35f)),
+        modifier = modifier,
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(6.dp)
+                    .clip(CircleShape)
+                    .background(stateColor),
+            )
+            Text(
+                text = buildString {
+                    append(externalThread.stateDisplayLabel)
+                    if (externalThread.label.isNotBlank()) {
+                        append(" · ")
+                        append(externalThread.label)
+                    }
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = stateColor,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            val safeUrl = externalThread.safeUrl
+            if (safeUrl != null) {
+                Icon(
+                    imageVector = Icons.Default.OpenInNew,
+                    contentDescription = "Open external thread",
+                    tint = stateColor,
+                    modifier = Modifier
+                        .size(12.dp)
+                        .clickable { runCatching { uriHandler.openUri(safeUrl) } },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun ExternalThreadBanner(
+    externalThread: ExternalThread,
+    isInternalNote: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val uriHandler = LocalUriHandler.current
+    val amber = Color(0xFFF59E0B)
+    val sky = Color(0xFF38BDF8)
+    val slate = Color(0xFF94A3B8)
+    val (bg, border, iconTint) = when {
+        isInternalNote -> Triple(amber.copy(alpha = 0.14f), amber.copy(alpha = 0.42f), amber)
+        externalThread.state == "waiting" -> Triple(amber.copy(alpha = 0.09f), amber.copy(alpha = 0.3f), amber)
+        externalThread.state == "resolved" -> Triple(slate.copy(alpha = 0.12f), slate.copy(alpha = 0.3f), slate)
+        else -> Triple(sky.copy(alpha = 0.1f), sky.copy(alpha = 0.28f), sky)
+    }
+    val text = when {
+        isInternalNote -> "Internal note — visible only to your team, not sent to visitor"
+        externalThread.state == "resolved" -> "Resolved ${externalThread.label} — replying will reopen and message externally"
+        else -> "External ${externalThread.label} — replies are sent to the visitor"
+    }
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = bg,
+        border = BorderStroke(1.dp, border),
+        modifier = modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = if (isInternalNote) Icons.Default.Lock else Icons.Default.Public,
+                contentDescription = null,
+                tint = iconTint,
+                modifier = Modifier.size(14.dp),
+            )
+            Text(
+                text = text,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.weight(1f),
+            )
+            val safeUrl = externalThread.safeUrl
+            if (!isInternalNote && safeUrl != null) {
+                Text(
+                    text = "Open",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = AwenAccent,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.clickable { runCatching { uriHandler.openUri(safeUrl) } },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun InternalNoteBadge(modifier: Modifier = Modifier) {
+    val amber = Color(0xFFF59E0B)
+    Surface(
+        shape = RoundedCornerShape(99.dp),
+        color = amber.copy(alpha = 0.15f),
+        border = BorderStroke(1.dp, amber.copy(alpha = 0.35f)),
+        modifier = modifier,
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = Icons.Default.Lock,
+                contentDescription = null,
+                tint = amber,
+                modifier = Modifier.size(10.dp),
+            )
+            Text(
+                text = "Internal note — not sent to visitor",
+                style = MaterialTheme.typography.labelSmall,
+                color = amber,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+            )
+        }
+    }
 }

@@ -410,6 +410,7 @@ api_post_message :: proc(
 	thread_root_id := "",
 	attachment_ids: []string = nil,
 	also_send_to_channel := false,
+	internal := false,
 	allocator := context.allocator,
 ) -> (
 	msg: protocol.Message,
@@ -419,6 +420,7 @@ api_post_message :: proc(
 		body:                 string   `json:"body"`,
 		thread_root_id:       string   `json:"thread_root_id"`,
 		also_send_to_channel: bool     `json:"also_send_to_channel"`,
+		internal:             bool     `json:"internal,omitempty"`,
 		client_nonce:         string   `json:"client_nonce"`,
 		attachment_ids:       []string `json:"attachment_ids,omitempty"`,
 	}
@@ -427,7 +429,8 @@ api_post_message :: proc(
 		Body{
 			body                 = body,
 			thread_root_id       = thread_root_id,
-			also_send_to_channel = also_send_to_channel,
+			also_send_to_channel = false if internal else also_send_to_channel,
+			internal             = internal,
 			client_nonce         = nonce,
 			attachment_ids       = attachment_ids,
 		},

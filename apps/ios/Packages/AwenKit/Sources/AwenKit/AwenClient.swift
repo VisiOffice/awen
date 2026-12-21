@@ -348,18 +348,21 @@ public final class AwenClient: @unchecked Sendable {
         body: String,
         threadRootId: String = "",
         alsoSendToChannel: Bool = false,
+        internalNote: Bool = false,
         attachmentIds: [String] = []
     ) async throws -> Message {
         struct Body: Encodable {
             let body: String
             let threadRootId: String
             let alsoSendToChannel: Bool
+            let internalNote: Bool?
             let clientNonce: String
             let attachmentIds: [String]
             enum CodingKeys: String, CodingKey {
                 case body
                 case threadRootId = "thread_root_id"
                 case alsoSendToChannel = "also_send_to_channel"
+                case internalNote = "internal"
                 case clientNonce = "client_nonce"
                 case attachmentIds = "attachment_ids"
             }
@@ -371,7 +374,8 @@ public final class AwenClient: @unchecked Sendable {
             body: Body(
                 body: body,
                 threadRootId: threadRootId,
-                alsoSendToChannel: alsoSendToChannel,
+                alsoSendToChannel: internalNote ? false : alsoSendToChannel,
+                internalNote: internalNote ? true : nil,
                 clientNonce: nonce,
                 attachmentIds: attachmentIds
             )

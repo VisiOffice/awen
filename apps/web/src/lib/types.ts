@@ -310,6 +310,16 @@ export interface LinkUnfurl {
   image_url?: string;
 }
 
+export type ExternalThreadState = "waiting" | "active" | "resolved";
+
+export interface ExternalThread {
+  app: string;
+  channel: string;
+  label: string;
+  state: ExternalThreadState;
+  url?: string;
+}
+
 export interface Message {
   id: string;
   seq: number;
@@ -331,6 +341,8 @@ export interface Message {
   created_at: number;
   approval?: MessageApproval | null;
   proactive?: boolean;
+  external_thread?: ExternalThread | null;
+  internal?: boolean;
 }
 
 export interface ThreadSummary {
