@@ -31,9 +31,9 @@
     }
   },
   "dagda": {
-    "version": "v0.21.2",
-    "commit": "78319e3d315f8b4f6abf40a18ad02a27cdf5f342",
-    "url": "https://github.com/dagda-framework/dagda/archive/78319e3d315f8b4f6abf40a18ad02a27cdf5f342.tar.gz",
-    "sha256": "ab44f9bf7c40eb12af3a5ff59741dae1e3923997f67c902c3a1fe607425201b0"
+    "version": "v0.22.0",
+    "commit": "50a87428b0cda1b4aebd7ae70c435f063bf9e5a5",
+    "url": "https://github.com/dagda-framework/dagda/archive/50a87428b0cda1b4aebd7ae70c435f063bf9e5a5.tar.gz",
+    "sha256": "87806b73095b1a6804a74a5a1f12ebfb506529157006d244fd2e14b7a4b50570"
   }
 }

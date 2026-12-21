@@ -2039,11 +2039,11 @@ main :: proc() {
 	}
 
 	handle_storage: sdlhost.Rebuild_Handle
-	win_w, win_h := initial_window_size()
+	// Dagda v0.22.0+ shrinks a window that wouldn't fit to the screen (#446).
 	host_app := sdlhost.App{
 		title                    = "Awen",
-		width                    = win_w,
-		height                   = win_h,
+		width                    = i32(DEFAULT_WIN_W),
+		height                   = i32(DEFAULT_WIN_H),
 		user_data                = app,
 		canvas                   = build_canvas,
 		handle                   = on_handle,
