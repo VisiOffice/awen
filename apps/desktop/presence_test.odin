@@ -1,0 +1,63 @@
+#+test
+package main
+
+import "core:testing"
+
+import "awen:protocol"
+
+@(test)
+test_dm_peer_id_from_key :: proc(t: ^testing.T) {
+	testing.expect_value(t, dm_peer_id("dm:act_a,act_b", "act_a"), "act_b")
+	testing.expect_value(t, dm_peer_id("dm:act_a,act_b", "act_b"), "act_a")
+	testing.expect_value(t, dm_peer_id("dm:act_a,act_b,act_c", "act_a"), "") // group DM
+	testing.expect_value(t, dm_peer_id("dm:act_a,act_b", "act_z"), "")       // not mine
+	testing.expect_value(t, dm_peer_id("", "act_a"), "")
+}
+
+@(test)
+test_sidebar_teammates_skip_existing_dms_and_sort_online_first :: proc(t: ^testing.T) {
+	actors := []protocol.Actor{
+		{id = "me", kind = "human", status = "active", display_name = "Robert"},
+		{id = "fr", kind = "human", status = "active", display_name = "Freddy"},
+		{id = "an", kind = "human", status = "active", display_name = "antonio"},
+		{id = "ch", kind = "human", status = "active", display_name = "Christopher"},
+		{id = "gone", kind = "human", status = "revoked", display_name = "Left"},
+		{id = "bot", kind = "agent", status = "active", display_name = "Helper"},
+	}
+	channels := []protocol.Channel{
+		{id = "c1", kind = "public", name = "general"},
+		{id = "c2", kind = "dm", name = "Freddy", dm_key = "dm:fr,me"},
+	}
+	online := make(map[string]bool)
+	defer delete(online)
+	online["ch"] = true
+	online["me"] = true
+
+	got := collect_sidebar_teammates(actors, channels, "me", online)
+	testing.expect_value(t, len(got), 2)
+	if len(got) == 2 {
+		testing.expect_value(t, got[0].id, "ch") // online first
+		testing.expect_value(t, got[1].id, "an")
+	}
+}
+
+@(test)
+test_idle_reports_away_and_activity_brings_back :: proc(t: ^testing.T) {
+	app := new(Desktop_App)
+	defer free(app)
+
+	check_user_idle(app, false, 1_000)
+	testing.expect(t, !app.ws.away)
+	check_user_idle(app, false, 1_000 + AWAY_AFTER_SECONDS - 1)
+	testing.expect(t, !app.ws.away)
+	check_user_idle(app, false, 1_000 + AWAY_AFTER_SECONDS)
+	testing.expect(t, app.ws.away)
+
+	// The window coming to the front counts as activity.
+	check_user_idle(app, true, 1_000 + AWAY_AFTER_SECONDS + 5)
+	testing.expect(t, !app.ws.away)
+	for s in app.ws.outgoing_queue {
+		delete(s)
+	}
+	delete(app.ws.outgoing_queue)
+}

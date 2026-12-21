@@ -85,7 +85,8 @@ WebSocket connections authenticate via `Authorization: Bearer <actor_token>` or 
 { "op": "unsubscribe", "channel_ids": ["ch_2"] }
 { "op": "typing", "channel_id": "ch_1" }
 { "op": "agent.status", "channel_id": "ch_1", "thread_root_id": "msg_1", "state": "searching", "detail": "Searching messages for 'pricing'…" }
-{ "op": "presence", "status": "online" }
+{ "op": "presence", "state": "away" }
+{ "op": "presence", "state": "active" }
 { "op": "ping", "ts": 1734180000 }
 ```
 
@@ -95,8 +96,14 @@ WebSocket connections authenticate via `Authorization: Bearer <actor_token>` or 
 { "op": "event", "event": { "seq": 43, "id": "evt_43", "workspace_id": "ws_1", "channel_id": "ch_1", "actor_id": "act_2", "type": "message.created", "payload": { ... }, "created_at": 1734180001 } }
 { "op": "ephemeral", "type": "typing", "channel_id": "ch_1", "actor_id": "act_2", "ts": 1734180002 }
 { "op": "ephemeral", "type": "agent.status", "channel_id": "ch_1", "thread_root_id": "msg_1", "actor_id": "agt_1", "state": "searching", "detail": "Searching messages for 'pricing'…", "payload": { "actor_id": "agt_1", "channel_id": "ch_1", "thread_root_id": "msg_1", "state": "searching", "detail": "Searching messages for 'pricing'…", "updated_at": 1734180002, "expires_at": 1734180062 }, "ts": 1734180002 }
+{ "op": "ephemeral", "type": "presence.updated", "actor_id": "act_2", "online": true, "away": false, "payload": { "actor_id": "act_2", "online": true, "away": false }, "ts": 1734180003 }
 { "op": "pong", "ts": 1734180000 }
 ```
+
+### Presence
+- A person is **online** while any connection of theirs is open, and **away** when every one of those connections has reported `{"op":"presence","state":"away"}`. Clients send it after 10 minutes without input, and `"active"` on the next input. A new connection starts active, so a client that is still idle sends `"away"` again after reconnecting.
+- `presence.updated` goes to the whole workspace when someone comes online, goes offline, or changes between active and away. `away` is always `false` when `online` is `false`. Older servers omit `away`; treat that as active.
+- `GET /v1/workspaces/:ws/presence` returns `online_actor_ids` and `away_actor_ids` (a subset, omitted when empty).
 
 ## Event Types
 - `message.created`, `message.updated`, `message.deleted`

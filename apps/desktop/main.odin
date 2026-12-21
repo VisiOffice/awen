@@ -315,10 +315,14 @@ toggle_message_reaction :: proc(app: ^Desktop_App, msg_id, emoji: string) {
 }
 
 on_handle :: proc(ud: rawptr, id: dagda.Object_Id, action: dagda.Action) -> bool {
+	note_user_activity((^Desktop_App)(ud))
 	if action != .Activate {
 		return false
 	}
 	app := (^Desktop_App)(ud)
+	if handle_sidebar_teammate_click(app, id) {
+		return true
+	}
 
 	// Preferences Modal: handle modal controls & triggers first so overlay clicks never leak.
 	if handle_preferences_click(app, id) {
@@ -1028,6 +1032,7 @@ switch_workspace_by_index :: proc(app: ^Desktop_App, idx: int) -> bool {
 }
 
 on_key :: proc(ud: rawptr, key: sdlhost.Key, mods: sdlhost.Key_Mods, repeat: bool) -> bool {
+	note_user_activity((^Desktop_App)(ud))
 	if repeat || mods != {} {
 		return false
 	}
@@ -1104,7 +1109,7 @@ palette_rows :: proc(ud: rawptr, mode: sdlhost.Palette_Mode, query: string) -> [
 			}
 			app.palette_rows[n] = {
 				label  = fmt.bprintf(app.palette_labels[n][:], "@%s  %s", a.handle, a.display_name),
-				detail = fmt.bprintf(app.palette_details[n][:], "%s", app.client_state.online_actor_ids[a.id] ? "online" : "offline"),
+				detail = fmt.bprintf(app.palette_details[n][:], "%s", strings.to_lower(presence_label(actor_presence_locked(app, a.id)), context.temp_allocator)),
 				arg    = fmt.bprintf(app.palette_args[n][:], "%s", a.handle),
 			}
 			n += 1
@@ -1115,6 +1120,7 @@ palette_rows :: proc(ud: rawptr, mode: sdlhost.Palette_Mode, query: string) -> [
 
 on_text_before_commit :: proc(ud: rawptr, prop: sdlhost.Text_Edit_Proposal) -> sdlhost.Text_Edit_Decision {
 	app := (^Desktop_App)(ud)
+	note_user_activity(app)
 	// #35 Formatting, Block Markdown & Hotkeys:
 	// Plain Enter in ID_COMPOSER_FIELD and ID_THREAD_FIELD is claimed by the
 	// scoped keymap ("enter" -> awen.send_message / awen.send_thread_reply),
@@ -1496,6 +1502,7 @@ on_notification :: proc(ud: rawptr, ev: sdlhost.Notification_Event) -> bool {
 // Hover Pill: passive pointer hover handler (keeps Profile Card gap bridge smooth while open).
 on_hover :: proc(ud: rawptr, ev: sdlhost.Hover_Event) {
 	app := (^Desktop_App)(ud)
+	note_user_activity(app)
 	if handle_msg_hover(app, ev) {
 		_ = sdlhost.request_rebuild(app.rebuild_handle)
 	}

@@ -836,6 +836,7 @@ build_profile_card_popover :: proc(app: ^Desktop_App, c: ^Builder_Cursor) {
 		actor_dnd_until = actor.dnd_until
 	}
 	is_online = app.client_state.online_actor_ids[mp.profile_actor_id]
+	is_away := client.actor_is_away_locked(&app.client_state, mp.profile_actor_id)
 	if found_actor && actor.kind == "agent" {
 		if p, ok := app.client_state.agent_profiles_by_id[actor.id]; ok {
 			ag_prof = client.clone_agent_profile(p, context.temp_allocator)
@@ -933,11 +934,18 @@ build_profile_card_popover :: proc(app: ^Desktop_App, c: ^Builder_Cursor) {
 		})
 		mp.profile_content[content_n] = ID_PROFILE_CARD_PRES_LBL; content_n += 1
 	} else {
-		dot_col := t.amber_star if is_dnd else (t.online_green if is_online else t.text_muted)
-		pres_txt := "Do Not Disturb" if is_dnd else ("Active" if is_online else "Offline")
-		pres_col := t.amber_star if is_dnd else (t.online_green if is_online else t.text_muted)
+		pres := Presence.Offline
+		if is_online {
+			pres = .Away if is_away else .Active
+		}
+		pres_txt := "Do Not Disturb" if is_dnd else presence_label(pres)
+		pres_col := t.amber_star if is_dnd else (t.text_muted if pres == .Offline else t.online_green)
 
-		add_rect(app, c, ID_PROFILE_CARD_PRES_DOT, "profile_card.presence_dot", {tx, pad + 42, 8, 8}, dot_col, radius = 4)
+		if is_dnd {
+			add_rect(app, c, ID_PROFILE_CARD_PRES_DOT, "profile_card.presence_dot", {tx, pad + 42, 8, 8}, t.amber_star, radius = 4)
+		} else {
+			add_presence_dot(app, c, ID_PROFILE_CARD_PRES_DOT, "profile_card.presence_dot", {tx, pad + 42, 8, 8}, pres, t.bg_card)
+		}
 		mp.profile_content[content_n] = ID_PROFILE_CARD_PRES_DOT; content_n += 1
 
 		pres_s := fmt.bprintf(mp.profile_pres_buf[:], "%s", pres_txt)

@@ -271,6 +271,7 @@ snapshot_timeline :: proc(app: ^Desktop_App) -> (active_ch: protocol.Channel, ha
 					is_agent            = actor_is_agent[m.author_id],
 					approval_label      = appr_lbl,
 					online              = app.client_state.online_actor_ids[m.author_id],
+					away                = client.actor_is_away_locked(&app.client_state, m.author_id),
 					is_pinned           = is_pin,
 					is_saved            = app.client_state.bookmarked_message_ids[m.id],
 					grouped             = grouped,
@@ -382,7 +383,9 @@ start_notification_timer :: proc(app: ^Desktop_App) {
 @(private = "file")
 on_notification_timer :: proc(ud: rawptr, _: sdlhost.Timer_Id) -> bool {
 	app := (^Desktop_App)(ud)
-	post_pending_notifications(app, sdl.GetKeyboardFocus() != nil)
+	focused := sdl.GetKeyboardFocus() != nil
+	check_user_idle(app, focused, protocol.now_unix())
+	post_pending_notifications(app, focused)
 	return false
 }
 
@@ -1573,7 +1576,7 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 			})
 			append_scroll_child(app, &child_n, avatar_btn_id)
 			if item.online {
-				add_rect(app, &c, dot_id, "message.presence", {av_x + 24, av_y + 24, 10, 10}, t.online_green, row_bg, 2, 5)
+				add_presence_dot(app, &c, dot_id, "message.presence", {av_x + 24, av_y + 24, 10, 10}, .Away if item.away else .Active, row_bg, 2)
 				append_scroll_child(app, &child_n, dot_id)
 				row_dot_el_id = dot_id
 			}

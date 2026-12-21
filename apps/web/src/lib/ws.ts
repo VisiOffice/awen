@@ -18,6 +18,9 @@ export class AwenSocket {
   private retryTimer: number | null = null;
   private pingTimer: number | null = null;
   private subscribed = new Set<string>();
+  // Last reported presence. Sent again on reconnect, since the server treats a new
+  // connection as active.
+  private away = false;
 
   constructor(serverUrl: string, token: string, handlers: AwenSocketHandlers, workspaceId = "") {
     this.serverUrl = serverUrl;
@@ -39,6 +42,9 @@ export class AwenSocket {
       this.handlers.onStatus("connected");
       if (this.subscribed.size > 0) {
         this.sendRaw({ op: "subscribe", channel_ids: Array.from(this.subscribed) });
+      }
+      if (this.away) {
+        this.sendRaw({ op: "presence", state: "away" });
       }
       this.pingTimer = window.setInterval(() => {
         this.sendRaw({ op: "ping", ts: Math.floor(Date.now() / 1000) });
@@ -75,6 +81,13 @@ export class AwenSocket {
   subscribe(channelIds: string[]) {
     for (const id of channelIds) this.subscribed.add(id);
     this.sendRaw({ op: "subscribe", channel_ids: channelIds });
+  }
+
+  /** Away after a stretch without input; active again on the next input. Sends only on a change. */
+  setAway(away: boolean) {
+    if (this.away === away) return;
+    this.away = away;
+    this.sendRaw({ op: "presence", state: away ? "away" : "active" });
   }
 
   sendTyping(channelId: string) {

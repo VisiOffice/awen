@@ -205,6 +205,18 @@ function parseStatusArgs(raw: string): { statusText: string; statusEmoji: string
   return { statusText: trimmed.slice(0, 80), statusEmoji: "" };
 }
 
+/** After this long without input, a person shows as away (same as the desktop app). */
+const AWAY_AFTER_MS = 10 * 60 * 1000;
+
+type PresenceState = "online" | "away" | "offline";
+
+function presenceOf(id: string, online: Set<string>, away: Set<string>): PresenceState {
+  if (!online.has(id)) return "offline";
+  return away.has(id) ? "away" : "online";
+}
+
+const PRESENCE_LABEL: Record<PresenceState, string> = { online: "Online", away: "Away", offline: "Offline" };
+
 function getDmPeerIds(ch: Channel, meId?: string): string[] {
   if (!ch.dm_key || !ch.dm_key.startsWith("dm:")) return [];
   const all = ch.dm_key.slice(3).split(",").filter(Boolean);
@@ -320,6 +332,7 @@ export function App() {
   const [actors, setActors] = useState<Actor[]>([]);
   const [customEmoji, setCustomEmoji] = useState<CustomEmoji[]>([]);
   const [onlineActorIds, setOnlineActorIds] = useState<Set<string>>(() => new Set());
+  const [awayActorIds, setAwayActorIds] = useState<Set<string>>(() => new Set());
   const [pausedAgentIds, setPausedAgentIds] = useState<Set<string>>(() => new Set());
   const [agentProfilesById, setAgentProfilesById] = useState<Record<string, AgentProfile>>({});
   const [draftsByChannel, setDraftsByChannel] = useState<Record<string, AgentDraft[]>>({});
@@ -2114,17 +2127,26 @@ export function App() {
                 const next = new Set(res.online_actor_ids ?? []);
                 next.add(frame.actor_id);
                 setOnlineActorIds(next);
+                setAwayActorIds(new Set(res.away_actor_ids ?? []));
                 setPausedAgentIds(new Set(res.paused_agent_ids ?? []));
               })
               .catch(() => {});
           } else if (frame.op === "event") {
             handleEvent(frame.event);
           } else if (frame.op === "ephemeral" && frame.type === "presence.updated") {
-            const p = frame.payload as { actor_id?: string; online?: boolean } | undefined;
+            const p = frame.payload as { actor_id?: string; online?: boolean; away?: boolean } | undefined;
             const actorId = p?.actor_id ?? frame.actor_id;
             const online = p?.online ?? frame.online;
             if (actorId && typeof online === "boolean") {
               if (online) refreshUnknownActor(actorId);
+              const away = online && (p?.away ?? frame.away ?? false) === true;
+              setAwayActorIds((prev) => {
+                if (prev.has(actorId) === away) return prev;
+                const next = new Set(prev);
+                if (away) next.add(actorId);
+                else next.delete(actorId);
+                return next;
+              });
               setOnlineActorIds((prev) => {
                 const has = prev.has(actorId);
                 if (online && has) return prev;
@@ -2186,6 +2208,31 @@ export function App() {
       socketRef.current = null;
     };
   }, [session, workspace?.id, handleEvent, refreshUnknownActor, api]);
+
+  // Away status: after AWAY_AFTER_MS without input in this tab, tell the server; any
+  // input or the tab coming back brings the person back.
+  useEffect(() => {
+    if (!session || !workspace) return;
+    let lastInput = Date.now();
+    const onActivity = () => {
+      lastInput = Date.now();
+      socketRef.current?.setAway(false);
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") onActivity();
+    };
+    const events = ["pointerdown", "pointermove", "keydown", "wheel", "touchstart", "focus"] as const;
+    for (const ev of events) window.addEventListener(ev, onActivity, { passive: true });
+    document.addEventListener("visibilitychange", onVisibility);
+    const timer = window.setInterval(() => {
+      if (Date.now() - lastInput >= AWAY_AFTER_MS) socketRef.current?.setAway(true);
+    }, 15000);
+    return () => {
+      for (const ev of events) window.removeEventListener(ev, onActivity);
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.clearInterval(timer);
+    };
+  }, [session, workspace?.id]);
 
   const triggerMessageHighlight = useCallback((messageId: string) => {
     if (highlightTimerRef.current !== null) {
@@ -3911,15 +3958,16 @@ export function App() {
       const singlePeer = !isGroupDm && peerIds.length === 1 ? actorsById[peerIds[0]] : undefined;
       const dmDotClass = singlePeer
         ? onlineActorIds.has(singlePeer.id)
-          ? "online"
+          ? presenceOf(singlePeer.id, onlineActorIds, awayActorIds)
           : singlePeer.kind === "agent"
             ? "agent"
             : "offline"
-        : peerIds.some((id) => onlineActorIds.has(id))
+        : peerIds.some((id) => presenceOf(id, onlineActorIds, awayActorIds) === "online")
           ? "online"
-          : "offline";
-      const dmDotTitle =
-        dmDotClass === "online" ? "Online" : dmDotClass === "agent" ? "AI Agent" : "Offline";
+          : peerIds.some((id) => onlineActorIds.has(id))
+            ? "away"
+            : "offline";
+      const dmDotTitle = dmDotClass === "agent" ? "AI Agent" : PRESENCE_LABEL[dmDotClass];
       return (
         <button
           key={ch.id}
@@ -4430,6 +4478,8 @@ export function App() {
           </div>
           {!collapsedSections.people && humans.map((h) => {
             const isOnline = onlineActorIds.has(h.id) || (h.id === me?.id && wsStatus === "connected");
+            const pres: PresenceState = !isOnline ? "offline" : awayActorIds.has(h.id) ? "away" : "online";
+            const presLabel = PRESENCE_LABEL[pres];
             const statusLine = formatActorStatus(h);
             return (
               <button
@@ -4438,19 +4488,16 @@ export function App() {
                 className={`actor-row actor-btn ${h.status === "revoked" ? "revoked" : ""}`}
                 title={
                   statusLine
-                    ? `${h.display_name} (${isOnline ? "Online" : "Offline"}) · ${statusLine}`
+                    ? `${h.display_name} (${presLabel}) · ${statusLine}`
                     : h.id === me?.id
-                      ? `You (${isOnline ? "Online" : "Offline"})`
-                      : `Click to DM ${h.display_name} (${isOnline ? "Online" : "Offline"})`
+                      ? `You (${presLabel})`
+                      : `Click to DM ${h.display_name} (${presLabel})`
                 }
                 onClick={() => void openDirectMessage(h)}
               >
                 <span className="avatar-wrap">
                   <ActorAvatar name={h.display_name} size="sm" />
-                  <span
-                    className={`presence-dot ${isOnline ? "online" : "offline"}`}
-                    title={isOnline ? "Online" : "Offline"}
-                  />
+                  <span className={`presence-dot ${pres}`} title={presLabel} />
                 </span>
                 <span className="actor-meta">
                   <span className="actor-top">
@@ -4546,7 +4593,9 @@ export function App() {
               <span
                 className={`presence-dot ${
                   wsStatus === "connected" || (me && onlineActorIds.has(me.id))
-                    ? "online"
+                    ? me && awayActorIds.has(me.id)
+                      ? "away"
+                      : "online"
                     : wsStatus === "connecting"
                       ? "connecting"
                       : "offline"
@@ -5652,7 +5701,13 @@ export function App() {
                     .filter((a) => a.status === "active")
                     .map((a) => {
                       const isOnline = onlineActorIds.has(a.id) || (a.id === me?.id && wsStatus === "connected");
-                      const dotClass = isOnline ? "online" : a.kind === "agent" ? "agent" : "offline";
+                      const dotClass = isOnline
+                        ? awayActorIds.has(a.id)
+                          ? "away"
+                          : "online"
+                        : a.kind === "agent"
+                          ? "agent"
+                          : "offline";
                       const statusLine = formatActorStatus(a);
                       return (
                         <button

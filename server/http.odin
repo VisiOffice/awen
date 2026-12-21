@@ -707,7 +707,13 @@ handle_websocket_upgrade :: proc(srv: ^Server, sock: net.TCP_Socket, req: Http_R
 						_ = ws_send_text(client, string(ebytes))
 					}
 				case "presence":
-					hub_broadcast_ephemeral(&srv.hub, actor.workspace_id, "", "presence", actor.id)
+					// {"op":"presence","state":"away"|"active"} after the person stops or
+					// starts using the app; older clients send no state.
+					if cmd.state == "away" || cmd.state == "active" {
+						hub_set_client_presence(&srv.hub, client, cmd.state)
+					} else {
+						hub_broadcast_ephemeral(&srv.hub, actor.workspace_id, "", "presence", actor.id)
+					}
 				case "ping":
 					Pong_Frame :: struct {
 						op: string `json:"op"`,

@@ -1288,3 +1288,30 @@ test_state_learns_new_and_unknown_actors :: proc(t: ^testing.T) {
 	testing.expect(t, !st.pending_actors_refresh)
 	testing.expect_value(t, st.notification_title, "Alex P")
 }
+
+@(test)
+test_presence_away_frames :: proc(t: ^testing.T) {
+	st: Client_State
+	state_init(&st)
+	defer state_destroy(&st)
+
+	state_apply_ws_frame(&st, `{"op":"ephemeral","type":"presence.updated","actor_id":"a2","online":true,"away":false,"payload":{"actor_id":"a2","online":true,"away":false},"ts":1}`)
+	testing.expect(t, st.online_actor_ids["a2"])
+	testing.expect(t, !actor_is_away_locked(&st, "a2"))
+
+	// Every window of theirs went idle.
+	state_apply_ws_frame(&st, `{"op":"ephemeral","type":"presence.updated","actor_id":"a2","online":true,"away":true,"payload":{"actor_id":"a2","online":true,"away":true},"ts":2}`)
+	testing.expect(t, actor_is_away_locked(&st, "a2"))
+
+	// Back at the keyboard.
+	state_apply_ws_frame(&st, `{"op":"ephemeral","type":"presence.updated","actor_id":"a2","online":true,"away":false,"payload":{"actor_id":"a2","online":true,"away":false},"ts":3}`)
+	testing.expect(t, !actor_is_away_locked(&st, "a2"))
+
+	// Going offline clears away, and an older server that never sends "away" means active.
+	state_apply_ws_frame(&st, `{"op":"ephemeral","type":"presence.updated","actor_id":"a2","online":true,"away":true,"payload":{"actor_id":"a2","online":true,"away":true},"ts":4}`)
+	state_apply_ws_frame(&st, `{"op":"ephemeral","type":"presence.updated","actor_id":"a2","online":false,"payload":{"actor_id":"a2","online":false},"ts":5}`)
+	testing.expect(t, !st.online_actor_ids["a2"])
+	testing.expect_value(t, len(st.away_actor_ids), 0)
+	state_apply_ws_frame(&st, `{"op":"ephemeral","type":"presence.updated","actor_id":"a2","online":true,"payload":{"actor_id":"a2","online":true},"ts":6}`)
+	testing.expect(t, !actor_is_away_locked(&st, "a2"))
+}

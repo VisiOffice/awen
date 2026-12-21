@@ -44,6 +44,8 @@ Client_State :: struct {
 	// #37 Native Syncs: live + loaded transcript segments keyed by jam_id.
 	transcripts_by_jam:      map[string][dynamic]protocol.Jam_Transcript,
 	online_actor_ids:        map[string]bool,
+	// Online people who aren't using Awen right now (every one of their windows idle).
+	away_actor_ids:          map[string]bool,
 	starred_channel_ids:     map[string]bool,
 	notif_level_by_channel:  map[string]string,
 	bookmarked_message_ids:  map[string]bool,
@@ -96,6 +98,7 @@ state_init :: proc(st: ^Client_State) {
 	st.active_jam_by_channel = make(map[string]protocol.Jam)
 	st.transcripts_by_jam = make(map[string][dynamic]protocol.Jam_Transcript)
 	st.online_actor_ids = make(map[string]bool)
+	st.away_actor_ids = make(map[string]bool)
 	st.starred_channel_ids = make(map[string]bool)
 	st.notif_level_by_channel = make(map[string]string)
 	st.bookmarked_message_ids = make(map[string]bool)
@@ -149,6 +152,8 @@ state_destroy :: proc(st: ^Client_State) {
 	}
 	delete(st.transcripts_by_jam)
 	delete(st.online_actor_ids)
+	clear_away_locked(st)
+	delete(st.away_actor_ids)
 	delete(st.starred_channel_ids)
 	delete(st.notif_level_by_channel)
 	delete(st.bookmarked_message_ids)
@@ -370,6 +375,7 @@ state_load_workspace_core :: proc(st: ^Client_State, api: ^API_Client, workspace
 	}
 
 	clear(&st.online_actor_ids)
+	clear_away_locked(st)
 	if st.has_me {
 		st.online_actor_ids[st.me.id] = true
 	}
@@ -473,6 +479,10 @@ state_hydrate_workspace_extras :: proc(st: ^Client_State, api: ^API_Client, ws_i
 		if oid != "" && !(oid in st.online_actor_ids) {
 			st.online_actor_ids[strings.clone(oid)] = true
 		}
+	}
+	clear_away_locked(st)
+	for aid in pres_res.away_actor_ids {
+		set_away_locked(st, aid, true)
 	}
 	if st.has_me {
 		st.online_actor_ids[st.me.id] = true
@@ -813,6 +823,7 @@ state_apply_ws_frame :: proc(st: ^Client_State, raw_json: string) {
 		channel_id:     string `json:"channel_id"`,
 		thread_root_id: string `json:"thread_root_id"`,
 		online:         bool   `json:"online"`,
+		away:           bool   `json:"away"`,
 		state:          string `json:"state"`,
 		detail:         string `json:"detail"`,
 		updated_at:     i64    `json:"updated_at"`,
@@ -826,6 +837,7 @@ state_apply_ws_frame :: proc(st: ^Client_State, raw_json: string) {
 		thread_root_id: string            `json:"thread_root_id"`,
 		actor_id:       string            `json:"actor_id"`,
 		online:         bool              `json:"online"`,
+		away:           bool              `json:"away"`,
 		state:          string            `json:"state"`,
 		detail:         string            `json:"detail"`,
 		client_name:    string            `json:"client_name"`,
@@ -842,6 +854,7 @@ state_apply_ws_frame :: proc(st: ^Client_State, raw_json: string) {
 		case "presence.updated":
 			aid := f.payload.actor_id if f.payload.actor_id != "" else f.actor_id
 			is_on := f.payload.online if f.payload.actor_id != "" else f.online
+			is_away := f.payload.away if f.payload.actor_id != "" else f.away
 			if aid != "" {
 				sync.mutex_lock(&st.mu)
 				if is_on {
@@ -851,8 +864,10 @@ state_apply_ws_frame :: proc(st: ^Client_State, raw_json: string) {
 						st.online_actor_ids[strings.clone(aid)] = true
 					}
 					request_unknown_actor_locked(st, aid)
+					set_away_locked(st, aid, is_away)
 				} else {
 					delete_key(&st.online_actor_ids, aid)
+					set_away_locked(st, aid, false)
 				}
 				bump_version_locked(st)
 				sync.mutex_unlock(&st.mu)
@@ -1873,4 +1888,34 @@ state_list_jam_transcripts :: proc(
 		out[i] = clone_jam_transcript(item, allocator)
 	}
 	return out
+}
+
+// Marks or clears one person as away. Caller holds st.mu.
+set_away_locked :: proc(st: ^Client_State, actor_id: string, away: bool) {
+	if actor_id == "" {
+		return
+	}
+	if away {
+		if !(actor_id in st.away_actor_ids) {
+			st.away_actor_ids[strings.clone(actor_id)] = true
+		}
+		return
+	}
+	if actor_id in st.away_actor_ids {
+		key, _ := delete_key(&st.away_actor_ids, actor_id)
+		delete(key)
+	}
+}
+
+@(private)
+clear_away_locked :: proc(st: ^Client_State) {
+	for k in st.away_actor_ids {
+		delete(k)
+	}
+	clear(&st.away_actor_ids)
+}
+
+// Whether a person is shown as away: online, but every window of theirs is idle.
+actor_is_away_locked :: proc(st: ^Client_State, actor_id: string) -> bool {
+	return st.online_actor_ids[actor_id] && st.away_actor_ids[actor_id]
 }
