@@ -16,6 +16,9 @@ import "awen:protocol"
 
 @(private)
 Mock_Issuer :: struct {
+	members_status:  int,
+	members_page1:   string,
+	members_page2:   string,
 	mu:              sync.Mutex,
 	priv_key:        rsa.Private_Key,
 	kid:             string,
@@ -170,6 +173,17 @@ mock_issuer_handle :: proc(mi: ^Mock_Issuer, sock: net.TCP_Socket) {
 			allocator = context.temp_allocator,
 		)
 		write_http_response(sock, Http_Response{status = 200, body = string(rbytes)})
+
+	case "/api/apps/organisations/org-members-1/members":
+		// Two pages, then whatever the test asks for.
+		sync.mutex_lock(&mi.mu)
+		st, page1, page2 := mi.members_status, mi.members_page1, mi.members_page2
+		sync.mutex_unlock(&mi.mu)
+		if _, has := req.headers["authorization"]; !has {
+			st = 401
+		}
+		body := page2 if strings.contains(req.query, "cursor=c2") else page1
+		write_http_response(sock, Http_Response{status = st, body = body if st == 200 else `{"error":"app_not_permitted"}`})
 
 	case "/api/apps/organisation-storage":
 		if _, has := req.headers["authorization"]; !has {
@@ -813,4 +827,124 @@ test_org_sync_announces_added_renamed_and_reactivated_actors :: proc(t: ^testing
 	evts = sync_user(srv, "Alex P", org)
 	testing.expect_value(t, len(evts), 1)
 	testing.expect_value(t, evts[0].actor_id, added.id)
+}
+
+@(test)
+test_org_members_sync_adds_updates_and_removes_people :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	mi := new(Mock_Issuer)
+	defer free(mi)
+	lsock, lerr := net.listen_tcp(net.Endpoint{address = net.IP4_Loopback, port = 0})
+	testing.expect(t, lerr == nil)
+	mi.listen_sock = lsock
+	bep, _ := net.bound_endpoint(lsock)
+	mi.bound_port = bep.port
+	mi.issuer_url = fmt.tprintf("http://127.0.0.1:%d", mi.bound_port)
+	mi.running = true
+	mi.thr = thread.create_and_start_with_poly_data(mi, mock_issuer_loop)
+	defer {
+		sync.atomic_store(&mi.running, false)
+		_ = net.shutdown(mi.listen_sock, .Both)
+		net.close(mi.listen_sock)
+		thread.join(mi.thr)
+		thread.destroy(mi.thr)
+	}
+
+	srv := new(Server)
+	defer free(srv)
+	testing.expect_value(t, server_init(srv, Config{host = "127.0.0.1", port = 0, oidc_issuer = mi.issuer_url, oidc_client_id = "c", oidc_client_secret = "s"}), "")
+	server_start_async(srv)
+	defer server_stop(srv)
+
+	// The owner has signed in; Alex and Sam have not.
+	owner, _ := store_upsert_user(&srv.store, mi.issuer_url, "sub-owner", "owner@example.com", "Olive", `{"plan":"bundle"}`)
+	_ = store_sync_external_orgs(&srv.store, owner, {{organisation_id = "org-members-1", name = "Members Org", role = "owner"}})
+	ws: protocol.Workspace
+	for _, w in srv.store.workspaces {
+		if w.external_org_id == "org-members-1" { ws = w }
+	}
+
+	set :: proc(mi: ^Mock_Issuer, status: int, page1, page2: string) {
+		sync.mutex_lock(&mi.mu)
+		mi.members_status, mi.members_page1, mi.members_page2 = status, page1, page2
+		sync.mutex_unlock(&mi.mu)
+	}
+	// Status by display name, "" when absent.
+	status_of :: proc(srv: ^Server, ws_id, name: string) -> string {
+		for a in store_list_actors(&srv.store, ws_id) {
+			if a.display_name == name { return a.status }
+		}
+		return ""
+	}
+	// Makes everyone look verified long ago, so a leaver is not taken for a new arrival.
+	age_all :: proc(srv: ^Server) {
+		for k, wm in srv.store.workspace_members {
+			w := wm
+			w.last_verified_at = 1
+			srv.store.workspace_members[k] = w
+		}
+	}
+	OWNER :: `{"sub":"sub-owner","name":"Olive","email":"owner@example.com","role":"owner"}`
+	ALEX :: `{"sub":"sub-alex","name":"Alex","email":"alex@example.com","role":"member"}`
+	SAM :: `{"sub":"sub-sam","name":"Sam","email":"sam@example.com","role":"member"}`
+
+	// Without the permission nothing changes.
+	set(mi, 403, "", "")
+	testing.expect_value(t, sync_org_members(srv, ws), 403)
+	testing.expect_value(t, len(store_list_actors(&srv.store, ws.id)), 1)
+
+	// Both pages are added, and nothing is lost from the owner's sign-in.
+	set(mi, 200, `{"members":[` + OWNER + `,` + ALEX + `],"next_cursor":"c2"}`, `{"members":[` + SAM + `],"next_cursor":null}`)
+	testing.expect_value(t, sync_org_members(srv, ws), 200)
+	testing.expect_value(t, status_of(srv, ws.id, "Alex"), "active")
+	testing.expect_value(t, status_of(srv, ws.id, "Sam"), "active")
+	testing.expect_value(t, len(store_list_actors(&srv.store, ws.id)), 3)
+	testing.expect_value(t, srv.store.users[owner.id].entitlement_json, `{"plan":"bundle"}`)
+
+	// A second pass with no change adds no events.
+	seq := srv.store.next_seq
+	testing.expect_value(t, sync_org_members(srv, ws), 200)
+	testing.expect_value(t, srv.store.next_seq, seq)
+
+	// A broken second page or an empty list removes nobody.
+	age_all(srv)
+	set(mi, 200, `{"members":[` + OWNER + `],"next_cursor":"c2"}`, `not json`)
+	_ = sync_org_members(srv, ws)
+	set(mi, 200, `{"members":[],"next_cursor":null}`, "")
+	_ = sync_org_members(srv, ws)
+	testing.expect_value(t, status_of(srv, ws.id, "Sam"), "active")
+
+	// Sam leaves the organisation.
+	set(mi, 200, `{"members":[` + OWNER + `,` + ALEX + `],"next_cursor":null}`, "")
+	testing.expect_value(t, sync_org_members(srv, ws), 200)
+	testing.expect_value(t, status_of(srv, ws.id, "Sam"), "revoked")
+	testing.expect_value(t, status_of(srv, ws.id, "Alex"), "active")
+
+	// Someone verified after the list was asked for is not removed.
+	started := protocol.now_unix()
+	late := []Visi_Org_Member{{sub = "sub-owner", name = "Olive", email = "owner@example.com", role = "owner"}}
+	for k, wm in srv.store.workspace_members {
+		w := wm
+		w.last_verified_at = started
+		srv.store.workspace_members[k] = w
+	}
+	events := make([dynamic]protocol.Event, context.temp_allocator)
+	testing.expect_value(t, len(store_apply_org_members(&srv.store, mi.issuer_url, ws.id, late, started, &events)), 0)
+
+	// Someone an admin removed in Awen stays removed.
+	owner_act, alex_id: string
+	for a in store_list_actors(&srv.store, ws.id) {
+		if a.display_name == "Alex" { alex_id = a.id }
+		if a.display_name == "Olive" { owner_act = a.id }
+	}
+	_, rerr := store_revoke_actor(&srv.store, srv.store.actors[owner_act], ws.id, alex_id)
+	testing.expect_value(t, rerr, "")
+	testing.expect_value(t, sync_org_members(srv, ws), 200)
+	testing.expect_value(t, status_of(srv, ws.id, "Alex"), "revoked")
+
+	// Sam comes back.
+	set(mi, 200, `{"members":[` + OWNER + `,` + ALEX + `,` + SAM + `],"next_cursor":null}`, "")
+	testing.expect_value(t, sync_org_members(srv, ws), 200)
+	testing.expect_value(t, status_of(srv, ws.id, "Sam"), "active")
 }

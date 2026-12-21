@@ -26,6 +26,7 @@ Config :: struct {
 	visioffice_orgs:     bool,
 	org_recheck_secs:    i64,
 	storage_report_secs: i64,
+	org_members_sync_secs: i64,
 	cookie_prefix:       string,
 	static_dir:         string,
 	database_url:       string,
@@ -64,6 +65,7 @@ Server :: struct {
 	active_workers: int,
 	accept_thr:     ^thread.Thread,
 	storage_thr:    ^thread.Thread,
+	org_members_thr: ^thread.Thread,
 	schedule_thr:   ^thread.Thread,
 	agent_statuses: Agent_Status_Tracker,
 	trigger_notifier: Trigger_Notifier,
@@ -220,6 +222,9 @@ server_run_blocking :: proc(srv: ^Server) {
 	if srv.cfg.visioffice_orgs && srv.oidc.enabled && srv.cfg.storage_report_secs > 0 {
 		srv.storage_thr = thread.create_and_start_with_poly_data(srv, storage_report_loop)
 	}
+	if srv.cfg.visioffice_orgs && srv.oidc.enabled && srv.cfg.org_members_sync_secs > 0 {
+		srv.org_members_thr = thread.create_and_start_with_poly_data(srv, org_members_sync_loop)
+	}
 	srv.schedule_thr = thread.create_and_start_with_poly_data(srv, schedule_delivery_loop)
 	accept_loop(srv)
 }
@@ -238,6 +243,11 @@ server_stop :: proc(srv: ^Server) {
 		thread.join(srv.storage_thr)
 		thread.destroy(srv.storage_thr)
 		srv.storage_thr = nil
+	}
+	if srv.org_members_thr != nil {
+		thread.join(srv.org_members_thr)
+		thread.destroy(srv.org_members_thr)
+		srv.org_members_thr = nil
 	}
 	if srv.schedule_thr != nil {
 		thread.join(srv.schedule_thr)
