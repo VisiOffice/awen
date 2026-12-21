@@ -110,8 +110,9 @@ store_set_actor_avatar :: proc(
 	existing.avatar_url = strings.clone(new_url)
 	s.actors[target_id] = existing
 
-	evt = append_event_locked(s, workspace_id, "", existing.id, "actor.updated", existing)
-	return existing, evt, old_url, ""
+	hydrated := hydrate_actor_locked(s, existing)
+	evt = append_event_locked(s, workspace_id, "", existing.id, "actor.updated", hydrated)
+	return hydrated, evt, old_url, ""
 }
 
 // Checks that viewer may load the picture at this path: same workspace, and it is the

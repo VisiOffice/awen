@@ -108,6 +108,34 @@ data class LinkUnfurl(
 )
 
 @Serializable
+data class ExternalThread(
+    val app: String,
+    val channel: String,
+    val label: String,
+    val state: String, // "waiting" | "active" | "resolved"
+    val url: String? = null,
+) {
+    val safeUrl: String?
+        get() {
+            val trimmed = url?.trim().orEmpty()
+            val lower = trimmed.lowercase()
+            return if ((lower.startsWith("http://") || lower.startsWith("https://")) && !trimmed.any { it.isWhitespace() }) {
+                trimmed
+            } else {
+                null
+            }
+        }
+
+    val stateDisplayLabel: String
+        get() = when (state) {
+            "waiting" -> "Waiting"
+            "active" -> "Active"
+            "resolved" -> "Resolved"
+            else -> state.replaceFirstChar { it.uppercase() }
+        }
+}
+
+@Serializable
 data class Message(
     val id: String,
     val seq: Long = 0,
@@ -128,6 +156,8 @@ data class Message(
     val unfurls: List<LinkUnfurl> = emptyList(),
     val approval: MessageApproval? = null,
     val proactive: Boolean = false,
+    @SerialName("external_thread") val externalThread: ExternalThread? = null,
+    val internal: Boolean = false,
     @SerialName("created_at") val createdAt: Long = 0,
 )
 
@@ -410,6 +440,7 @@ data class WsServerFrame(
     @SerialName("channel_id") val channelId: String? = null,
     @SerialName("thread_root_id") val threadRootId: String? = null,
     @SerialName("actor_id") val actorId: String? = null,
+    val label: String? = null,
     @SerialName("latest_seq") val latestSeq: Long? = null,
     val online: Boolean? = null,
     val state: String? = null,

@@ -1,12 +1,121 @@
 import AwenKit
 import SwiftUI
 
+struct ExternalThreadBadgeView: View {
+    let externalThread: ExternalThread
+
+    private var stateColor: Color {
+        switch externalThread.state {
+        case "waiting": return Color.orange
+        case "active": return Color.green
+        default: return AwenTheme.textMuted
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Circle()
+                .fill(stateColor)
+                .frame(width: 6, height: 6)
+            Text(externalThread.stateDisplayLabel)
+                .font(.caption2.weight(.semibold))
+            if !externalThread.label.isEmpty {
+                Text("· \(externalThread.label)")
+                    .font(.caption2)
+                    .lineLimit(1)
+            }
+            if let url = externalThread.safeURL {
+                Link(destination: url) {
+                    Image(systemName: "arrow.up.right.square")
+                        .font(.caption2)
+                }
+            }
+        }
+        .foregroundStyle(stateColor)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3)
+        .background(stateColor.opacity(0.14), in: Capsule())
+        .overlay(Capsule().strokeBorder(stateColor.opacity(0.35), lineWidth: 1))
+    }
+}
+
+struct ExternalThreadBannerView: View {
+    let externalThread: ExternalThread
+    let isInternalNote: Bool
+
+    var body: some View {
+        HStack(spacing: 7) {
+            Image(systemName: isInternalNote ? "lock.fill" : "globe")
+                .font(.caption)
+                .foregroundStyle(isInternalNote ? Color.orange : AwenTheme.textSecondary)
+            Text(bannerText)
+                .font(.caption)
+                .foregroundStyle(isInternalNote ? AwenTheme.textPrimary : AwenTheme.textSecondary)
+                .lineLimit(2)
+            Spacer(minLength: 4)
+            if !isInternalNote, let url = externalThread.safeURL {
+                Link("Open", destination: url)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(AwenTheme.accent)
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(bannerFill, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(bannerBorder, lineWidth: 1)
+        )
+    }
+
+    private var bannerText: String {
+        if isInternalNote {
+            return "Internal note — visible only to your team, not sent to visitor"
+        }
+        if externalThread.state == "resolved" {
+            return "Resolved \(externalThread.label) — replying will reopen and message externally"
+        }
+        return "External \(externalThread.label) — replies are sent to the visitor"
+    }
+
+    private var bannerFill: Color {
+        if isInternalNote { return Color.orange.opacity(0.14) }
+        if externalThread.state == "waiting" { return Color.orange.opacity(0.09) }
+        if externalThread.state == "resolved" { return Color.gray.opacity(0.12) }
+        return Color.blue.opacity(0.09)
+    }
+
+    private var bannerBorder: Color {
+        if isInternalNote { return Color.orange.opacity(0.42) }
+        if externalThread.state == "waiting" { return Color.orange.opacity(0.3) }
+        if externalThread.state == "resolved" { return Color.gray.opacity(0.3) }
+        return Color.blue.opacity(0.28)
+    }
+}
+
+struct InternalNoteBadgeView: View {
+    var body: some View {
+        HStack(spacing: 4) {
+            Image(systemName: "lock.fill")
+                .font(.system(size: 9))
+            Text("Internal note — not sent to visitor")
+                .font(.caption2.weight(.semibold))
+        }
+        .foregroundStyle(Color.orange)
+        .padding(.horizontal, 7)
+        .padding(.vertical, 2)
+        .background(Color.orange.opacity(0.15), in: Capsule())
+        .overlay(Capsule().strokeBorder(Color.orange.opacity(0.35), lineWidth: 1))
+    }
+}
+
 struct ThreadSheetView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     let root: Message
 
     @State private var alsoSendToChannel = false
+    @State private var isInternalNote = false
     @State private var pendingAttachments: [Attachment] = []
     @State private var inspectedAgent: Actor?
     @State private var inspectedMember: Actor?
@@ -15,6 +124,18 @@ struct ThreadSheetView: View {
     private let quickEmojis = ["👍", "🚀", "🔥", "👀", "✅"]
     private let avatarSize: CGFloat = 32
     private let avatarSpacing: CGFloat = 10
+
+    private var liveRoot: Message {
+        store.messagesByChannel[root.channelId]?.first(where: { $0.id == root.id }) ?? root
+    }
+
+    private var externalThread: ExternalThread? {
+        liveRoot.externalThread
+    }
+
+    private var isExternalThread: Bool {
+        externalThread != nil
+    }
 
     private var replies: [Message] {
         store.threadRepliesByRoot[root.id] ?? []
@@ -27,7 +148,21 @@ struct ThreadSheetView: View {
     private var threadDraftBinding: Binding<String> {
         Binding(
             get: { store.threadDraft(for: root.id) },
-            set: { store.setThreadDraft($0, for: root.id) }
+            set: { next in
+                if isExternalThread, !isInternalNote, next.hasPrefix("// ") {
+                    isInternalNote = true
+                    alsoSendToChannel = false
+                    // Keep the "// " in the draft (stripped at send time) so a draft restored
+                    // after reopening the thread is still sent as a note.
+                    store.setThreadDraft(next, for: root.id)
+                } else {
+                    store.setThreadDraft(next, for: root.id)
+                    // Internal notes are never announced as typing.
+                    if !isInternalNote, !next.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        store.notifyTyping(channelId: root.channelId, threadRootId: root.id)
+                    }
+                }
+            }
         )
     }
 
@@ -65,7 +200,7 @@ struct ThreadSheetView: View {
             VStack(spacing: 0) {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 0) {
-                        threadMessageRow(root, isRoot: true, isGrouped: false)
+                        threadMessageRow(liveRoot, isRoot: true, isGrouped: false)
                             .padding(.bottom, 10)
 
                         HStack(spacing: 10) {
@@ -142,15 +277,42 @@ struct ThreadSheetView: View {
 
                 AgentLiveStatusBar(statuses: threadStatuses)
 
+                let threadTypingNames = store.typingNames(channelId: root.channelId, threadRootId: root.id)
+                if !threadTypingNames.isEmpty {
+                    Text("\(threadTypingNames.joined(separator: ", ")) \(threadTypingNames.count == 1 ? "is" : "are") typing…")
+                        .font(.caption2)
+                        .foregroundStyle(AwenTheme.textSecondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 4)
+                }
+
                 PendingAttachmentsStripView(attachments: $pendingAttachments)
 
                 MentionAutocompleteBar(text: threadDraftBinding)
 
                 VStack(alignment: .leading, spacing: 8) {
-                    Toggle("Also send to \(channelDisplayName)", isOn: $alsoSendToChannel)
-                        .font(.caption)
-                        .foregroundStyle(AwenTheme.textSecondary)
-                        .tint(AwenTheme.accent)
+                    if let ext = externalThread {
+                        ExternalThreadBannerView(externalThread: ext, isInternalNote: isInternalNote)
+
+                        Picker("Reply mode", selection: $isInternalNote) {
+                            Text("Reply").tag(false)
+                            Text("Internal note").tag(true)
+                        }
+                        .pickerStyle(.segmented)
+                        .onChange(of: isInternalNote) { _, newValue in
+                            if newValue {
+                                alsoSendToChannel = false
+                            }
+                        }
+                    }
+
+                    if !(isExternalThread && isInternalNote) {
+                        Toggle("Also send to \(channelDisplayName)", isOn: $alsoSendToChannel)
+                            .font(.caption)
+                            .foregroundStyle(AwenTheme.textSecondary)
+                            .tint(AwenTheme.accent)
+                    }
 
                     HStack(alignment: .bottom, spacing: 8) {
                         ComposerAttachmentButton(
@@ -159,7 +321,19 @@ struct ThreadSheetView: View {
                         )
 
                         HStack(alignment: .bottom, spacing: 8) {
-                            TextField("Reply…", text: threadDraftBinding, axis: .vertical)
+                            let placeholder: String = {
+                                if isExternalThread {
+                                    if isInternalNote {
+                                        return "Write an internal note… (not sent to visitor)"
+                                    }
+                                    if externalThread?.state == "resolved" {
+                                        return "Reply to reopen & message visitor… (// for note)"
+                                    }
+                                    return "Reply to visitor… (type // for internal note)"
+                                }
+                                return "Reply…"
+                            }()
+                            TextField(placeholder, text: threadDraftBinding, axis: .vertical)
                                 .lineLimit(1 ... 5)
                                 .foregroundStyle(AwenTheme.textPrimary)
                                 .padding(.vertical, 8)
@@ -168,10 +342,15 @@ struct ThreadSheetView: View {
                             let currentDraft = store.threadDraft(for: root.id)
                             let isEmpty = currentDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && pendingAttachments.isEmpty
                             Button {
-                                let text = currentDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                                var text = currentDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                                var sendInternal = isExternalThread && isInternalNote
+                                if isExternalThread && text.hasPrefix("//") {
+                                    sendInternal = true
+                                    text = text.dropFirst(2).trimmingCharacters(in: .whitespacesAndNewlines)
+                                }
                                 let ids = pendingAttachments.map(\.id)
                                 guard !text.isEmpty || !ids.isEmpty else { return }
-                                let broadcast = alsoSendToChannel
+                                let broadcast = sendInternal ? false : alsoSendToChannel
                                 store.setThreadDraft("", for: root.id)
                                 pendingAttachments = []
                                 alsoSendToChannel = false
@@ -181,23 +360,27 @@ struct ThreadSheetView: View {
                                         rootId: root.id,
                                         body: text,
                                         alsoSendToChannel: broadcast,
+                                        internalNote: sendInternal,
                                         attachmentIds: ids
                                     )
                                 }
                             } label: {
                                 Image(systemName: "arrow.up.circle.fill")
                                     .font(.system(size: 28))
-                                    .foregroundStyle(isEmpty ? AwenTheme.textMuted.opacity(0.6) : AwenTheme.accent)
+                                    .foregroundStyle(isEmpty ? AwenTheme.textMuted.opacity(0.6) : (isExternalThread && isInternalNote ? Color.orange : AwenTheme.accent))
                             }
                             .buttonStyle(.plain)
                             .disabled(isEmpty)
                             .padding(.trailing, 5)
                             .padding(.bottom, 4)
                         }
-                        .background(AwenTheme.bgComposer, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                        .background(
+                            (isExternalThread && isInternalNote ? Color.orange.opacity(0.08) : AwenTheme.bgComposer),
+                            in: RoundedRectangle(cornerRadius: 20, style: .continuous)
+                        )
                         .overlay(
                             RoundedRectangle(cornerRadius: 20, style: .continuous)
-                                .strokeBorder(AwenTheme.borderStrong, lineWidth: 1)
+                                .strokeBorder(isExternalThread && isInternalNote ? Color.orange.opacity(0.55) : AwenTheme.borderStrong, lineWidth: 1)
                         )
                     }
                 }
@@ -301,6 +484,12 @@ struct ThreadSheetView: View {
                         }
                     }
                 }
+                if isRoot, let ext = message.externalThread {
+                    ExternalThreadBadgeView(externalThread: ext)
+                }
+                if message.internalNote == true {
+                    InternalNoteBadgeView()
+                }
                 if !message.body.isEmpty {
                     MessageBodyView(text: message.body)
                 }
@@ -313,6 +502,22 @@ struct ThreadSheetView: View {
                 MessageReactionsBarView(message: message) {
                     reactionPickerMessage = message
                 }
+            }
+        }
+        .padding(.horizontal, message.internalNote == true ? 10 : 0)
+        .padding(.vertical, message.internalNote == true ? 8 : 0)
+        .background(
+            message.internalNote == true
+                ? AnyShapeStyle(Color.orange.opacity(0.11))
+                : AnyShapeStyle(Color.clear),
+            in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+        )
+        .overlay(alignment: .leading) {
+            if message.internalNote == true {
+                RoundedRectangle(cornerRadius: 2)
+                    .fill(Color.orange.opacity(0.75))
+                    .frame(width: 3)
+                    .padding(.vertical, 4)
             }
         }
         .padding(.top, isGrouped ? 2 : (isRoot ? 2 : 10))

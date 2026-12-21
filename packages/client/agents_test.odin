@@ -128,6 +128,22 @@ test_state_ws_agent_status_drafts_suggestions_and_profile :: proc(t: ^testing.T)
 	testing.expect_value(t, len(st.drafts_by_channel["ch1"]), 1)
 	testing.expect_value(t, st.drafts_by_channel["ch1"][0].id, "dr_2")
 
+	// 4b. External draft transitions via agent.draft_updated (pending -> sending -> failed) and voided removal
+	state_apply_ws_frame(&st, `{"op":"event","event":{"seq":140,"id":"e140","workspace_id":"ws1","channel_id":"ch1","actor_id":"u1","type":"agent.draft_updated","payload_json":"{\"id\":\"dr_2\",\"workspace_id\":\"ws1\",\"channel_id\":\"ch1\",\"agent_actor_id\":\"ag1\",\"body\":\"Second draft edited\",\"state\":\"sending\",\"delivery_mode\":\"external\",\"edited\":true,\"resolved_by\":\"u1\",\"resolved_at\":210,\"created_at\":200}","created_at":210}}`)
+	testing.expect_value(t, len(st.drafts_by_channel["ch1"]), 1)
+	testing.expect_value(t, st.drafts_by_channel["ch1"][0].state, "sending")
+	testing.expect_value(t, st.drafts_by_channel["ch1"][0].body, "Second draft edited")
+	testing.expect_value(t, st.drafts_by_channel["ch1"][0].delivery_mode, "external")
+	testing.expect_value(t, st.drafts_by_channel["ch1"][0].edited, true)
+
+	state_apply_ws_frame(&st, `{"op":"event","event":{"seq":141,"id":"e141","workspace_id":"ws1","channel_id":"ch1","actor_id":"ag1","type":"agent.draft_updated","payload_json":"{\"id\":\"dr_2\",\"workspace_id\":\"ws1\",\"channel_id\":\"ch1\",\"agent_actor_id\":\"ag1\",\"body\":\"Second draft edited\",\"state\":\"failed\",\"delivery_mode\":\"external\",\"delivery_error\":\"SMTP refused\",\"created_at\":200}","created_at":215}}`)
+	testing.expect_value(t, len(st.drafts_by_channel["ch1"]), 1)
+	testing.expect_value(t, st.drafts_by_channel["ch1"][0].state, "failed")
+	testing.expect_value(t, st.drafts_by_channel["ch1"][0].delivery_error, "SMTP refused")
+
+	state_apply_ws_frame(&st, `{"op":"event","event":{"seq":142,"id":"e142","workspace_id":"ws1","channel_id":"ch1","actor_id":"ag1","type":"agent.draft_resolved","payload_json":"{\"id\":\"dr_2\",\"workspace_id\":\"ws1\",\"channel_id\":\"ch1\",\"agent_actor_id\":\"ag1\",\"body\":\"Second draft edited\",\"state\":\"voided\",\"void_reason\":\"stale\",\"created_at\":200}","created_at":220}}`)
+	testing.expect_value(t, len(st.drafts_by_channel["ch1"]), 0)
+
 	// 5. agent.suggestion & agent.suggestion_resolved
 	state_apply_ws_frame(&st, `{"op":"event","event":{"seq":15,"id":"e15","workspace_id":"ws1","channel_id":"ch1","actor_id":"ag1","type":"agent.suggestion","payload_json":"{\"id\":\"sug_1\",\"workspace_id\":\"ws1\",\"channel_id\":\"ch1\",\"agent_actor_id\":\"ag1\",\"summary\":\"Summarize Q3 risks\",\"proposed_action\":\"Post summary in #general\",\"state\":\"pending\",\"created_at\":300}","created_at":300}}`)
 	testing.expect_value(t, len(st.suggestions_by_channel["ch1"]), 1)

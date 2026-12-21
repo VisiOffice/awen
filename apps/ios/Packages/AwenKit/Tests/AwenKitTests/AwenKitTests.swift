@@ -609,13 +609,61 @@ final class AwenKitTests: XCTestCase {
         XCTAssertEqual(resp.draft.state, "edited_sent")
         XCTAssertFalse(resp.draft.isPending)
         XCTAssertEqual(resp.draft.normalizedThreadRootId, "msg_root")
-        XCTAssertEqual(resp.message.approval?.approvedBy, "act_human")
-        XCTAssertEqual(resp.message.approval?.edited, true)
-        XCTAssertEqual(resp.message.approval?.draftId, "drf_1")
+        XCTAssertEqual(resp.message?.approval?.approvedBy, "act_human")
+        XCTAssertEqual(resp.message?.approval?.edited, true)
+        XCTAssertEqual(resp.message?.approval?.draftId, "drf_1")
 
         // Preserved across message helper mutations
-        let updated = resp.message.updatingUnfurls([])
-        XCTAssertEqual(updated.approval, resp.message.approval)
+        let msg = try XCTUnwrap(resp.message)
+        let updated = msg.updatingUnfurls([])
+        XCTAssertEqual(updated.approval, msg.approval)
+
+        // External draft send response omits message and stays visible while sending/failed
+        let extSendingJson = """
+        {
+          "draft": {
+            "id": "drf_ext_1",
+            "workspace_id": "ws_1",
+            "channel_id": "ch_1",
+            "agent_actor_id": "agt_1",
+            "body": "External email reply",
+            "state": "sending",
+            "delivery_mode": "external",
+            "external_ref": "email_99",
+            "edited": true,
+            "resolved_by": "act_human",
+            "resolved_at": 1700000500,
+            "created_at": 1700000400
+          }
+        }
+        """.data(using: .utf8)!
+        let extResp = try JSONDecoder().decode(DraftSendResponse.self, from: extSendingJson)
+        XCTAssertNil(extResp.message)
+        XCTAssertTrue(extResp.draft.isSending)
+        XCTAssertTrue(extResp.draft.isVisible)
+        XCTAssertEqual(extResp.draft.deliveryMode, "external")
+        XCTAssertEqual(extResp.draft.externalRef, "email_99")
+        XCTAssertTrue(extResp.draft.edited)
+        XCTAssertTrue(extResp.draft.isSendingTimedOut(nowUnix: 1700000565))
+        XCTAssertFalse(extResp.draft.isSendingTimedOut(nowUnix: 1700000530))
+
+        let extFailedJson = """
+        {
+          "id": "drf_ext_1",
+          "workspace_id": "ws_1",
+          "channel_id": "ch_1",
+          "agent_actor_id": "agt_1",
+          "body": "External email reply",
+          "state": "failed",
+          "delivery_mode": "external",
+          "delivery_error": "SMTP 550 rejected",
+          "created_at": 1700000400
+        }
+        """.data(using: .utf8)!
+        let failedDraft = try JSONDecoder().decode(AgentDraft.self, from: extFailedJson)
+        XCTAssertTrue(failedDraft.isFailed)
+        XCTAssertTrue(failedDraft.isVisible)
+        XCTAssertEqual(failedDraft.deliveryError, "SMTP 550 rejected")
     }
 
     func testDecodeAgentStatusWsFramesAndPausedPresence() throws {
@@ -816,5 +864,88 @@ final class AwenKitTests: XCTestCase {
         let roleProfile = try JSONDecoder().decode(AgentProfile.self, from: profileWithRoleJson)
         XCTAssertEqual(roleProfile.role, "Release manager & QA watcher")
         XCTAssertEqual(roleProfile.roleSummary, "Release manager & QA watcher")
+    }
+
+    func testDecodeThreadScopedTypingFrameWithLabel() throws {
+        let threadTypingJson = """
+        {
+          "op": "ephemeral",
+          "type": "typing",
+          "channel_id": "ch_1",
+          "thread_root_id": "msg_1",
+          "actor_id": "act_2",
+          "label": "Visitor",
+          "ts": 1734180002
+        }
+        """.data(using: .utf8)!
+        let frame = try JSONDecoder().decode(WsServerFrame.self, from: threadTypingJson)
+        XCTAssertEqual(frame.op, "ephemeral")
+        XCTAssertEqual(frame.type, "typing")
+        XCTAssertEqual(frame.channelId, "ch_1")
+        XCTAssertEqual(frame.threadRootId, "msg_1")
+        XCTAssertEqual(frame.actorId, "act_2")
+        XCTAssertEqual(frame.label, "Visitor")
+        XCTAssertEqual(frame.ts, 1734180002)
+
+        let channelTypingJson = """
+        {
+          "op": "ephemeral",
+          "type": "typing",
+          "channel_id": "ch_1",
+          "actor_id": "act_3",
+          "ts": 1734180003
+        }
+        """.data(using: .utf8)!
+        let chFrame = try JSONDecoder().decode(WsServerFrame.self, from: channelTypingJson)
+        XCTAssertNil(chFrame.threadRootId)
+        XCTAssertNil(chFrame.label)
+    }
+
+    func testExternalThreadAndInternalNoteDecoding() throws {
+        let extRootJson = """
+        {
+          "id": "msg_ext_1",
+          "seq": 201,
+          "workspace_id": "ws_1",
+          "channel_id": "ch_1",
+          "author_id": "agt_1",
+          "body": "Visitor asks about SSO",
+          "reply_count": 1,
+          "external_thread": {
+            "app": "chat",
+            "channel": "web-widget",
+            "label": "Chat visitor",
+            "state": "waiting",
+            "url": "https://chat.visioffice.app/c/12"
+          },
+          "created_at": 1700001000
+        }
+        """.data(using: .utf8)!
+        let extRoot = try JSONDecoder().decode(Message.self, from: extRootJson)
+        XCTAssertEqual(extRoot.externalThread?.app, "chat")
+        XCTAssertEqual(extRoot.externalThread?.label, "Chat visitor")
+        XCTAssertEqual(extRoot.externalThread?.state, "waiting")
+        XCTAssertEqual(extRoot.externalThread?.stateDisplayLabel, "Waiting")
+        XCTAssertEqual(extRoot.externalThread?.safeURL?.absoluteString, "https://chat.visioffice.app/c/12")
+        XCTAssertEqual(extRoot.updatingUnfurls([]).externalThread?.state, "waiting")
+        XCTAssertEqual(extRoot.updatingThreadMeta(replyCount: 2, lastReplyAt: 1700001010, threadParticipantIds: nil).externalThread?.state, "waiting")
+
+        let noteJson = """
+        {
+          "id": "msg_note_1",
+          "seq": 202,
+          "workspace_id": "ws_1",
+          "channel_id": "ch_1",
+          "thread_root_id": "msg_ext_1",
+          "author_id": "act_1",
+          "body": "Internal check before replying",
+          "reply_count": 0,
+          "internal": true,
+          "created_at": 1700001005
+        }
+        """.data(using: .utf8)!
+        let note = try JSONDecoder().decode(Message.self, from: noteJson)
+        XCTAssertEqual(note.internalNote, true)
+        XCTAssertEqual(note.threadRootId, "msg_ext_1")
     }
 }

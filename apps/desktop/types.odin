@@ -195,10 +195,11 @@ ID_PENDING_ATT_BAR   :: dagda.Object_Id(301)
 ID_PENDING_ATT_BASE  :: dagda.Object_Id(310) // 310..319 (up to 4 pending chips: label + remove button)
 
 // Real-time typing indicator & unread divider IDs (350..369).
-ID_TYPING_LABEL      :: dagda.Object_Id(350)
-ID_UNREAD_DIV_L      :: dagda.Object_Id(351)
-ID_UNREAD_DIV_LBL    :: dagda.Object_Id(352)
-ID_UNREAD_DIV_R      :: dagda.Object_Id(353)
+ID_TYPING_LABEL        :: dagda.Object_Id(350)
+ID_UNREAD_DIV_L        :: dagda.Object_Id(351)
+ID_UNREAD_DIV_LBL      :: dagda.Object_Id(352)
+ID_UNREAD_DIV_R        :: dagda.Object_Id(353)
+ID_THREAD_TYPING_LABEL :: dagda.Object_Id(354)
 
 // Entity / Workspace Rail, Dropdown & Sidebar Jump IDs (400..479).
 ID_BG_RAIL           :: dagda.Object_Id(400)
@@ -503,6 +504,7 @@ Net_Job :: struct {
 	str2:      string,
 	str3:      string,
 	flag:      bool,
+	flag2:     bool,
 	num:       i64,
 	att_ids:   [MAX_PENDING_ATTACHMENTS]string,
 	att_count: int,
@@ -721,6 +723,7 @@ Desktop_App :: struct {
 	side:                      Sidebar_Polish_State,
 	right_panel:      Right_Panel_Mode,
 	thread_broadcast: bool,
+	ext_ui:           External_Threads_UI_State,
 
 	// Search & composer text storage (host-thread owned).
 	composer_text:       string,
@@ -759,10 +762,14 @@ Desktop_App :: struct {
 	last_msg_count:       int,
 	last_timeline_w:      f32,
 	last_unread_div_row:  int,
-	last_typing_sent_at:  time.Time,
-	last_typing_sent_ok:  bool,
-	last_typing_ch_buf:   [64]u8,
-	last_typing_ch:       string,
+	last_typing_sent_at:        time.Time,
+	last_typing_sent_ok:        bool,
+	last_typing_ch_buf:         [64]u8,
+	last_typing_ch:             string,
+	last_thread_typing_sent_at: time.Time,
+	last_thread_typing_sent_ok: bool,
+	last_thread_typing_root_buf:[64]u8,
+	last_thread_typing_root:    string,
 
 	// Entity / Workspace Rail & Dropdown state.
 	rail_ws_ids:       [MAX_RAIL_WORKSPACES]string,
@@ -968,6 +975,7 @@ Desktop_App :: struct {
 	right_title_buf:   [96]u8,
 	new_msgs_buf:      [48]u8,
 	typing_buf:        [160]u8,
+	thread_typing_buf: [160]u8,
 	tray_tooltip_buf:  [128]u8,
 	row_bufs:          [MAX_VISIBLE_MSGS]Msg_Row_Buf,
 

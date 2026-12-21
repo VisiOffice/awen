@@ -5,6 +5,8 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -162,6 +164,16 @@ class AwenApi(
         return json.decodeFromString<ChannelFilesResponse>(raw).files
     }
 
+    suspend fun sendTyping(channelId: String, threadRootId: String? = null, label: String? = null) {
+        val body = buildJsonObject {
+            val cleanRoot = threadRootId?.trim()
+            if (!cleanRoot.isNullOrEmpty()) put("thread_root_id", JsonPrimitive(cleanRoot))
+            val cleanLabel = label?.trim()
+            if (!cleanLabel.isNullOrEmpty()) put("label", JsonPrimitive(cleanLabel))
+        }
+        request("POST", "/v1/channels/$channelId/typing", json.encodeToString(body))
+    }
+
     // Global Threads, Activity, Bookmarks (Later)
     suspend fun listThreads(workspaceId: String, limit: Int = 30): List<ThreadSummary> {
         val raw = request("GET", "/v1/workspaces/$workspaceId/threads?limit=$limit", workspaceOverride = workspaceId)
@@ -224,6 +236,7 @@ class AwenApi(
         body: String,
         threadRootId: String = "",
         alsoSendToChannel: Boolean = false,
+        internal: Boolean = false,
         attachmentIds: List<String> = emptyList(),
     ): Message {
         @Serializable
@@ -231,14 +244,16 @@ class AwenApi(
             val body: String,
             val thread_root_id: String,
             val also_send_to_channel: Boolean,
+            val internal: Boolean = false,
             val client_nonce: String,
             val attachment_ids: List<String>,
         )
         val nonce = "and_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(8)}"
+        val effectiveBroadcast = if (internal) false else alsoSendToChannel
         val raw = request(
             "POST",
             "/v1/channels/$channelId/messages",
-            json.encodeToString(Body(body, threadRootId, alsoSendToChannel, nonce, attachmentIds)),
+            json.encodeToString(Body(body, threadRootId, effectiveBroadcast, internal, nonce, attachmentIds)),
         )
         return json.decodeFromString(raw)
     }

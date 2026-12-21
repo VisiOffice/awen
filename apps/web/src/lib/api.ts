@@ -567,6 +567,7 @@ export class AwenApi {
     opts?: {
       thread_root_id?: string;
       also_send_to_channel?: boolean;
+      internal?: boolean;
       client_nonce?: string;
       attachment_ids?: string[];
     },
@@ -574,7 +575,8 @@ export class AwenApi {
     return this.request<Message>("POST", `/v1/channels/${channelId}/messages`, {
       body,
       thread_root_id: opts?.thread_root_id ?? "",
-      also_send_to_channel: opts?.also_send_to_channel ?? false,
+      also_send_to_channel: opts?.internal ? false : (opts?.also_send_to_channel ?? false),
+      ...(opts?.internal ? { internal: true } : {}),
       client_nonce: opts?.client_nonce ?? `web_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
       attachment_ids: opts?.attachment_ids ?? [],
     });
@@ -623,8 +625,11 @@ export class AwenApi {
     return this.request<AwenEvent>("DELETE", `/v1/messages/${messageId}/unfurls`);
   }
 
-  sendTyping(channelId: string) {
-    return this.request<{ ok: boolean }>("POST", `/v1/channels/${channelId}/typing`, {});
+  sendTyping(channelId: string, opts?: { thread_root_id?: string; label?: string }) {
+    const body: Record<string, string> = {};
+    if (opts?.thread_root_id) body.thread_root_id = opts.thread_root_id;
+    if (opts?.label) body.label = opts.label;
+    return this.request<{ ok: boolean }>("POST", `/v1/channels/${channelId}/typing`, body);
   }
 
   markRead(channelId: string, last_read_seq: number) {

@@ -61,6 +61,26 @@ trigger_dedup_key :: proc(agent_actor_id, message_id: string, allocator := conte
 }
 
 @(private)
+trigger_reaction_dedup_key :: proc(
+	agent_actor_id: string,
+	message_id: string,
+	reaction_actor_id: string,
+	emoji: string,
+	source_seq: i64,
+	allocator := context.temp_allocator,
+) -> string {
+	return fmt.aprintf(
+		"rx:%s:%s:%s:%s:%d",
+		agent_actor_id,
+		message_id,
+		reaction_actor_id,
+		emoji,
+		source_seq,
+		allocator = allocator,
+	)
+}
+
+@(private)
 trigger_utc_day_start :: proc(ts: i64) -> i64 {
 	if ts <= 0 {
 		return 0
@@ -70,7 +90,7 @@ trigger_utc_day_start :: proc(ts: i64) -> i64 {
 
 is_valid_trigger_kind :: proc(kind: string) -> bool {
 	switch kind {
-	case "mention", "dm", "thread_reply", "suggestion_accepted", "automation_run", "channel_activity", "sync_mention", "sync_ended":
+	case "mention", "dm", "thread_reply", "thread_reaction", "suggestion_accepted", "automation_run", "channel_activity", "sync_mention", "sync_ended", "draft_resolved":
 		return true
 	}
 	return false
@@ -86,25 +106,35 @@ trigger_clone :: proc(tr: protocol.Agent_Trigger, allocator := context.temp_allo
 		}
 	}
 	return protocol.Agent_Trigger{
-		id             = strings.clone(tr.id, allocator),
-		workspace_id   = strings.clone(tr.workspace_id, allocator),
-		agent_actor_id = strings.clone(tr.agent_actor_id, allocator),
-		kind           = strings.clone(tr.kind, allocator),
-		channel_id     = strings.clone(tr.channel_id, allocator),
-		thread_root_id = strings.clone(tr.thread_root_id, allocator),
-		message_id     = strings.clone(tr.message_id, allocator),
-		automation_id  = strings.clone(tr.automation_id, allocator),
-		prompt         = strings.clone(tr.prompt, allocator),
-		source_seq     = tr.source_seq,
-		hop_count      = tr.hop_count,
-		state          = strings.clone(tr.state, allocator),
-		claimed_at     = tr.claimed_at,
-		completed_at   = tr.completed_at,
-		created_at     = tr.created_at,
-		suggestion_id  = strings.clone(tr.suggestion_id, allocator),
-		message_ids    = cloned_ids,
-		jam_id         = strings.clone(tr.jam_id, allocator),
-		transcript_id  = strings.clone(tr.transcript_id, allocator),
+		id                        = strings.clone(tr.id, allocator),
+		workspace_id              = strings.clone(tr.workspace_id, allocator),
+		agent_actor_id            = strings.clone(tr.agent_actor_id, allocator),
+		kind                      = strings.clone(tr.kind, allocator),
+		channel_id                = strings.clone(tr.channel_id, allocator),
+		thread_root_id            = strings.clone(tr.thread_root_id, allocator),
+		message_id                = strings.clone(tr.message_id, allocator),
+		automation_id             = strings.clone(tr.automation_id, allocator),
+		prompt                    = strings.clone(tr.prompt, allocator),
+		source_seq                = tr.source_seq,
+		hop_count                 = tr.hop_count,
+		state                     = strings.clone(tr.state, allocator),
+		claimed_at                = tr.claimed_at,
+		completed_at              = tr.completed_at,
+		created_at                = tr.created_at,
+		suggestion_id             = strings.clone(tr.suggestion_id, allocator),
+		message_ids               = cloned_ids,
+		jam_id                    = strings.clone(tr.jam_id, allocator),
+		transcript_id             = strings.clone(tr.transcript_id, allocator),
+		reaction_actor_id = strings.clone(tr.reaction_actor_id, allocator),
+		emoji             = strings.clone(tr.emoji, allocator),
+		action            = strings.clone(tr.action, allocator),
+		draft_id                  = strings.clone(tr.draft_id, allocator),
+		external_ref              = strings.clone(tr.external_ref, allocator),
+		decision                  = strings.clone(tr.decision, allocator),
+		body                      = strings.clone(tr.body, allocator),
+		edited                    = tr.edited,
+		resolver_actor_id         = strings.clone(tr.resolver_actor_id, allocator),
+		resolver_accounts_subject = strings.clone(tr.resolver_accounts_subject, allocator),
 	}
 }
 
@@ -119,14 +149,17 @@ pg_insert_agent_trigger_locked :: proc(s: ^Store, tr: protocol.Agent_Trigger) {
 			mids_param = string(mb)
 		}
 	}
+	draft_edited_val, _ := tr.edited.?
 	_ = pg_exec_checked(
 		s.pg,
 		`INSERT INTO agent_triggers (
 			id, workspace_id, agent_actor_id, kind, channel_id, thread_root_id,
 			message_id, automation_id, prompt, source_seq, hop_count,
 			state, claimed_at, completed_at, created_at, suggestion_id, message_ids,
-			jam_id, transcript_id
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17::jsonb, $18, $19)
+			jam_id, transcript_id, reaction_actor_id, reaction_emoji, reaction_action,
+			draft_id, draft_decision, draft_edited, draft_body, external_ref,
+			resolver_actor_id, resolver_accounts_subject
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17::jsonb, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29)
 		ON CONFLICT DO NOTHING`,
 		{
 			tr.id,
@@ -148,6 +181,16 @@ pg_insert_agent_trigger_locked :: proc(s: ^Store, tr: protocol.Agent_Trigger) {
 			mids_param,
 			pq.opt_str(tr.jam_id),
 			pq.opt_str(tr.transcript_id),
+			pq.opt_str(tr.reaction_actor_id),
+			tr.emoji,
+			tr.action,
+			pq.opt_str(tr.draft_id),
+			tr.decision,
+			"true" if draft_edited_val else "false",
+			tr.body,
+			tr.external_ref,
+			tr.resolver_actor_id,
+			tr.resolver_accounts_subject,
 		},
 	)
 }
@@ -162,7 +205,10 @@ hydrate_agent_triggers_from_pg :: proc(s: ^Store) -> string {
 		        COALESCE(message_id, ''), COALESCE(automation_id, ''), prompt,
 		        source_seq, hop_count, state, claimed_at, completed_at, created_at,
 		        COALESCE(suggestion_id, ''), COALESCE(message_ids::text, ''),
-		        COALESCE(jam_id, ''), COALESCE(transcript_id, '')
+		        COALESCE(jam_id, ''), COALESCE(transcript_id, ''),
+		        COALESCE(reaction_actor_id, ''), COALESCE(reaction_emoji, ''), COALESCE(reaction_action, ''),
+		        COALESCE(draft_id, ''), draft_decision, draft_edited, draft_body,
+		        external_ref, resolver_actor_id, resolver_accounts_subject
 		 FROM agent_triggers
 		 ORDER BY created_at ASC, source_seq ASC, id ASC`,
 		nil,
@@ -174,25 +220,40 @@ hydrate_agent_triggers_from_pg :: proc(s: ^Store) -> string {
 	defer pq.PQclear(res)
 
 	for i := 0; i < pq.row_count(res); i += 1 {
+		kind := pq.cell_string(res, i, 3)
+		edited_opt: Maybe(bool) = nil
+		if kind == "draft_resolved" {
+			edited_opt = pq.cell_bool(res, i, 24)
+		}
 		tr := protocol.Agent_Trigger{
-			id             = pq.cell_string(res, i, 0),
-			workspace_id   = pq.cell_string(res, i, 1),
-			agent_actor_id = pq.cell_string(res, i, 2),
-			kind           = pq.cell_string(res, i, 3),
-			channel_id     = pq.cell_string(res, i, 4),
-			thread_root_id = pq.cell_string(res, i, 5),
-			message_id     = pq.cell_string(res, i, 6),
-			automation_id  = pq.cell_string(res, i, 7),
-			prompt         = pq.cell_string(res, i, 8),
-			source_seq     = pq.cell_i64(res, i, 9),
-			hop_count      = pq.cell_i32(res, i, 10),
-			state          = pq.cell_string(res, i, 11),
-			claimed_at     = pq.cell_i64(res, i, 12),
-			completed_at   = pq.cell_i64(res, i, 13),
-			created_at     = pq.cell_i64(res, i, 14),
-			suggestion_id  = pq.cell_string(res, i, 15),
-			jam_id         = pq.cell_string(res, i, 17),
-			transcript_id  = pq.cell_string(res, i, 18),
+			id                        = pq.cell_string(res, i, 0),
+			workspace_id              = pq.cell_string(res, i, 1),
+			agent_actor_id            = pq.cell_string(res, i, 2),
+			kind                      = kind,
+			channel_id                = pq.cell_string(res, i, 4),
+			thread_root_id            = pq.cell_string(res, i, 5),
+			message_id                = pq.cell_string(res, i, 6),
+			automation_id             = pq.cell_string(res, i, 7),
+			prompt                    = pq.cell_string(res, i, 8),
+			source_seq                = pq.cell_i64(res, i, 9),
+			hop_count                 = pq.cell_i32(res, i, 10),
+			state                     = pq.cell_string(res, i, 11),
+			claimed_at                = pq.cell_i64(res, i, 12),
+			completed_at              = pq.cell_i64(res, i, 13),
+			created_at                = pq.cell_i64(res, i, 14),
+			suggestion_id             = pq.cell_string(res, i, 15),
+			jam_id                    = pq.cell_string(res, i, 17),
+			transcript_id             = pq.cell_string(res, i, 18),
+			reaction_actor_id = pq.cell_string(res, i, 19),
+			emoji             = pq.cell_string(res, i, 20),
+			action            = pq.cell_string(res, i, 21),
+			draft_id                  = pq.cell_string(res, i, 22),
+			decision                  = pq.cell_string(res, i, 23),
+			edited                    = edited_opt,
+			body                      = pq.cell_string(res, i, 25),
+			external_ref              = pq.cell_string(res, i, 26),
+			resolver_actor_id         = pq.cell_string(res, i, 27),
+			resolver_accounts_subject = pq.cell_string(res, i, 28),
 		}
 		raw_mids := pq.cell_string(res, i, 16, context.temp_allocator)
 		if raw_mids != "" {
@@ -204,7 +265,19 @@ hydrate_agent_triggers_from_pg :: proc(s: ^Store) -> string {
 		s.agent_triggers[tr.id] = tr
 		append(&s.agent_trigger_order, tr.id)
 		if tr.message_id != "" {
-			dk := trigger_dedup_key(tr.agent_actor_id, tr.message_id, context.allocator)
+			dk: string
+			if tr.kind == "thread_reaction" {
+				dk = trigger_reaction_dedup_key(
+					tr.agent_actor_id,
+					tr.message_id,
+					tr.reaction_actor_id,
+					tr.emoji,
+					tr.source_seq,
+					context.allocator,
+				)
+			} else {
+				dk = trigger_dedup_key(tr.agent_actor_id, tr.message_id, context.allocator)
+			}
 			s.agent_trigger_dedup[dk] = tr.id
 		}
 	}
@@ -237,6 +310,16 @@ enqueue_agent_trigger_locked :: proc(
 	message_ids: []string = nil,
 	jam_id := "",
 	transcript_id := "",
+	reaction_actor_id := "",
+	emoji := "",
+	action := "",
+	draft_id := "",
+	draft_decision := "",
+	draft_edited: Maybe(bool) = nil,
+	draft_body := "",
+	external_ref := "",
+	resolver_actor_id := "",
+	resolver_accounts_subject := "",
 ) -> (
 	tr: protocol.Agent_Trigger,
 	created: bool,
@@ -283,27 +366,37 @@ enqueue_agent_trigger_locked :: proc(
 		return {}, false
 	}
 
-	// 6. Dedup per (agent_actor_id, message_id).
+	// 6. Dedup per (agent_actor_id, message_id) for non-reaction triggers, and per
+	// (agent_actor_id, message_id, reaction_actor_id, emoji, source_seq) for thread_reaction triggers.
 	if message_id != "" {
-		dk := trigger_dedup_key(agent.id, message_id)
+		dk: string
+		if kind == "thread_reaction" {
+			dk = trigger_reaction_dedup_key(agent.id, message_id, reaction_actor_id, emoji, source_seq)
+		} else {
+			dk = trigger_dedup_key(agent.id, message_id)
+		}
 		if _, exists := s.agent_trigger_dedup[dk]; exists {
 			return {}, false
 		}
 	}
 
 	// 7. Per-agent daily_turn_budget: over-budget triggers are recorded as "dropped".
+	//    Bypass daily_turn_budget for `draft_resolved` so a human tapping Send/Discard on an
+	//    external draft is never silently dropped and stranded in `sending`.
 	now := now_override if now_override > 0 else protocol.now_unix()
 	state := "pending"
-	if budget, has_budget := prof.daily_turn_budget.?; has_budget {
-		day_start := trigger_utc_day_start(now)
-		used_today := 0
-		for _, existing in s.agent_triggers {
-			if existing.agent_actor_id == agent.id && existing.created_at >= day_start && existing.state != "dropped" {
-				used_today += 1
+	if kind != "draft_resolved" {
+		if budget, has_budget := prof.daily_turn_budget.?; has_budget {
+			day_start := trigger_utc_day_start(now)
+			used_today := 0
+			for _, existing in s.agent_triggers {
+				if existing.agent_actor_id == agent.id && existing.created_at >= day_start && existing.state != "dropped" {
+					used_today += 1
+				}
 			}
-		}
-		if used_today >= int(budget) {
-			state = "dropped"
+			if used_today >= int(budget) {
+				state = "dropped"
+			}
 		}
 	}
 
@@ -315,34 +408,106 @@ enqueue_agent_trigger_locked :: proc(
 		}
 	}
 	tr = protocol.Agent_Trigger{
-		id             = protocol.new_id("trg"),
-		workspace_id   = strings.clone(ch.workspace_id),
-		agent_actor_id = strings.clone(agent.id),
-		kind           = strings.clone(kind),
-		channel_id     = strings.clone(ch.id),
-		thread_root_id = strings.clone(thread_root_id),
-		message_id     = strings.clone(message_id),
-		automation_id  = strings.clone(automation_id),
-		prompt         = strings.clone(prompt),
-		source_seq     = source_seq,
-		hop_count      = hop_count,
-		state          = strings.clone(state),
-		claimed_at     = 0,
-		completed_at   = 0,
-		created_at     = now,
-		suggestion_id  = strings.clone(suggestion_id),
-		message_ids    = owned_mids,
-		jam_id         = strings.clone(jam_id),
-		transcript_id  = strings.clone(transcript_id),
+		id                        = protocol.new_id("trg"),
+		workspace_id              = strings.clone(ch.workspace_id),
+		agent_actor_id            = strings.clone(agent.id),
+		kind                      = strings.clone(kind),
+		channel_id                = strings.clone(ch.id),
+		thread_root_id            = strings.clone(thread_root_id),
+		message_id                = strings.clone(message_id),
+		automation_id             = strings.clone(automation_id),
+		prompt                    = strings.clone(prompt),
+		source_seq                = source_seq,
+		hop_count                 = hop_count,
+		state                     = strings.clone(state),
+		claimed_at                = 0,
+		completed_at              = 0,
+		created_at                = now,
+		suggestion_id             = strings.clone(suggestion_id),
+		message_ids               = owned_mids,
+		jam_id                    = strings.clone(jam_id),
+		transcript_id             = strings.clone(transcript_id),
+		reaction_actor_id = strings.clone(reaction_actor_id),
+		emoji             = strings.clone(emoji),
+		action            = strings.clone(action),
+		draft_id                  = strings.clone(draft_id),
+		external_ref              = strings.clone(external_ref),
+		decision                  = strings.clone(draft_decision),
+		body                      = strings.clone(draft_body),
+		edited                    = draft_edited,
+		resolver_actor_id         = strings.clone(resolver_actor_id),
+		resolver_accounts_subject = strings.clone(resolver_accounts_subject),
 	}
 	s.agent_triggers[tr.id] = tr
 	append(&s.agent_trigger_order, tr.id)
 	if message_id != "" {
-		owned_dk := trigger_dedup_key(agent.id, message_id, context.allocator)
+		owned_dk: string
+		if kind == "thread_reaction" {
+			owned_dk = trigger_reaction_dedup_key(
+				agent.id,
+				message_id,
+				reaction_actor_id,
+				emoji,
+				source_seq,
+				context.allocator,
+			)
+		} else {
+			owned_dk = trigger_dedup_key(agent.id, message_id, context.allocator)
+		}
 		s.agent_trigger_dedup[owned_dk] = tr.id
 	}
 	pg_insert_agent_trigger_locked(s, tr)
 	return tr, true
+}
+
+// Evaluates a newly added or removed reaction against the message author and enqueues a durable
+// `thread_reaction` trigger strictly when a human reacts to a root message authored by an enabled
+// external agent actor (`profile.runtime == "external"`) who is a member of the channel.
+// Caller holds `s.mu`.
+evaluate_reaction_trigger_locked :: proc(
+	s: ^Store,
+	msg: protocol.Message,
+	reactor: protocol.Actor,
+	emoji: string,
+	action: string,
+	source_seq: i64,
+	now_override: i64 = 0,
+) {
+	if reactor.kind != "human" || reactor.status != "active" {
+		return
+	}
+	if msg.thread_root_id != "" || msg.deleted_at != 0 {
+		return
+	}
+	if emoji == "" || (action != "added" && action != "removed") {
+		return
+	}
+	author, aok := s.actors[msg.author_id]
+	if !aok || author.kind != "agent" || author.status != "active" {
+		return
+	}
+	if author.id == reactor.id {
+		return
+	}
+	prof, pok := agent_profile_get_locked(s, author.id, context.temp_allocator)
+	if !pok || !prof.enabled || prof.runtime != "external" {
+		return
+	}
+	_, _ = enqueue_agent_trigger_locked(
+		s,
+		author.id,
+		"thread_reaction",
+		msg.channel_id,
+		msg.id,
+		msg.id,
+		source_seq,
+		0,
+		author_id         = reactor.id,
+		now_override      = now_override,
+		reaction_actor_id = reactor.id,
+		emoji             = emoji,
+		action            = action,
+	)
 }
 
 // Computes the carried agent-to-agent `hop_count` for a newly created message.
@@ -418,8 +583,8 @@ compute_message_hop_count_locked :: proc(
 			}
 		} else {
 			// Top-level channel / DM: match triggers produced by non-threaded messages or automations,
-			// ignoring unrelated thread replies.
-			if tr.kind == "thread_reply" {
+			// ignoring unrelated thread replies and thread reactions.
+			if tr.kind == "thread_reply" || tr.kind == "thread_reaction" {
 				continue
 			}
 			if tr.message_id != "" {
@@ -661,6 +826,22 @@ store_claim_next_trigger :: proc(
 			continue
 		}
 
+		// A draft decision is only worth delivering while the draft is still in the state it
+		// left: a send whose draft was already reported sent/failed (or discarded after a
+		// timeout), or a discard that was superseded, is dropped instead of redelivered.
+		if tr.kind == "draft_resolved" {
+			want := "sending" if tr.decision == "send" else "discarded"
+			d, dok := s.agent_drafts[tr.draft_id]
+			if tr.draft_id == "" || !dok || d.state != want {
+				tr.state = strings.clone("dropped")
+				s.agent_triggers[tid] = tr
+				if s.pg != nil {
+					_ = pg_exec_checked(s.pg, "UPDATE agent_triggers SET state = 'dropped' WHERE id = $1", {tr.id})
+				}
+				continue
+			}
+		}
+
 		// Re-verify channel_activity eligibility (non-archived channel, autonomy != on_request,
 		// and at least one live non-deleted message) before claiming.
 		eff_autonomy := agent_effective_autonomy_locked(s, actor.id, ch.id)
@@ -700,6 +881,18 @@ store_claim_next_trigger :: proc(
 			}
 		}
 
+		if tr.kind == "thread_reaction" {
+			prof, pok := agent_profile_get_locked(s, actor.id, context.temp_allocator)
+			if !pok || prof.runtime != "external" || ch.archived_at != 0 {
+				tr.state = strings.clone("dropped")
+				s.agent_triggers[tid] = tr
+				if s.pg != nil {
+					_ = pg_exec_checked(s.pg, "UPDATE agent_triggers SET state = 'dropped' WHERE id = $1", {tr.id})
+				}
+				continue
+			}
+		}
+
 		// Do not deliver or hydrate triggers referencing missing or soft-deleted messages.
 		trigger_msg: protocol.Message
 		has_trigger_msg := false
@@ -730,20 +923,48 @@ store_claim_next_trigger :: proc(
 		}
 
 		ctx := protocol.Agent_Trigger_Context{
-			channel_id         = strings.clone(ch.id, allocator),
-			channel_name       = strings.clone(ch.name, allocator),
-			channel_kind       = strings.clone(ch.kind, allocator),
-			channel_topic      = strings.clone(ch.topic, allocator),
-			thread_root_id     = strings.clone(tr.thread_root_id, allocator),
-			prompt             = strings.clone(tr.prompt, allocator),
-			automation_id      = strings.clone(tr.automation_id, allocator),
-			suggestion_id      = strings.clone(tr.suggestion_id, allocator),
-			effective_autonomy = strings.clone(eff_autonomy, allocator),
+			channel_id                = strings.clone(ch.id, allocator),
+			channel_name              = strings.clone(ch.name, allocator),
+			channel_kind              = strings.clone(ch.kind, allocator),
+			channel_topic             = strings.clone(ch.topic, allocator),
+			thread_root_id            = strings.clone(tr.thread_root_id, allocator),
+			message_id         = strings.clone(tr.message_id, allocator),
+			emoji              = strings.clone(tr.emoji, allocator),
+			action             = strings.clone(tr.action, allocator),
+			prompt                    = strings.clone(tr.prompt, allocator),
+			automation_id             = strings.clone(tr.automation_id, allocator),
+			suggestion_id             = strings.clone(tr.suggestion_id, allocator),
+			effective_autonomy        = strings.clone(eff_autonomy, allocator),
+			draft_id                  = strings.clone(tr.draft_id, allocator),
+			external_ref              = strings.clone(tr.external_ref, allocator),
+			decision                  = strings.clone(tr.decision, allocator),
+			body                      = strings.clone(tr.body, allocator),
+			edited                    = tr.edited,
+			resolver_actor_id         = strings.clone(tr.resolver_actor_id, allocator),
+			resolver_accounts_subject = strings.clone(tr.resolver_accounts_subject, allocator),
+		}
+		if tr.draft_id != "" {
+			if d, dok := s.agent_drafts[tr.draft_id]; dok {
+				ctx.draft = d
+			}
+		}
+		if tr.resolver_actor_id != "" {
+			if res_actor, rok := s.actors[tr.resolver_actor_id]; rok {
+				ctx.author = res_actor
+			}
 		}
 		if has_trigger_msg && trigger_msg.deleted_at == 0 {
 			ctx.message = hydrate_message_locked(s, trigger_msg, s3_cfg, allocator)
+		}
+		if tr.kind == "thread_reaction" {
+			if tr.reaction_actor_id != "" {
+				if reactor, rok := s.actors[tr.reaction_actor_id]; rok {
+					ctx.author = hydrate_actor_locked(s, reactor, allocator)
+				}
+			}
+		} else if has_trigger_msg && trigger_msg.deleted_at == 0 {
 			if auth, auth_ok := s.actors[trigger_msg.author_id]; auth_ok {
-				ctx.author = auth
+				ctx.author = hydrate_actor_locked(s, auth, allocator)
 			}
 		}
 		if tr.jam_id != "" {
@@ -777,7 +998,7 @@ store_claim_next_trigger :: proc(
 				ctx.transcript_segment = seg
 				if _, has_auth := ctx.author.?; !has_auth && seg.speaker_actor_id != "" {
 					if sp, spok := s.actors[seg.speaker_actor_id]; spok {
-						ctx.author = sp
+						ctx.author = hydrate_actor_locked(s, sp, allocator)
 					}
 				}
 			}
@@ -808,7 +1029,7 @@ store_claim_next_trigger :: proc(
 					last_m := msgs_out[len(msgs_out) - 1]
 					ctx.message = last_m
 					if auth, auth_ok := s.actors[last_m.author_id]; auth_ok {
-						ctx.author = auth
+						ctx.author = hydrate_actor_locked(s, auth, allocator)
 					}
 				}
 			}

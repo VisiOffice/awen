@@ -270,11 +270,20 @@ test_agent_live_status_channel_and_thread :: proc(t: ^testing.T) {
 	app.right_panel = .Thread
 
 	client.state_apply_ws_frame(&app.client_state, `{"op":"ephemeral","type":"agent.status","channel_id":"ch1","thread_root_id":"m_root","actor_id":"ag1","state":"replying"}`)
+	client.state_apply_ws_frame(&app.client_state, `{"op":"ephemeral","type":"typing","channel_id":"ch1","thread_root_id":"m_root","actor_id":"ag1","label":"Visitor"}`)
 	canvas_th := build_canvas(app)
-	ag_check_unique_ids(t, canvas_th.elements, "thread_live_status")
+	ag_check_unique_ids(t, canvas_th.elements, "thread_live_status_and_typing")
 	th_el, has_th := ag_find_el(canvas_th.elements, ID_THREAD_AGENT_STATUS_LBL)
 	testing.expect(t, has_th, "expected thread agent status label")
 	testing.expect_value(t, th_el.text, "Scout is replying…")
+	th_ty_el, has_th_ty := ag_find_el(canvas_th.elements, ID_THREAD_TYPING_LABEL)
+	testing.expect(t, has_th_ty, "expected thread typing label")
+	testing.expect(t, strings.contains(th_ty_el.text, "Visitor is typing"), "expected custom agent label in thread typing indicator")
+	testing.expect(t, th_el.bounds.y + th_el.bounds.height <= th_ty_el.bounds.y, "thread agent status and thread typing must not overlap")
+	// Thread typing with label must NOT pollute the main channel typing indicator
+	ch_ty_el, has_ch_ty := ag_find_el(canvas_th.elements, ID_TYPING_LABEL)
+	testing.expect(t, has_ch_ty)
+	testing.expect(t, !strings.contains(ch_ty_el.text, "Visitor"), "thread typing must not leak into main channel typing bar")
 
 	// Sending idle clears channel status
 	client.state_apply_ws_frame(&app.client_state, `{"op":"ephemeral","type":"agent.status","channel_id":"ch1","actor_id":"ag1","state":"idle"}`)
@@ -376,6 +385,29 @@ test_agent_draft_suggestion_cards_and_approval_meta :: proc(t: ^testing.T) {
 	ag_check_unique_ids(t, canvas_after.elements, "after_resolve")
 	testing.expect_value(t, app.agents.draft_count, 0)
 	testing.expect_value(t, app.agents.sug_count, 0)
+
+	// External draft states: sending (no Send/Edit buttons), timed-out warning, failed (error + Dismiss), voided (hidden)
+	client.state_apply_ws_frame(&app.client_state, `{"op":"event","event":{"seq":14,"id":"e14","workspace_id":"ws1","channel_id":"ch1","actor_id":"ag1","type":"agent.draft_updated","payload_json":"{\"id\":\"dr_ext\",\"workspace_id\":\"ws1\",\"channel_id\":\"ch1\",\"agent_actor_id\":\"ag1\",\"body\":\"External reply\",\"state\":\"sending\",\"delivery_mode\":\"external\",\"resolved_at\":1,\"sending_timed_out\":true,\"created_at\":320}","created_at":320}}`)
+	canvas_sending := build_canvas(app)
+	ag_check_unique_ids(t, canvas_sending.elements, "draft_sending")
+	testing.expect_value(t, app.agents.draft_count, 1)
+	_, has_send_sending := ag_find_el(canvas_sending.elements, ID_DRAFT_CARD_SEND_BTN_BASE)
+	_, has_edit_sending := ag_find_el(canvas_sending.elements, ID_DRAFT_CARD_EDIT_BTN_BASE)
+	testing.expect(t, !has_send_sending && !has_edit_sending, "sending draft must not render Send/Edit buttons")
+	st_el, has_st := ag_find_el(canvas_sending.elements, ID_DRAFT_CARD_STATUS_BASE)
+	testing.expect(t, has_st && strings.contains(st_el.text, "do not retry blindly"), "expected timeout warning label")
+
+	client.state_apply_ws_frame(&app.client_state, `{"op":"event","event":{"seq":15,"id":"e15","workspace_id":"ws1","channel_id":"ch1","actor_id":"ag1","type":"agent.draft_updated","payload_json":"{\"id\":\"dr_ext\",\"workspace_id\":\"ws1\",\"channel_id\":\"ch1\",\"agent_actor_id\":\"ag1\",\"body\":\"External reply\",\"state\":\"failed\",\"delivery_mode\":\"external\",\"delivery_error\":\"SMTP 550\",\"created_at\":320}","created_at":325}}`)
+	canvas_failed := build_canvas(app)
+	ag_check_unique_ids(t, canvas_failed.elements, "draft_failed")
+	err_el, has_err := ag_find_el(canvas_failed.elements, ID_DRAFT_CARD_STATUS_BASE)
+	testing.expect(t, has_err && strings.contains(err_el.text, "SMTP 550"), "expected delivery_error in failed draft card")
+	disc_btn, has_dismiss := ag_find_el(canvas_failed.elements, ID_DRAFT_CARD_DISCARD_BTN_BASE)
+	testing.expect(t, has_dismiss && disc_btn.text == "Dismiss", "expected Dismiss button on failed draft card")
+
+	client.state_apply_ws_frame(&app.client_state, `{"op":"event","event":{"seq":16,"id":"e16","workspace_id":"ws1","channel_id":"ch1","actor_id":"ag1","type":"agent.draft_resolved","payload_json":"{\"id\":\"dr_ext\",\"channel_id\":\"ch1\",\"state\":\"voided\"}","created_at":330}}`)
+	_ = build_canvas(app)
+	testing.expect_value(t, app.agents.draft_count, 0)
 }
 
 @(test)

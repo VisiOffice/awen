@@ -76,6 +76,7 @@ enum AwenTimelineHelpers {
         guard message.alsoSendToChannel != true else { return false }
         guard message.approval == nil else { return false }
         guard message.proactive != true, previous.proactive != true else { return false }
+        guard message.internalNote != true, previous.internalNote != true else { return false }
         return true
     }
 

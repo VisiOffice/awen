@@ -63,7 +63,10 @@ final class AppStore {
     @ObservationIgnored private var jamCallTask: Task<Void, Never>?
     var jamTranscripts: [JamTranscript] = []
     var wsStatus: AwenSocketStatus = .disconnected
-    var typingByChannel: [String: Set<String>] = [:]
+    var typingByChannel: [String: [String: String]] = [:]
+    var typingByThread: [String: [String: String]] = [:]
+    @ObservationIgnored private var typingExpiryTasks: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored private var lastTypingSentAtByScope: [String: Date] = [:]
 
     // v0.2.0 / v0.3.0 parity state
     var onlineActorIDs: Set<String> = []
@@ -122,6 +125,10 @@ final class AppStore {
                 composerDraftsByChannel.removeValue(forKey: cid)
             } else {
                 composerDraftsByChannel[cid] = newValue
+                let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty && !trimmed.hasPrefix("/") {
+                    notifyTyping(channelId: cid)
+                }
             }
             WorkspaceCacheStore.saveChannelDrafts(composerDraftsByChannel)
         }
@@ -314,7 +321,7 @@ final class AppStore {
     }
 
     func pendingDrafts(in channelId: String, threadRootId: String? = nil, excludingThreadRootId: String? = nil) -> [AgentDraft] {
-        let all = (draftsByChannel[channelId] ?? []).filter(\.isPending)
+        let all = (draftsByChannel[channelId] ?? []).filter(\.isVisible)
         if let threadRootId {
             return all.filter { $0.normalizedThreadRootId == threadRootId }
         }
@@ -857,7 +864,7 @@ final class AppStore {
                 }
             }
             if let drafts {
-                draftsByChannel[channelId] = drafts.filter(\.isPending).sorted {
+                draftsByChannel[channelId] = drafts.filter(\.isVisible).sorted {
                     if $0.createdAt != $1.createdAt { return $0.createdAt < $1.createdAt }
                     return $0.id < $1.id
                 }
@@ -1000,6 +1007,7 @@ final class AppStore {
         channelId: String,
         threadRootId: String?,
         alsoSendToChannel: Bool,
+        internalNote: Bool = false,
         body: String,
         attachmentIds: [String],
         failed: Bool,
@@ -1011,7 +1019,8 @@ final class AppStore {
             workspaceId: wsId,
             channelId: channelId,
             threadRootId: threadRootId,
-            alsoSendToChannel: alsoSendToChannel,
+            alsoSendToChannel: internalNote ? false : alsoSendToChannel,
+            internalNote: internalNote ? true : nil,
             body: body,
             attachmentIds: attachmentIds,
             createdAt: Int64(Date().timeIntervalSince1970),
@@ -1049,18 +1058,20 @@ final class AppStore {
 
     private func deliverQueuedMessage(_ item: QueuedOutgoingMessage, client: AwenClient) async {
         do {
+            let isInternal = item.internalNote == true
             let created = try await client.postMessage(
                 channelId: item.channelId,
                 body: item.body,
                 threadRootId: item.threadRootId ?? "",
-                alsoSendToChannel: item.alsoSendToChannel,
+                alsoSendToChannel: isInternal ? false : item.alsoSendToChannel,
+                internalNote: isInternal,
                 attachmentIds: item.attachmentIds
             )
             outgoingQueue.removeAll { $0.id == item.id }
             WorkspaceCacheStore.saveOutgoingQueue(outgoingQueue)
             if let rootId = item.threadRootId, !rootId.isEmpty {
                 appendThreadReply(created, rootId: rootId)
-                if item.alsoSendToChannel {
+                if item.alsoSendToChannel && !isInternal {
                     appendMessage(created)
                 }
             } else {
@@ -1654,14 +1665,17 @@ final class AppStore {
         rootId: String,
         body: String,
         alsoSendToChannel: Bool = false,
+        internalNote: Bool = false,
         attachmentIds: [String] = []
     ) async -> Message? {
         guard let client, let cid = channelId ?? activeChannelId else { return nil }
+        let broadcast = internalNote ? false : alsoSendToChannel
         if !isNetworkReachable {
             enqueueOutgoing(
                 channelId: cid,
                 threadRootId: rootId,
-                alsoSendToChannel: alsoSendToChannel,
+                alsoSendToChannel: broadcast,
+                internalNote: internalNote,
                 body: body,
                 attachmentIds: attachmentIds,
                 failed: false,
@@ -1674,11 +1688,12 @@ final class AppStore {
                 channelId: cid,
                 body: body,
                 threadRootId: rootId,
-                alsoSendToChannel: alsoSendToChannel,
+                alsoSendToChannel: broadcast,
+                internalNote: internalNote,
                 attachmentIds: attachmentIds
             )
             appendThreadReply(reply, rootId: rootId)
-            if alsoSendToChannel {
+            if broadcast {
                 appendMessage(reply)
             }
             return reply
@@ -1687,7 +1702,8 @@ final class AppStore {
                 enqueueOutgoing(
                     channelId: cid,
                     threadRootId: rootId,
-                    alsoSendToChannel: alsoSendToChannel,
+                    alsoSendToChannel: broadcast,
+                    internalNote: internalNote,
                     body: body,
                     attachmentIds: attachmentIds,
                     failed: isNetworkReachable,
@@ -1744,16 +1760,21 @@ final class AppStore {
     func sendDraft(draftId: String, editedBody: String? = nil) async throws -> DraftSendResponse {
         guard let client else { throw AwenAPIError.invalidURL }
         let res = try await client.sendDraft(draftId: draftId, body: editedBody)
-        removeDraft(id: res.draft.id, channelId: res.draft.channelId)
-        let msg = res.message
-        if let rootId = msg.threadRootId, !rootId.isEmpty {
-            appendThreadReply(msg, rootId: rootId)
-            updateThreadSummaryOnRoot(channelId: msg.channelId, rootId: rootId, reply: msg)
-            if msg.alsoSendToChannel == true {
+        if res.draft.isVisible {
+            upsertPendingDraft(res.draft)
+        } else {
+            removeDraft(id: res.draft.id, channelId: res.draft.channelId)
+        }
+        if let msg = res.message {
+            if let rootId = msg.threadRootId, !rootId.isEmpty {
+                appendThreadReply(msg, rootId: rootId)
+                updateThreadSummaryOnRoot(channelId: msg.channelId, rootId: rootId, reply: msg)
+                if msg.alsoSendToChannel == true {
+                    appendMessage(msg)
+                }
+            } else {
                 appendMessage(msg)
             }
-        } else {
-            appendMessage(msg)
         }
         return res
     }
@@ -1993,7 +2014,7 @@ final class AppStore {
     }
 
     private func upsertPendingDraft(_ draft: AgentDraft) {
-        guard draft.isPending else {
+        guard draft.isVisible else {
             removeDraft(id: draft.id, channelId: draft.channelId)
             return
         }
@@ -2114,12 +2135,92 @@ final class AppStore {
         }
     }
 
+    func notifyTyping(channelId: String, threadRootId: String? = nil) {
+        let cleanRoot = threadRootId?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let scopeRoot = (cleanRoot?.isEmpty == false) ? cleanRoot : nil
+        let scopeKey = "\(channelId):\(scopeRoot ?? "")"
+        let now = Date()
+        if let last = lastTypingSentAtByScope[scopeKey], now.timeIntervalSince(last) < 3.0 {
+            return
+        }
+        lastTypingSentAtByScope[scopeKey] = now
+        Task { await socket?.sendTyping(channelId: channelId, threadRootId: scopeRoot) }
+    }
+
+    func typingNames(channelId: String, threadRootId: String? = nil) -> [String] {
+        let cleanRoot = threadRootId?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let entries: [String: String]
+        if let cleanRoot, !cleanRoot.isEmpty {
+            entries = typingByThread[cleanRoot] ?? [:]
+        } else {
+            entries = typingByChannel[channelId] ?? [:]
+        }
+        guard !entries.isEmpty else { return [] }
+        return entries.keys.sorted().compactMap { aid in
+            if let customLabel = entries[aid], !customLabel.isEmpty {
+                return customLabel
+            }
+            return actorsById[aid]?.displayName
+        }
+    }
+
+    private func recordTyping(channelId: String, actorId: String, threadRootId: String?, label: String?) {
+        let cleanRoot = threadRootId?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let scopeRoot = (cleanRoot?.isEmpty == false) ? cleanRoot : nil
+        let cleanLabel = label?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let taskKey = "\(channelId):\(scopeRoot ?? ""):\(actorId)"
+        typingExpiryTasks[taskKey]?.cancel()
+
+        if let scopeRoot {
+            var map = typingByThread[scopeRoot] ?? [:]
+            map[actorId] = cleanLabel
+            typingByThread[scopeRoot] = map
+        } else {
+            var map = typingByChannel[channelId] ?? [:]
+            map[actorId] = cleanLabel
+            typingByChannel[channelId] = map
+        }
+
+        typingExpiryTasks[taskKey] = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 3_500_000_000)
+            guard !Task.isCancelled, let self else { return }
+            self.clearTyping(channelId: channelId, actorId: actorId, threadRootId: scopeRoot)
+        }
+    }
+
+    private func clearTyping(channelId: String, actorId: String, threadRootId: String?) {
+        let cleanRoot = threadRootId?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let scopeRoot = (cleanRoot?.isEmpty == false) ? cleanRoot : nil
+        let taskKey = "\(channelId):\(scopeRoot ?? ""):\(actorId)"
+        typingExpiryTasks[taskKey]?.cancel()
+        typingExpiryTasks.removeValue(forKey: taskKey)
+
+        if let scopeRoot {
+            typingByThread[scopeRoot]?.removeValue(forKey: actorId)
+            if typingByThread[scopeRoot]?.isEmpty == true {
+                typingByThread.removeValue(forKey: scopeRoot)
+            }
+        } else {
+            typingByChannel[channelId]?.removeValue(forKey: actorId)
+            if typingByChannel[channelId]?.isEmpty == true {
+                typingByChannel.removeValue(forKey: channelId)
+            }
+        }
+    }
+
     private func clearAllAgentStatuses() {
         for task in agentStatusExpiryTasks.values {
             task.cancel()
         }
         agentStatusExpiryTasks.removeAll()
         agentStatusesByKey.removeAll()
+        for task in typingExpiryTasks.values {
+            task.cancel()
+        }
+        typingExpiryTasks.removeAll()
+        typingByChannel.removeAll()
+        typingByThread.removeAll()
+        lastTypingSentAtByScope.removeAll()
     }
 
     private func appendThreadReply(_ reply: Message, rootId: String) {
@@ -2388,13 +2489,12 @@ final class AppStore {
             }
 
             if frame.type == "typing", let cid = frame.channelId, let aid = frame.actorId, aid != me?.id {
-                var set = typingByChannel[cid] ?? []
-                set.insert(aid)
-                typingByChannel[cid] = set
-                Task {
-                    try? await Task.sleep(nanoseconds: 3_500_000_000)
-                    typingByChannel[cid]?.remove(aid)
-                }
+                recordTyping(
+                    channelId: cid,
+                    actorId: aid,
+                    threadRootId: frame.threadRootId,
+                    label: frame.label
+                )
                 return
             }
         }
@@ -2421,6 +2521,7 @@ final class AppStore {
             }
         case AwenEventType.messageCreated:
             if let msg = try? dec.decode(Message.self, from: data) {
+                clearTyping(channelId: msg.channelId, actorId: msg.authorId, threadRootId: msg.threadRootId)
                 clearAcceptedSuggestionsMatching(
                     channelId: msg.channelId,
                     agentActorId: msg.authorId,
@@ -2448,6 +2549,10 @@ final class AppStore {
                     agentActorId: draft.agentActorId,
                     threadRootId: draft.threadRootId
                 )
+            }
+        case AwenEventType.agentDraftUpdated:
+            if let draft = try? dec.decode(AgentDraft.self, from: data) {
+                upsertPendingDraft(draft)
             }
         case AwenEventType.agentDraftResolved:
             if let draft = try? dec.decode(AgentDraft.self, from: data) {

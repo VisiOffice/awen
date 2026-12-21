@@ -96,6 +96,7 @@ import { QuickSwitcherModal, type QuickSwitcherMode } from "./components/QuickSw
 import { ScheduledPopover } from "./components/ScheduledPopover";
 import { ShortcutsModal } from "./components/ShortcutsModal";
 import { ThreadPanel } from "./components/ThreadPanel";
+import { ExternalThreadBadge } from "./components/ExternalThreadBadge";
 import { ThreadsView } from "./components/ThreadsView";
 import { UnfurlCards } from "./components/UnfurlCards";
 import { AwenApi, AwenApiError, MAX_AVATAR_BYTES, SIGNED_OUT_EVENT } from "./lib/api";
@@ -353,7 +354,12 @@ export function App() {
   const [highlightedMsgId, setHighlightedMsgId] = useState<string | null>(null);
   const [reactionsByMsg, setReactionsByMsg] = useState<Record<string, Reaction[]>>({});
   const [unreadByChannel, setUnreadByChannel] = useState<Record<string, number>>({});
-  const [typingByChannel, setTypingByChannel] = useState<Record<string, Record<string, number>>>({});
+  const [typingByChannel, setTypingByChannel] = useState<
+    Record<string, Record<string, { ts: number; label?: string }>>
+  >({});
+  const [typingByThread, setTypingByThread] = useState<
+    Record<string, Record<string, { ts: number; label?: string }>>
+  >({});
   const [activeJamByChannel, setActiveJamByChannel] = useState<Record<string, Jam | null>>({});
 
   // Right drawer & global Threads view state
@@ -621,6 +627,7 @@ export function App() {
 
   const socketRef = useRef<AwenSocket | null>(null);
   const lastTypingSentRef = useRef<number>(0);
+  const lastThreadTypingSentRef = useRef<{ rootId: string; ts: number }>({ rootId: "", ts: 0 });
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const messagesScrollRef = useRef<HTMLDivElement | null>(null);
   const loadingOlderRef = useRef(false);
@@ -1129,14 +1136,27 @@ export function App() {
       const cutoff = Date.now() - 5000;
       setTypingByChannel((prev) => {
         let changed = false;
-        const next: Record<string, Record<string, number>> = {};
+        const next: Record<string, Record<string, { ts: number; label?: string }>> = {};
         for (const [cid, map] of Object.entries(prev)) {
-          const kept: Record<string, number> = {};
-          for (const [aid, ts] of Object.entries(map)) {
-            if (ts > cutoff) kept[aid] = ts;
+          const kept: Record<string, { ts: number; label?: string }> = {};
+          for (const [aid, entry] of Object.entries(map)) {
+            if (entry.ts > cutoff) kept[aid] = entry;
             else changed = true;
           }
           if (Object.keys(kept).length > 0) next[cid] = kept;
+        }
+        return changed ? next : prev;
+      });
+      setTypingByThread((prev) => {
+        let changed = false;
+        const next: Record<string, Record<string, { ts: number; label?: string }>> = {};
+        for (const [rootId, map] of Object.entries(prev)) {
+          const kept: Record<string, { ts: number; label?: string }> = {};
+          for (const [aid, entry] of Object.entries(map)) {
+            if (entry.ts > cutoff) kept[aid] = entry;
+            else changed = true;
+          }
+          if (Object.keys(kept).length > 0) next[rootId] = kept;
         }
         return changed ? next : prev;
       });
@@ -1402,7 +1422,12 @@ export function App() {
         }
         setMessagesByChannel((prev) => ({ ...prev, [activeChannelId]: msgs }));
         setPinsByChannel((prev) => ({ ...prev, [activeChannelId]: pinRes.pins ?? [] }));
-        setDraftsByChannel((prev) => ({ ...prev, [activeChannelId]: draftsRes.drafts ?? [] }));
+        setDraftsByChannel((prev) => ({
+          ...prev,
+          [activeChannelId]: (draftsRes.drafts ?? []).filter(
+            (d) => d.state === "pending" || d.state === "sending" || d.state === "failed",
+          ),
+        }));
         setSuggestionsByChannel((prev) => ({
           ...prev,
           [activeChannelId]: (suggestionsRes.suggestions ?? []).filter((s) => s.state === "pending"),
@@ -1693,6 +1718,31 @@ export function App() {
           refreshUnknownActor(msg.author_id);
           if (msg.channel_id && msg.author_id) {
             clearAcceptedSuggestionsMatching(msg.channel_id, msg.author_id, msg.thread_root_id);
+            if (msg.thread_root_id) {
+              const rootId = msg.thread_root_id;
+              setTypingByThread((prev) => {
+                const cur = prev[rootId];
+                if (!cur || !(msg.author_id in cur)) return prev;
+                const nextScope = { ...cur };
+                delete nextScope[msg.author_id];
+                const next = { ...prev };
+                if (Object.keys(nextScope).length === 0) delete next[rootId];
+                else next[rootId] = nextScope;
+                return next;
+              });
+            } else {
+              const chId = msg.channel_id;
+              setTypingByChannel((prev) => {
+                const cur = prev[chId];
+                if (!cur || !(msg.author_id in cur)) return prev;
+                const nextScope = { ...cur };
+                delete nextScope[msg.author_id];
+                const next = { ...prev };
+                if (Object.keys(nextScope).length === 0) delete next[chId];
+                else next[chId] = nextScope;
+                return next;
+              });
+            }
           }
           if (msg.client_nonce && msg.client_nonce.startsWith("sched:")) {
             const schedId = msg.client_nonce.slice("sched:".length);
@@ -2046,17 +2096,24 @@ export function App() {
           break;
         }
 
-        case "agent.draft": {
+        case "agent.draft":
+        case "agent.draft_updated": {
           const d = payload as AgentDraft;
-          if (!d?.id || !d.channel_id || d.state !== "pending") break;
+          if (!d?.id || !d.channel_id) break;
+          const visible = d.state === "pending" || d.state === "sending" || d.state === "failed";
           setDraftsByChannel((prev) => {
             const list = prev[d.channel_id] ?? [];
+            if (!visible) {
+              return { ...prev, [d.channel_id]: list.filter((x) => x.id !== d.id) };
+            }
             const next = [...list.filter((x) => x.id !== d.id), d].sort((a, b) =>
               a.created_at !== b.created_at ? a.created_at - b.created_at : a.id.localeCompare(b.id),
             );
             return { ...prev, [d.channel_id]: next };
           });
-          clearAcceptedSuggestionsMatching(d.channel_id, d.agent_actor_id, d.thread_root_id);
+          if (evt.type === "agent.draft") {
+            clearAcceptedSuggestionsMatching(d.channel_id, d.agent_actor_id, d.thread_root_id);
+          }
           break;
         }
 
@@ -2255,10 +2312,20 @@ export function App() {
           } else if (frame.op === "ephemeral" && frame.type === "typing" && frame.channel_id) {
             if (frame.actor_id === meRef.current?.id) return;
             const cid = frame.channel_id;
-            setTypingByChannel((prev) => ({
-              ...prev,
-              [cid]: { ...(prev[cid] ?? {}), [frame.actor_id]: Date.now() },
-            }));
+            const rootId = frame.thread_root_id?.trim() || "";
+            const label = frame.label?.trim() || undefined;
+            const entry = { ts: Date.now(), label };
+            if (rootId) {
+              setTypingByThread((prev) => ({
+                ...prev,
+                [rootId]: { ...(prev[rootId] ?? {}), [frame.actor_id]: entry },
+              }));
+            } else {
+              setTypingByChannel((prev) => ({
+                ...prev,
+                [cid]: { ...(prev[cid] ?? {}), [frame.actor_id]: entry },
+              }));
+            }
           }
         },
       },
@@ -3807,9 +3874,14 @@ export function App() {
   const dmChannels = allDmChannels.filter((c) => !starredChannelIds.has(c.id));
   const humans = actors.filter((a) => a.kind === "human");
   const agents = actors.filter((a) => a.kind === "agent");
-  const typingNames = Object.keys(typingByChannel[activeChannelId] ?? {}).map(
-    (aid) => actorsById[aid]?.display_name ?? UNKNOWN_ACTOR_NAME,
+  const typingNames = Object.entries(typingByChannel[activeChannelId] ?? {}).map(
+    ([aid, entry]) => entry.label || actorsById[aid]?.display_name || UNKNOWN_ACTOR_NAME,
   );
+  const activeThreadTypingNames = openThreadRoot
+    ? Object.entries(typingByThread[openThreadRoot.id] ?? {}).map(
+        ([aid, entry]) => entry.label || actorsById[aid]?.display_name || UNKNOWN_ACTOR_NAME,
+      )
+    : [];
   const activeChannelAllDrafts = draftsByChannel[activeChannelId] ?? [];
   const activeTimelineDrafts = activeChannelAllDrafts.filter(
     (d) => !d.thread_root_id || d.thread_root_id !== openThreadRoot?.id,
@@ -3911,21 +3983,31 @@ export function App() {
     if (!api) return;
     const res = await api.sendDraft(draftId, editedBody);
     const chId = res.draft.channel_id;
-    setDraftsByChannel((prev) => ({
-      ...prev,
-      [chId]: (prev[chId] ?? []).filter((d) => d.id !== res.draft.id),
-    }));
-    const msg = res.message;
-    if (msg.thread_root_id) {
-      if (openThreadId === msg.thread_root_id) {
-        setThreadReplies((prev) => (prev.some((r) => r.id === msg.id) ? prev : [...prev, msg]));
+    const staysVisible =
+      res.draft.state === "pending" || res.draft.state === "sending" || res.draft.state === "failed";
+    setDraftsByChannel((prev) => {
+      const list = prev[chId] ?? [];
+      if (staysVisible) {
+        const next = [...list.filter((d) => d.id !== res.draft.id), res.draft].sort((a, b) =>
+          a.created_at !== b.created_at ? a.created_at - b.created_at : a.id.localeCompare(b.id),
+        );
+        return { ...prev, [chId]: next };
       }
-    } else {
-      setMessagesByChannel((prev) => {
-        const list = prev[msg.channel_id] ?? [];
-        if (list.some((m) => m.id === msg.id)) return prev;
-        return { ...prev, [msg.channel_id]: [...list, msg] };
-      });
+      return { ...prev, [chId]: list.filter((d) => d.id !== res.draft.id) };
+    });
+    const msg = res.message;
+    if (msg) {
+      if (msg.thread_root_id) {
+        if (openThreadId === msg.thread_root_id) {
+          setThreadReplies((prev) => (prev.some((r) => r.id === msg.id) ? prev : [...prev, msg]));
+        }
+      } else {
+        setMessagesByChannel((prev) => {
+          const list = prev[msg.channel_id] ?? [];
+          if (list.some((m) => m.id === msg.id)) return prev;
+          return { ...prev, [msg.channel_id]: [...list, msg] };
+        });
+      }
     }
   }
 
@@ -4818,11 +4900,12 @@ export function App() {
             setDetailsTab(null);
             setOpenThreadId(rootId);
           }}
-          onReplyInThread={async (cid, rootId, body, alsoSend) => {
+          onReplyInThread={async (cid, rootId, body, alsoSend, internal) => {
             if (!api) return;
             await api.postMessage(cid, body, {
               thread_root_id: rootId,
-              also_send_to_channel: alsoSend,
+              also_send_to_channel: internal ? false : alsoSend,
+              internal: Boolean(internal),
             });
             await refreshThreads();
           }}
@@ -5478,6 +5561,7 @@ export function App() {
                               </span>
                             </span>
                           )}
+                          {msg.external_thread && <ExternalThreadBadge ext={msg.external_thread} />}
                         </div>
                       )}
 
@@ -6303,6 +6387,15 @@ export function App() {
           pendingSuggestions={activeThreadSuggestions}
           acceptedSuggestions={activeThreadAcceptedSuggestions}
           agentStatuses={activeThreadAgentStatuses}
+          typingNames={activeThreadTypingNames}
+          onTyping={() => {
+            const now = Date.now();
+            const last = lastThreadTypingSentRef.current;
+            if (last.rootId !== openThreadRoot.id || now - last.ts > 2500) {
+              lastThreadTypingSentRef.current = { rootId: openThreadRoot.id, ts: now };
+              socketRef.current?.sendTyping(openThreadRoot.channel_id, openThreadRoot.id);
+            }
+          }}
           meId={me?.id}
           meKind={me?.kind}
           currentHandle={me?.handle}
@@ -6355,7 +6448,8 @@ export function App() {
           onSendReply={async (body, opts) => {
             const reply = await api.postMessage(openThreadRoot.channel_id, body, {
               thread_root_id: openThreadRoot.id,
-              also_send_to_channel: opts.also_send_to_channel,
+              also_send_to_channel: opts.internal ? false : opts.also_send_to_channel,
+              internal: opts.internal,
               attachment_ids: opts.attachment_ids,
             });
             setThreadReplies((prev) => (prev.some((r) => r.id === reply.id) ? prev : [...prev, reply]));

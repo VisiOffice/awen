@@ -242,26 +242,29 @@ submit_composer :: proc(app: ^Desktop_App) -> bool {
 
 @(private = "file")
 submit_thread_reply :: proc(app: ^Desktop_App) -> bool {
-	text := strings.trim_space(app.thread_text)
-	if len(text) == 0 {
-		return false
-	}
 	sync.mutex_lock(&app.client_state.mu)
 	cid := app.client_state.active_channel_id
 	root_id := app.client_state.active_thread_root_id
+	_, is_ext := active_thread_external_meta_locked(app)
 	sync.mutex_unlock(&app.client_state.mu)
 	if cid == "" || root_id == "" {
 		return false
 	}
+	text, send_internal := resolve_thread_internal_send(app.thread_text, is_ext, app.ext_ui.thread_internal_mode)
+	if len(text) == 0 {
+		return false
+	}
 	enqueue_job(app, {
-		kind = .Send_Thread_Reply,
-		str1 = cid,
-		str2 = root_id,
-		str3 = text,
-		flag = app.thread_broadcast,
+		kind  = .Send_Thread_Reply,
+		str1  = cid,
+		str2  = root_id,
+		str3  = text,
+		flag  = false if send_internal else app.thread_broadcast,
+		flag2 = send_internal,
 	})
 	// #34 Search, Schedule, Forward & Drafts: clear thread draft on send
 	set_thread_draft(app, root_id, "")
+	app.last_thread_typing_sent_ok = false
 	app.thread_text = copy_into(app.thread_buf[:], "")
 	app.thread_broadcast = false
 	return true
@@ -577,6 +580,10 @@ on_handle :: proc(ud: rawptr, id: dagda.Object_Id, action: dagda.Action) -> bool
 		return true
 	case ID_MENU_QUIT:
 		sdlhost.quit_app()
+		return true
+	}
+
+	if handle_external_thread_click(app, id) {
 		return true
 	}
 
@@ -1253,13 +1260,33 @@ on_text_commit :: proc(ud: rawptr, id: dagda.Object_Id, new_text: string) -> boo
 		}
 		return true
 	case ID_THREAD_FIELD:
-		app.thread_text = copy_into(app.thread_buf[:], new_text)
-		// #34 Search, Schedule, Forward & Drafts: persist thread draft as user types
 		sync.mutex_lock(&app.client_state.mu)
+		cid := strings.clone(app.client_state.active_channel_id, context.temp_allocator)
 		root_id := strings.clone(app.client_state.active_thread_root_id, context.temp_allocator)
+		_, is_ext := active_thread_external_meta_locked(app)
 		sync.mutex_unlock(&app.client_state.mu)
+		effective_text := new_text
+		if is_ext && !app.ext_ui.thread_internal_mode && strings.has_prefix(new_text, "// ") {
+			app.ext_ui.thread_internal_mode = true
+			app.thread_broadcast = false
+			// The "// " stays in the draft (it is stripped at send time), so a draft restored
+			// after switching threads still goes out as a note, never to the customer.
+		}
+		app.thread_text = copy_into(app.thread_buf[:], effective_text)
+		// #34 Search, Schedule, Forward & Drafts: persist thread draft as user types
 		if root_id != "" {
 			set_thread_draft(app, root_id, app.thread_text)
+		}
+		trimmed := strings.trim_space(app.thread_text)
+		// Internal notes are never announced as typing.
+		if sync.atomic_load(&app.ws_started) && len(trimmed) > 0 && cid != "" && root_id != "" && !app.ext_ui.thread_internal_mode {
+			now := time.now()
+			if !app.last_thread_typing_sent_ok || root_id != app.last_thread_typing_root || time.since(app.last_thread_typing_sent_at) >= 3 * time.Second {
+				client.ws_client_send_typing(&app.ws, cid, root_id)
+				app.last_thread_typing_sent_at = now
+				app.last_thread_typing_sent_ok = true
+				app.last_thread_typing_root = copy_into(app.last_thread_typing_root_buf[:], root_id)
+			}
 		}
 		return true
 	case ID_SEARCH_FIELD:
@@ -1531,8 +1558,8 @@ on_appearance :: proc(ud: rawptr, ap: dagda.System_Appearance) {
 }
 
 keep_text_focus :: proc(_: rawptr, hit: sdlhost.Hover_Event) -> bool {
-	// #35 Formatting, Block Markdown & Hotkeys + #40 Unified Composer + P2 Thread Composer
-	return hit.has_target && (hit.target_id == ID_SIGNIN_REVEAL_BTN || hit.target_id == ID_COMPOSER_SEND || hit.target_id == ID_EDIT_CANCEL_BTN || hit.target_id == ID_THREAD_SEND || hit.target_id == ID_THREAD_BROADCAST || is_fmt_toolbar_id(hit.target_id) || is_unified_composer_keep_focus_id(hit.target_id))
+	// #35 Formatting, Block Markdown & Hotkeys + #40 Unified Composer + P2 Thread Composer + #114 External Threads
+	return hit.has_target && (hit.target_id == ID_SIGNIN_REVEAL_BTN || hit.target_id == ID_COMPOSER_SEND || hit.target_id == ID_EDIT_CANCEL_BTN || hit.target_id == ID_THREAD_SEND || hit.target_id == ID_THREAD_BROADCAST || is_fmt_toolbar_id(hit.target_id) || is_unified_composer_keep_focus_id(hit.target_id) || is_external_thread_keep_focus_id(hit.target_id))
 }
 
 on_ready :: proc(ud: rawptr, handle: sdlhost.Rebuild_Handle) {

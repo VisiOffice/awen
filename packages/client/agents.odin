@@ -833,17 +833,23 @@ free_agent_automation :: proc(a: protocol.Agent_Automation, allocator := context
 
 clone_agent_draft :: proc(d: protocol.Agent_Draft, allocator := context.allocator) -> protocol.Agent_Draft {
 	return protocol.Agent_Draft{
-		id             = clone_non_empty(d.id, allocator),
-		workspace_id   = clone_non_empty(d.workspace_id, allocator),
-		channel_id     = clone_non_empty(d.channel_id, allocator),
-		thread_root_id = clone_non_empty(d.thread_root_id, allocator),
-		agent_actor_id = clone_non_empty(d.agent_actor_id, allocator),
-		body           = clone_non_empty(d.body, allocator),
-		state          = clone_non_empty(d.state, allocator),
-		resolved_by    = clone_non_empty(d.resolved_by, allocator),
-		resolved_at    = d.resolved_at,
-		message_id     = clone_non_empty(d.message_id, allocator),
-		created_at     = d.created_at,
+		id                = clone_non_empty(d.id, allocator),
+		workspace_id      = clone_non_empty(d.workspace_id, allocator),
+		channel_id        = clone_non_empty(d.channel_id, allocator),
+		thread_root_id    = clone_non_empty(d.thread_root_id, allocator),
+		agent_actor_id    = clone_non_empty(d.agent_actor_id, allocator),
+		body              = clone_non_empty(d.body, allocator),
+		state             = clone_non_empty(d.state, allocator),
+		delivery_mode     = clone_non_empty(d.delivery_mode, allocator),
+		external_ref      = clone_non_empty(d.external_ref, allocator),
+		edited            = d.edited,
+		delivery_error    = clone_non_empty(d.delivery_error, allocator),
+		void_reason       = clone_non_empty(d.void_reason, allocator),
+		sending_timed_out = d.sending_timed_out,
+		resolved_by       = clone_non_empty(d.resolved_by, allocator),
+		resolved_at       = d.resolved_at,
+		message_id        = clone_non_empty(d.message_id, allocator),
+		created_at        = d.created_at,
 	}
 }
 
@@ -855,8 +861,16 @@ free_agent_draft :: proc(d: protocol.Agent_Draft, allocator := context.allocator
 	free_non_empty(d.agent_actor_id, allocator)
 	free_non_empty(d.body, allocator)
 	free_non_empty(d.state, allocator)
+	free_non_empty(d.delivery_mode, allocator)
+	free_non_empty(d.external_ref, allocator)
+	free_non_empty(d.delivery_error, allocator)
+	free_non_empty(d.void_reason, allocator)
 	free_non_empty(d.resolved_by, allocator)
 	free_non_empty(d.message_id, allocator)
+}
+
+is_draft_visible :: proc(state: string) -> bool {
+	return state == "pending" || state == "sending" || state == "failed"
 }
 
 clone_agent_suggestion :: proc(s: protocol.Agent_Suggestion, allocator := context.allocator) -> protocol.Agent_Suggestion {
@@ -1200,8 +1214,11 @@ purge_agent_statuses_for_actor_locked :: proc(st: ^Client_State, actor_id: strin
 
 @(private)
 upsert_channel_draft_locked :: proc(st: ^Client_State, draft: protocol.Agent_Draft) -> bool {
-	if draft.id == "" || draft.channel_id == "" || draft.state != "pending" {
+	if draft.id == "" || draft.channel_id == "" {
 		return false
+	}
+	if !is_draft_visible(draft.state) {
+		return remove_channel_draft_locked(st, draft.channel_id, draft.id)
 	}
 	list, has := st.drafts_by_channel[draft.channel_id]
 	if !has {
@@ -1368,6 +1385,14 @@ set_agent_profile_locked :: proc(st: ^Client_State, prof: protocol.Agent_Profile
 			st.paused_agent_ids[strings.clone(prof.actor_id)] = true
 		}
 		_ = purge_agent_statuses_for_actor_locked(st, prof.actor_id)
+	}
+}
+
+state_upsert_draft :: proc(st: ^Client_State, draft: protocol.Agent_Draft) {
+	sync.mutex_lock(&st.mu)
+	defer sync.mutex_unlock(&st.mu)
+	if upsert_channel_draft_locked(st, draft) {
+		bump_version_locked(st)
 	}
 }
 

@@ -315,6 +315,38 @@ public struct Reaction: Codable, Hashable, Sendable {
     }
 }
 
+public struct ExternalThread: Codable, Hashable, Sendable {
+    public let app: String
+    public let channel: String
+    public let label: String
+    public let state: String // "waiting" | "active" | "resolved"
+    public let url: String?
+
+    public init(app: String, channel: String, label: String, state: String, url: String? = nil) {
+        self.app = app
+        self.channel = channel
+        self.label = label
+        self.state = state
+        self.url = url
+    }
+
+    public var safeURL: URL? {
+        guard let raw = url?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
+        let lower = raw.lowercased()
+        guard lower.hasPrefix("http://") || lower.hasPrefix("https://") else { return nil }
+        return URL(string: raw)
+    }
+
+    public var stateDisplayLabel: String {
+        switch state {
+        case "waiting": return "Waiting"
+        case "active": return "Active"
+        case "resolved": return "Resolved"
+        default: return state.capitalized
+        }
+    }
+}
+
 public struct Message: Codable, Identifiable, Hashable, Sendable {
     public let id: String
     public let seq: Int64
@@ -335,6 +367,8 @@ public struct Message: Codable, Identifiable, Hashable, Sendable {
     public let unfurls: [LinkUnfurl]?
     public let approval: MessageApproval?
     public let proactive: Bool?
+    public let externalThread: ExternalThread?
+    public let internalNote: Bool?
     public let createdAt: Int64
 
     public init(
@@ -357,6 +391,8 @@ public struct Message: Codable, Identifiable, Hashable, Sendable {
         unfurls: [LinkUnfurl]? = nil,
         approval: MessageApproval? = nil,
         proactive: Bool? = nil,
+        externalThread: ExternalThread? = nil,
+        internalNote: Bool? = nil,
         createdAt: Int64
     ) {
         self.id = id
@@ -378,6 +414,8 @@ public struct Message: Codable, Identifiable, Hashable, Sendable {
         self.unfurls = unfurls
         self.approval = approval
         self.proactive = proactive
+        self.externalThread = externalThread
+        self.internalNote = internalNote
         self.createdAt = createdAt
     }
 
@@ -402,6 +440,8 @@ public struct Message: Codable, Identifiable, Hashable, Sendable {
             unfurls: nextUnfurls,
             approval: approval,
             proactive: proactive,
+            externalThread: externalThread,
+            internalNote: internalNote,
             createdAt: createdAt
         )
     }
@@ -431,6 +471,8 @@ public struct Message: Codable, Identifiable, Hashable, Sendable {
             unfurls: unfurls,
             approval: approval,
             proactive: proactive,
+            externalThread: externalThread,
+            internalNote: internalNote,
             createdAt: createdAt
         )
     }
@@ -448,6 +490,8 @@ public struct Message: Codable, Identifiable, Hashable, Sendable {
         case threadParticipantIds = "thread_participant_ids"
         case editedAt = "edited_at"
         case deletedAt = "deleted_at"
+        case externalThread = "external_thread"
+        case internalNote = "internal"
         case createdAt = "created_at"
     }
 }
@@ -882,6 +926,7 @@ public enum AwenEventType {
     public static let jamEnded = "jam.ended"
     public static let jamTranscript = "jam.transcript"
     public static let agentDraft = "agent.draft"
+    public static let agentDraftUpdated = "agent.draft_updated"
     public static let agentDraftResolved = "agent.draft_resolved"
     public static let agentSuggestion = "agent.suggestion"
     public static let agentSuggestionResolved = "agent.suggestion_resolved"
@@ -915,6 +960,7 @@ public struct WsServerFrame: Codable, Sendable {
     public let channelId: String?
     public let threadRootId: String?
     public let actorId: String?
+    public let label: String?
     public let online: Bool?
     public let state: String?
     public let detail: String?
@@ -965,6 +1011,9 @@ public struct WsServerFrame: Codable, Sendable {
         let rawRoot = try container.decodeIfPresent(String.self, forKey: .threadRootId)
         self.threadRootId = (rawRoot?.isEmpty == false) ? rawRoot : nil
         self.actorId = try container.decodeIfPresent(String.self, forKey: .actorId)
+        let rawLabel = try container.decodeIfPresent(String.self, forKey: .label)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        self.label = (rawLabel?.isEmpty == false) ? rawLabel : nil
         self.online = try container.decodeIfPresent(Bool.self, forKey: .online)
         self.state = try container.decodeIfPresent(String.self, forKey: .state)
         let rawDetail = try container.decodeIfPresent(String.self, forKey: .detail)
@@ -986,6 +1035,7 @@ public struct WsServerFrame: Codable, Sendable {
         try container.encodeIfPresent(channelId, forKey: .channelId)
         try container.encodeIfPresent(threadRootId, forKey: .threadRootId)
         try container.encodeIfPresent(actorId, forKey: .actorId)
+        try container.encodeIfPresent(label, forKey: .label)
         try container.encodeIfPresent(online, forKey: .online)
         try container.encodeIfPresent(state, forKey: .state)
         try container.encodeIfPresent(detail, forKey: .detail)
@@ -999,7 +1049,7 @@ public struct WsServerFrame: Codable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case op, seq, event, type, online, state, detail, payload, ts, error
+        case op, seq, event, type, label, online, state, detail, payload, ts, error
         case latestSeq = "latest_seq"
         case workspaceId = "workspace_id"
         case channelId = "channel_id"

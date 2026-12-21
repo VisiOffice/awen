@@ -1,7 +1,20 @@
 import { useEffect, useState } from "react";
-import { Bot, Check, FileEdit, MessageSquare, Pencil, Send, Trash2, X } from "lucide-react";
+import {
+  AlertTriangle,
+  Bot,
+  Check,
+  FileEdit,
+  Loader2,
+  MessageSquare,
+  Pencil,
+  Send,
+  Trash2,
+  X,
+} from "lucide-react";
 import type { Actor, AgentDraft, CustomEmoji } from "../lib/types";
 import { MarkdownBody } from "./MarkdownBody";
+
+const SENDING_TIMEOUT_SECS = 60;
 
 interface AgentDraftCardProps {
   draft: AgentDraft;
@@ -45,10 +58,33 @@ export function AgentDraftCard({
   const [editedBody, setEditedBody] = useState(draft.body);
   const [busy, setBusy] = useState<"send" | "discard" | null>(null);
   const [error, setError] = useState("");
+  const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000));
+
+  const isPending = draft.state === "pending";
+  const isSending = draft.state === "sending";
+  const isFailed = draft.state === "failed";
+  const sendingTimedOut =
+    Boolean(draft.sending_timed_out) ||
+    (isSending && Boolean(draft.resolved_at) && nowSec - (draft.resolved_at ?? 0) >= SENDING_TIMEOUT_SECS);
 
   useEffect(() => {
     setEditedBody(draft.body);
   }, [draft.id, draft.body]);
+
+  useEffect(() => {
+    if (!isPending) {
+      setEditing(false);
+    }
+  }, [isPending]);
+
+  useEffect(() => {
+    if (!isSending) return;
+    setNowSec(Math.floor(Date.now() / 1000));
+    const timer = window.setInterval(() => {
+      setNowSec(Math.floor(Date.now() / 1000));
+    }, 5000);
+    return () => window.clearInterval(timer);
+  }, [isSending, draft.resolved_at]);
 
   async function handleSend(bodyOverride?: string) {
     setError("");
@@ -76,9 +112,14 @@ export function AgentDraftCard({
   }
 
   const displayName = agent?.display_name ?? draft.agent_actor_id;
+  const cardClass = isFailed
+    ? "draft-card draft-card-failed"
+    : isSending
+      ? "draft-card draft-card-sending"
+      : "draft-card";
 
   return (
-    <div className="draft-card" data-draft-id={draft.id}>
+    <div className={cardClass} data-draft-id={draft.id} data-draft-state={draft.state}>
       <div className="draft-card-avatar">
         <button
           type="button"
@@ -101,9 +142,19 @@ export function AgentDraftCard({
           <span className="badge badge-agent">
             <Bot size={10} /> AI
           </span>
-          <span className="draft-pill">
-            <FileEdit size={10} /> Draft · Pending approval
-          </span>
+          {isSending ? (
+            <span className="draft-pill draft-pill-sending">
+              <Loader2 size={10} className="draft-spin" /> Sending…
+            </span>
+          ) : isFailed ? (
+            <span className="draft-pill draft-pill-failed">
+              <AlertTriangle size={10} /> Delivery failed
+            </span>
+          ) : (
+            <span className="draft-pill">
+              <FileEdit size={10} /> Draft · Pending approval
+            </span>
+          )}
           {showThreadLink && draft.thread_root_id && onOpenThread && (
             <button
               type="button"
@@ -118,7 +169,20 @@ export function AgentDraftCard({
 
         {error && <div className="error-banner" style={{ marginTop: 8, marginBottom: 6 }}>{error}</div>}
 
-        {editing ? (
+        {isSending && sendingTimedOut && (
+          <div className="draft-warning-banner" role="status">
+            <AlertTriangle size={13} />
+            <span>Still waiting for delivery confirmation — do not retry blindly.</span>
+          </div>
+        )}
+
+        {isFailed && (
+          <div className="error-banner" style={{ marginTop: 6, marginBottom: 8 }}>
+            {draft.delivery_error || "External delivery failed."}
+          </div>
+        )}
+
+        {isPending && editing ? (
           <div className="draft-edit-box">
             <textarea
               className="textarea"
@@ -177,7 +241,34 @@ export function AgentDraftCard({
               />
             </div>
 
-            {canResolve && (
+            {canResolve && isSending && (
+              <div className="draft-card-actions">
+                <button type="button" className="btn btn-green btn-sm" disabled>
+                  <Loader2 size={12} className="draft-spin" />
+                  <span>Sending…</span>
+                </button>
+                <button type="button" className="btn btn-sm" disabled>
+                  <Pencil size={12} />
+                  <span>Edit</span>
+                </button>
+              </div>
+            )}
+
+            {canResolve && isFailed && (
+              <div className="draft-card-actions">
+                <button
+                  type="button"
+                  className="btn btn-danger btn-sm"
+                  disabled={busy !== null}
+                  onClick={() => void handleDiscard()}
+                >
+                  <Trash2 size={12} />
+                  <span>{busy === "discard" ? "Dismissing..." : "Dismiss"}</span>
+                </button>
+              </div>
+            )}
+
+            {canResolve && isPending && (
               <div className="draft-card-actions">
                 <button
                   type="button"

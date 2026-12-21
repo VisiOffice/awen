@@ -413,14 +413,29 @@ data class AgentDraft(
     @SerialName("thread_root_id") val threadRootId: String? = null,
     @SerialName("agent_actor_id") val agentActorId: String,
     val body: String = "",
-    val state: String = "pending", // "pending" | "sent" | "edited_sent" | "discarded"
+    val state: String = "pending", // "pending" | "sending" | "sent" | "edited_sent" | "discarded" | "failed" | "voided"
+    @SerialName("delivery_mode") val deliveryMode: String = "awen", // "awen" | "external"
+    @SerialName("external_ref") val externalRef: String? = null,
+    val edited: Boolean = false,
+    @SerialName("delivery_error") val deliveryError: String? = null,
+    @SerialName("void_reason") val voidReason: String? = null,
+    @SerialName("sending_timed_out") val sendingTimedOut: Boolean = false,
     @SerialName("resolved_by") val resolvedBy: String? = null,
     @SerialName("resolved_at") val resolvedAt: Long? = null,
     @SerialName("message_id") val messageId: String? = null,
     @SerialName("created_at") val createdAt: Long = 0L,
 ) {
     val isPending: Boolean get() = state == "pending"
+    val isSending: Boolean get() = state == "sending"
+    val isFailed: Boolean get() = state == "failed"
+    val isVisible: Boolean get() = state == "pending" || state == "sending" || state == "failed"
     val normalizedThreadRootId: String? get() = threadRootId?.takeIf { it.isNotBlank() }
+
+    fun isSendingTimedOut(nowUnix: Long = System.currentTimeMillis() / 1000L): Boolean {
+        if (sendingTimedOut) return true
+        val resAt = resolvedAt ?: return false
+        return isSending && resAt > 0L && nowUnix - resAt >= 60L
+    }
 }
 
 @Serializable
@@ -431,7 +446,7 @@ data class DraftsResponse(
 @Serializable
 data class DraftSendResponse(
     val draft: AgentDraft,
-    val message: Message,
+    val message: Message? = null,
 )
 
 // MARK: - Agent Live Status
@@ -605,8 +620,16 @@ fun formatAgentStatusLine(status: AgentStatus, actorDisplayName: String): String
     }
 }
 
-fun formatTypingLine(actorIds: Collection<String>, actorsById: Map<String, Actor>): String {
-    val names = actorIds.map { actorsById[it]?.displayName ?: it }.distinct()
+fun formatTypingLine(
+    actorIds: Collection<String>,
+    actorsById: Map<String, Actor>,
+    labelOverrides: Map<String, String> = emptyMap(),
+): String {
+    val names = actorIds.map { id ->
+        labelOverrides[id]?.trim()?.takeIf { it.isNotEmpty() }
+            ?: actorsById[id]?.displayName
+            ?: id
+    }.distinct()
     return when (names.size) {
         0 -> ""
         1 -> "${names[0]} is typing…"

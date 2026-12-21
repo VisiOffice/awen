@@ -143,6 +143,15 @@ export interface MessageApproval {
   draft_id?: string;
 }
 
+export type AgentDraftState =
+  | "pending"
+  | "sending"
+  | "sent"
+  | "edited_sent"
+  | "discarded"
+  | "failed"
+  | "voided";
+
 export interface AgentDraft {
   id: string;
   workspace_id: string;
@@ -150,7 +159,13 @@ export interface AgentDraft {
   thread_root_id?: string;
   agent_actor_id: string;
   body: string;
-  state: "pending" | "sent" | "edited_sent" | "discarded";
+  state: AgentDraftState;
+  delivery_mode?: "awen" | "external";
+  external_ref?: string;
+  edited?: boolean;
+  delivery_error?: string;
+  void_reason?: string;
+  sending_timed_out?: boolean;
   resolved_by?: string;
   resolved_at?: number;
   message_id?: string;
@@ -159,7 +174,7 @@ export interface AgentDraft {
 
 export interface DraftSendResponse {
   draft: AgentDraft;
-  message: Message;
+  message?: Message;
 }
 
 export type AgentSuggestionState = "pending" | "accepted" | "dismissed" | "expired";
@@ -310,6 +325,16 @@ export interface LinkUnfurl {
   image_url?: string;
 }
 
+export type ExternalThreadState = "waiting" | "active" | "resolved";
+
+export interface ExternalThread {
+  app: string;
+  channel: string;
+  label: string;
+  state: ExternalThreadState;
+  url?: string;
+}
+
 export interface Message {
   id: string;
   seq: number;
@@ -331,6 +356,8 @@ export interface Message {
   created_at: number;
   approval?: MessageApproval | null;
   proactive?: boolean;
+  external_thread?: ExternalThread | null;
+  internal?: boolean;
 }
 
 export interface ThreadSummary {
@@ -523,6 +550,7 @@ export type WsServerFrame =
       channel_id?: string;
       thread_root_id?: string;
       actor_id: string;
+      label?: string;
       online?: boolean;
       away?: boolean;
       state?: AgentStatusState;

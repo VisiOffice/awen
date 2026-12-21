@@ -55,19 +55,20 @@ Push_Device :: struct {
 }
 
 Actor :: struct {
-	id:             string `json:"id"`,
-	workspace_id:   string `json:"workspace_id"`,
-	user_id:        string `json:"user_id,omitempty"`,
-	kind:           string `json:"kind"`, // "human" | "agent"
-	handle:         string `json:"handle"`,
-	display_name:   string `json:"display_name"`,
-	avatar_url:     string `json:"avatar_url"`,
-	owner_actor_id: string `json:"owner_actor_id,omitempty"`,
-	status:         string `json:"status"`, // "active" | "revoked"
-	status_text:    string `json:"status_text,omitempty"`,
-	status_emoji:   string `json:"status_emoji,omitempty"`,
-	dnd_until:      i64    `json:"dnd_until,omitempty"`,
-	created_at:     i64    `json:"created_at"`,
+	id:               string `json:"id"`,
+	workspace_id:     string `json:"workspace_id"`,
+	user_id:          string `json:"user_id,omitempty"`,
+	accounts_subject: string `json:"accounts_subject,omitempty"`,
+	kind:             string `json:"kind"`, // "human" | "agent"
+	handle:           string `json:"handle"`,
+	display_name:     string `json:"display_name"`,
+	avatar_url:       string `json:"avatar_url"`,
+	owner_actor_id:   string `json:"owner_actor_id,omitempty"`,
+	status:           string `json:"status"`, // "active" | "revoked"
+	status_text:      string `json:"status_text,omitempty"`,
+	status_emoji:     string `json:"status_emoji,omitempty"`,
+	dnd_until:        i64    `json:"dnd_until,omitempty"`,
+	created_at:       i64    `json:"created_at"`,
 }
 
 Agent_Profile :: struct {
@@ -180,42 +181,58 @@ Message_Approval :: struct {
 	draft_id:    string `json:"draft_id,omitempty"`,
 }
 
+External_Thread :: struct {
+	app:     string `json:"app"`,
+	channel: string `json:"channel"`,
+	label:   string `json:"label"`,
+	state:   string `json:"state"`, // "waiting" | "active" | "resolved"
+	url:     string `json:"url,omitempty"`,
+}
+
 Message :: struct {
-	id:                     string        `json:"id"`,
-	seq:                    i64           `json:"seq"`,
-	workspace_id:           string        `json:"workspace_id"`,
-	channel_id:             string        `json:"channel_id"`,
-	thread_root_id:         string        `json:"thread_root_id,omitempty"`,
-	also_send_to_channel:   bool          `json:"also_send_to_channel,omitempty"`,
-	author_id:              string        `json:"author_id"`,
-	body:                   string        `json:"body"`,
-	client_nonce:           string        `json:"client_nonce,omitempty"`,
-	reply_count:            i32           `json:"reply_count"`,
-	last_reply_at:          i64           `json:"last_reply_at,omitempty"`,
-	thread_participant_ids: []string      `json:"thread_participant_ids,omitempty"`,
-	attachments:            []Attachment  `json:"attachments,omitempty"`,
-	reactions:              []Reaction    `json:"reactions,omitempty"`,
-	unfurls:                []Link_Unfurl `json:"unfurls,omitempty"`,
-	edited_at:              i64           `json:"edited_at,omitempty"`,
-	deleted_at:             i64           `json:"deleted_at,omitempty"`,
-	created_at:             i64           `json:"created_at"`,
+	id:                     string                  `json:"id"`,
+	seq:                    i64                     `json:"seq"`,
+	workspace_id:           string                  `json:"workspace_id"`,
+	channel_id:             string                  `json:"channel_id"`,
+	thread_root_id:         string                  `json:"thread_root_id,omitempty"`,
+	also_send_to_channel:   bool                    `json:"also_send_to_channel,omitempty"`,
+	author_id:              string                  `json:"author_id"`,
+	body:                   string                  `json:"body"`,
+	client_nonce:           string                  `json:"client_nonce,omitempty"`,
+	reply_count:            i32                     `json:"reply_count"`,
+	last_reply_at:          i64                     `json:"last_reply_at,omitempty"`,
+	thread_participant_ids: []string                `json:"thread_participant_ids,omitempty"`,
+	attachments:            []Attachment            `json:"attachments,omitempty"`,
+	reactions:              []Reaction              `json:"reactions,omitempty"`,
+	unfurls:                []Link_Unfurl           `json:"unfurls,omitempty"`,
+	edited_at:              i64                     `json:"edited_at,omitempty"`,
+	deleted_at:             i64                     `json:"deleted_at,omitempty"`,
+	created_at:             i64                     `json:"created_at"`,
 	approval:               Maybe(Message_Approval) `json:"approval,omitempty"`,
 	// True when an agent posted this without being asked (proactive post or approved proactive draft).
-	proactive:              bool          `json:"proactive,omitempty"`,
+	proactive:              bool                    `json:"proactive,omitempty"`,
+	external_thread:        Maybe(External_Thread)  `json:"external_thread,omitempty"`,
+	internal:               bool                    `json:"internal,omitempty"`,
 }
 
 Agent_Draft :: struct {
-	id:             string `json:"id"`,
-	workspace_id:   string `json:"workspace_id"`,
-	channel_id:     string `json:"channel_id"`,
-	thread_root_id: string `json:"thread_root_id,omitempty"`,
-	agent_actor_id: string `json:"agent_actor_id"`,
-	body:           string `json:"body"`,
-	state:          string `json:"state"`, // "pending" | "sent" | "edited_sent" | "discarded"
-	resolved_by:    string `json:"resolved_by,omitempty"`,
-	resolved_at:    i64    `json:"resolved_at,omitempty"`,
-	message_id:     string `json:"message_id,omitempty"`,
-	created_at:     i64    `json:"created_at"`,
+	id:                string `json:"id"`,
+	workspace_id:      string `json:"workspace_id"`,
+	channel_id:        string `json:"channel_id"`,
+	thread_root_id:    string `json:"thread_root_id,omitempty"`,
+	agent_actor_id:    string `json:"agent_actor_id"`,
+	body:              string `json:"body"`,
+	state:             string `json:"state"`, // "pending" | "sending" | "sent" | "edited_sent" | "discarded" | "failed" | "voided"
+	delivery_mode:     string `json:"delivery_mode,omitempty"`, // "awen" | "external"
+	external_ref:      string `json:"external_ref,omitempty"`,
+	edited:            bool   `json:"edited,omitempty"`,
+	delivery_error:    string `json:"delivery_error,omitempty"`,
+	void_reason:       string `json:"void_reason,omitempty"`,
+	sending_timed_out: bool   `json:"sending_timed_out,omitempty"`,
+	resolved_by:       string `json:"resolved_by,omitempty"`,
+	resolved_at:       i64    `json:"resolved_at,omitempty"`,
+	message_id:        string `json:"message_id,omitempty"`,
+	created_at:        i64    `json:"created_at"`,
 }
 
 Thread_Summary :: struct {
@@ -437,6 +454,18 @@ Agent_Status :: struct {
 	expires_at:     i64    `json:"expires_at,omitempty"`,
 }
 
+MAX_TYPING_LABEL_CHARS :: 64
+
+Typing_Ephemeral :: struct {
+	op:             string `json:"op"`,
+	type:           string `json:"type"`,
+	channel_id:     string `json:"channel_id"`,
+	thread_root_id: string `json:"thread_root_id,omitempty"`,
+	actor_id:       string `json:"actor_id"`,
+	label:          string `json:"label,omitempty"`,
+	ts:             i64    `json:"ts"`,
+}
+
 Agent_Automation :: struct {
 	id:             string `json:"id"`,
 	workspace_id:   string `json:"workspace_id"`,
@@ -467,45 +496,66 @@ Agent_Automation_Due :: struct {
 }
 
 Agent_Trigger :: struct {
-	id:             string   `json:"id"`,
-	workspace_id:   string   `json:"workspace_id"`,
-	agent_actor_id: string   `json:"agent_actor_id"`,
-	kind:           string   `json:"kind"`, // "mention" | "dm" | "thread_reply" | "suggestion_accepted" | "automation_run" | "channel_activity" | "sync_mention" | "sync_ended"
-	channel_id:     string   `json:"channel_id"`,
-	thread_root_id: string   `json:"thread_root_id,omitempty"`,
-	message_id:     string   `json:"message_id,omitempty"`,
-	automation_id:  string   `json:"automation_id,omitempty"`,
-	prompt:         string   `json:"prompt,omitempty"`,
-	source_seq:     i64      `json:"source_seq"`,
-	hop_count:      i32      `json:"hop_count"`,
-	state:          string   `json:"state"`, // "pending" | "claimed" | "done" | "failed" | "dropped"
-	claimed_at:     i64      `json:"claimed_at,omitempty"`,
-	completed_at:   i64      `json:"completed_at,omitempty"`,
-	created_at:     i64      `json:"created_at"`,
-	suggestion_id:  string   `json:"suggestion_id,omitempty"`,
-	message_ids:    []string `json:"message_ids,omitempty"`,
-	jam_id:         string   `json:"jam_id,omitempty"`,
-	transcript_id:  string   `json:"transcript_id,omitempty"`,
+	id:                        string      `json:"id"`,
+	workspace_id:              string      `json:"workspace_id"`,
+	agent_actor_id:            string      `json:"agent_actor_id"`,
+	kind:                      string      `json:"kind"`, // "mention" | "dm" | "thread_reply" | "thread_reaction" | "suggestion_accepted" | "automation_run" | "channel_activity" | "sync_mention" | "sync_ended" | "draft_resolved"
+	channel_id:                string      `json:"channel_id"`,
+	thread_root_id:            string      `json:"thread_root_id,omitempty"`,
+	message_id:                string      `json:"message_id,omitempty"`,
+	automation_id:             string      `json:"automation_id,omitempty"`,
+	prompt:                    string      `json:"prompt,omitempty"`,
+	source_seq:                i64         `json:"source_seq"`,
+	hop_count:                 i32         `json:"hop_count"`,
+	state:                     string      `json:"state"`, // "pending" | "claimed" | "done" | "failed" | "dropped"
+	claimed_at:                i64         `json:"claimed_at,omitempty"`,
+	completed_at:              i64         `json:"completed_at,omitempty"`,
+	created_at:                i64         `json:"created_at"`,
+	suggestion_id:             string      `json:"suggestion_id,omitempty"`,
+	message_ids:               []string    `json:"message_ids,omitempty"`,
+	jam_id:                    string      `json:"jam_id,omitempty"`,
+	transcript_id:             string      `json:"transcript_id,omitempty"`,
+	reaction_actor_id: string   `json:"reaction_actor_id,omitempty"`,
+	emoji:             string   `json:"emoji,omitempty"`,
+	action:            string   `json:"action,omitempty"`, // "added" | "removed"
+	draft_id:                  string      `json:"draft_id,omitempty"`,
+	external_ref:              string      `json:"external_ref,omitempty"`,
+	decision:                  string      `json:"decision,omitempty"`, // "send" | "discard"
+	body:                      string      `json:"body,omitempty"`,
+	edited:                    Maybe(bool) `json:"edited,omitempty"`,
+	resolver_actor_id:         string      `json:"resolver_actor_id,omitempty"`,
+	resolver_accounts_subject: string      `json:"resolver_accounts_subject,omitempty"`,
 }
 
 Agent_Trigger_Context :: struct {
-	channel_id:         string                `json:"channel_id"`,
-	channel_name:       string                `json:"channel_name"`,
-	channel_kind:       string                `json:"channel_kind"`,
-	channel_topic:      string                `json:"channel_topic,omitempty"`,
-	thread_root_id:     string                `json:"thread_root_id,omitempty"`,
-	message:            Maybe(Message)        `json:"message,omitempty"`,
-	author:             Maybe(Actor)          `json:"author,omitempty"`,
-	prompt:             string                `json:"prompt,omitempty"`,
-	automation_id:      string                `json:"automation_id,omitempty"`,
-	suggestion_id:      string                `json:"suggestion_id,omitempty"`,
-	message_ids:        []string              `json:"message_ids,omitempty"`,
-	messages:           []Message             `json:"messages,omitempty"`,
-	effective_autonomy: string                `json:"effective_autonomy,omitempty"`,
-	jam_id:             string                `json:"jam_id,omitempty"`,
-	jam:                Maybe(Jam)            `json:"jam,omitempty"`,
-	transcript_segment: Maybe(Jam_Transcript) `json:"transcript_segment,omitempty"`,
-	recent_transcripts: []Jam_Transcript      `json:"recent_transcripts,omitempty"`,
+	channel_id:                string                `json:"channel_id"`,
+	channel_name:              string                `json:"channel_name"`,
+	channel_kind:              string                `json:"channel_kind"`,
+	channel_topic:             string                `json:"channel_topic,omitempty"`,
+	thread_root_id:            string                `json:"thread_root_id,omitempty"`,
+	message_id:         string                `json:"message_id,omitempty"`,
+	emoji:              string                `json:"emoji,omitempty"`,
+	action:             string                `json:"action,omitempty"`, // "added" | "removed"
+	message:                   Maybe(Message)        `json:"message,omitempty"`,
+	author:                    Maybe(Actor)          `json:"author,omitempty"`,
+	prompt:                    string                `json:"prompt,omitempty"`,
+	automation_id:             string                `json:"automation_id,omitempty"`,
+	suggestion_id:             string                `json:"suggestion_id,omitempty"`,
+	message_ids:               []string              `json:"message_ids,omitempty"`,
+	messages:                  []Message             `json:"messages,omitempty"`,
+	effective_autonomy:        string                `json:"effective_autonomy,omitempty"`,
+	jam_id:                    string                `json:"jam_id,omitempty"`,
+	jam:                       Maybe(Jam)            `json:"jam,omitempty"`,
+	transcript_segment:        Maybe(Jam_Transcript) `json:"transcript_segment,omitempty"`,
+	recent_transcripts:        []Jam_Transcript      `json:"recent_transcripts,omitempty"`,
+	draft_id:                  string                `json:"draft_id,omitempty"`,
+	external_ref:              string                `json:"external_ref,omitempty"`,
+	decision:                  string                `json:"decision,omitempty"`,
+	body:                      string                `json:"body,omitempty"`,
+	edited:                    Maybe(bool)           `json:"edited,omitempty"`,
+	resolver_actor_id:         string                `json:"resolver_actor_id,omitempty"`,
+	resolver_accounts_subject: string                `json:"resolver_accounts_subject,omitempty"`,
+	draft:                     Maybe(Agent_Draft)    `json:"draft,omitempty"`,
 }
 
 Agent_Trigger_Delivery :: struct {

@@ -90,8 +90,11 @@ export class AwenSocket {
     this.sendRaw({ op: "presence", state: away ? "away" : "active" });
   }
 
-  sendTyping(channelId: string) {
-    this.sendRaw({ op: "typing", channel_id: channelId });
+  sendTyping(channelId: string, threadRootId?: string, label?: string) {
+    const payload: Record<string, string> = { op: "typing", channel_id: channelId };
+    if (threadRootId) payload.thread_root_id = threadRootId;
+    if (label) payload.label = label;
+    this.sendRaw(payload);
   }
 
   close() {

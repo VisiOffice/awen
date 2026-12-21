@@ -137,7 +137,7 @@ store_set_actor_dnd :: proc(
 			dnd_until = existing.dnd_until,
 		},
 	)
-	return existing, evt, ""
+	return hydrate_actor_locked(s, existing), evt, ""
 }
 
 // Persists an actor's notification level ("all" | "mentions" | "muted") for a channel.

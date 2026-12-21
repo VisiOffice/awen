@@ -348,18 +348,21 @@ public final class AwenClient: @unchecked Sendable {
         body: String,
         threadRootId: String = "",
         alsoSendToChannel: Bool = false,
+        internalNote: Bool = false,
         attachmentIds: [String] = []
     ) async throws -> Message {
         struct Body: Encodable {
             let body: String
             let threadRootId: String
             let alsoSendToChannel: Bool
+            let internalNote: Bool?
             let clientNonce: String
             let attachmentIds: [String]
             enum CodingKeys: String, CodingKey {
                 case body
                 case threadRootId = "thread_root_id"
                 case alsoSendToChannel = "also_send_to_channel"
+                case internalNote = "internal"
                 case clientNonce = "client_nonce"
                 case attachmentIds = "attachment_ids"
             }
@@ -371,7 +374,8 @@ public final class AwenClient: @unchecked Sendable {
             body: Body(
                 body: body,
                 threadRootId: threadRootId,
-                alsoSendToChannel: alsoSendToChannel,
+                alsoSendToChannel: internalNote ? false : alsoSendToChannel,
+                internalNote: internalNote ? true : nil,
                 clientNonce: nonce,
                 attachmentIds: attachmentIds
             )
@@ -421,10 +425,23 @@ public final class AwenClient: @unchecked Sendable {
         )
     }
 
-    public func sendTyping(channelId: String) async throws {
-        struct Empty: Encodable {}
+    public func sendTyping(channelId: String, threadRootId: String? = nil, label: String? = nil) async throws {
+        struct Body: Encodable {
+            let threadRootId: String?
+            let label: String?
+            enum CodingKeys: String, CodingKey {
+                case threadRootId = "thread_root_id"
+                case label
+            }
+        }
         struct Ignored: Decodable {}
-        let _: Ignored = try await request(method: "POST", path: "/v1/channels/\(channelId)/typing", body: Empty())
+        let cleanRoot = threadRootId?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanLabel = label?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let body = Body(
+            threadRootId: (cleanRoot?.isEmpty == false) ? cleanRoot : nil,
+            label: (cleanLabel?.isEmpty == false) ? cleanLabel : nil
+        )
+        let _: Ignored = try await request(method: "POST", path: "/v1/channels/\(channelId)/typing", body: body)
     }
 
     // MARK: - Global Threads, Activity & Later Bookmarks

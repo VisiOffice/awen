@@ -104,10 +104,21 @@ struct AgentDraftCardView: View {
     @State private var editedBody = ""
     @State private var busyAction: BusyAction?
     @State private var actionError: String?
+    @State private var nowUnix: Int64 = Int64(Date().timeIntervalSince1970)
 
     private enum BusyAction {
         case send
         case discard
+    }
+
+    private var sendingTimedOut: Bool {
+        draft.isSendingTimedOut(nowUnix: nowUnix)
+    }
+
+    private var cardBorderColor: Color {
+        if draft.isFailed { return .red.opacity(0.6) }
+        if draft.isSending { return sendingTimedOut ? .orange.opacity(0.65) : .cyan.opacity(0.55) }
+        return .orange.opacity(0.45)
     }
 
     private var agent: Actor? {
@@ -149,12 +160,32 @@ struct AgentDraftCardView: View {
 
                         AgentAIBadge()
 
-                        Text("Draft")
+                        if draft.isSending {
+                            HStack(spacing: 4) {
+                                ProgressView()
+                                    .controlSize(.mini)
+                                Text("Sending…")
+                            }
                             .font(.caption2.weight(.semibold))
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2)
-                            .background(Color.orange.opacity(0.18), in: Capsule())
-                            .foregroundStyle(.orange)
+                            .background(Color.cyan.opacity(0.18), in: Capsule())
+                            .foregroundStyle(.cyan)
+                        } else if draft.isFailed {
+                            Text("Failed")
+                                .font(.caption2.weight(.semibold))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Color.red.opacity(0.18), in: Capsule())
+                                .foregroundStyle(.red)
+                        } else {
+                            Text("Draft")
+                                .font(.caption2.weight(.semibold))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Color.orange.opacity(0.18), in: Capsule())
+                                .foregroundStyle(.orange)
+                        }
 
                         Spacer(minLength: 4)
 
@@ -166,9 +197,9 @@ struct AgentDraftCardView: View {
                     }
 
                     HStack(spacing: 8) {
-                        Text("Pending approval")
+                        Text(draft.isSending ? "Waiting for delivery confirmation" : (draft.isFailed ? "Delivery failed" : "Pending approval"))
                             .font(.caption2)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(draft.isFailed ? .red : .secondary)
 
                         if showThreadLink, let rootId = draft.normalizedThreadRootId, let onOpenThread {
                             Button {
@@ -190,7 +221,29 @@ struct AgentDraftCardView: View {
                     .foregroundStyle(.red)
             }
 
-            if isEditing {
+            if draft.isSending && sendingTimedOut {
+                HStack(spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.caption)
+                    Text("Still waiting for delivery confirmation — do not retry blindly.")
+                        .font(.caption)
+                }
+                .foregroundStyle(.orange)
+                .padding(8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }
+
+            if draft.isFailed {
+                Text(draft.deliveryError ?? "External delivery failed.")
+                    .font(.caption)
+                    .foregroundStyle(.red)
+                    .padding(8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.red.opacity(0.12), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }
+
+            if draft.isPending && isEditing {
                 VStack(alignment: .leading, spacing: 8) {
                     TextField("Edit draft message…", text: $editedBody, axis: .vertical)
                         .lineLimit(3 ... 10)
@@ -241,7 +294,57 @@ struct AgentDraftCardView: View {
                     .foregroundStyle(.primary)
                     .textSelection(.enabled)
 
-                if store.canResolveDrafts {
+                if store.canResolveDrafts && draft.isSending {
+                    HStack(spacing: 8) {
+                        Button {} label: {
+                            HStack(spacing: 4) {
+                                ProgressView()
+                                    .controlSize(.small)
+                                Text("Sending…")
+                                    .font(.caption.weight(.semibold))
+                                    .lineLimit(1)
+                            }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(Color("AccentColor"))
+                        .controlSize(.small)
+                        .disabled(true)
+
+                        Button {} label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "pencil")
+                                Text("Edit")
+                            }
+                            .font(.caption.weight(.medium))
+                            .lineLimit(1)
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(.primary)
+                        .controlSize(.small)
+                        .disabled(true)
+                    }
+                } else if store.canResolveDrafts && draft.isFailed {
+                    HStack(spacing: 8) {
+                        Button(role: .destructive) {
+                            Task { await performDiscard() }
+                        } label: {
+                            if busyAction == .discard {
+                                ProgressView()
+                                    .controlSize(.small)
+                            } else {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "trash")
+                                    Text("Dismiss")
+                                }
+                                .font(.caption.weight(.medium))
+                                .lineLimit(1)
+                            }
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(busyAction != nil)
+                    }
+                } else if store.canResolveDrafts && draft.isPending {
                     HStack(spacing: 8) {
                         Button {
                             Task { await performSend(editedBody: nil) }
@@ -308,14 +411,27 @@ struct AgentDraftCardView: View {
         .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(Color.orange.opacity(0.45), lineWidth: 1)
+                .strokeBorder(cardBorderColor, lineWidth: 1)
         )
         .onAppear {
             editedBody = draft.body
+            nowUnix = Int64(Date().timeIntervalSince1970)
         }
         .onChange(of: draft.body) { _, newBody in
             if !isEditing {
                 editedBody = newBody
+            }
+        }
+        .onChange(of: draft.state) { _, newState in
+            if newState != "pending" {
+                isEditing = false
+            }
+        }
+        .task(id: draft.state) {
+            guard draft.isSending else { return }
+            while !Task.isCancelled && draft.isSending {
+                nowUnix = Int64(Date().timeIntervalSince1970)
+                try? await Task.sleep(for: .seconds(5))
             }
         }
     }

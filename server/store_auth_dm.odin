@@ -507,7 +507,7 @@ ensure_org_member_locked :: proc(
 				)
 			}
 			if act.status != prev_status || act.display_name != prev_name {
-				evt := append_event_locked(s, ws_id, "", act.id, "actor.updated", act)
+				evt := append_event_locked(s, ws_id, "", act.id, "actor.updated", hydrate_actor_locked(s, act))
 				if events != nil {
 					append(events, evt)
 				}
@@ -550,7 +550,7 @@ ensure_org_member_locked :: proc(
 				{act.id, act.workspace_id, act.user_id, act.handle, act.display_name, fmt.tprintf("%d", now)},
 			)
 		}
-		evt := append_event_locked(s, ws_id, "", act.id, "actor.updated", act)
+		evt := append_event_locked(s, ws_id, "", act.id, "actor.updated", hydrate_actor_locked(s, act))
 		if events != nil {
 			append(events, evt)
 		}
@@ -822,7 +822,7 @@ store_get_workspace_member :: proc(s: ^Store, workspace_id, user_id: string) -> 
 		return {}, {}, {}, false
 	}
 	w.role = found.role
-	return found, a, w, true
+	return found, hydrate_actor_locked(s, a), w, true
 }
 
 store_touch_workspace_verified :: proc(s: ^Store, workspace_id, user_id, role: string) {

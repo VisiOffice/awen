@@ -410,6 +410,7 @@ api_post_message :: proc(
 	thread_root_id := "",
 	attachment_ids: []string = nil,
 	also_send_to_channel := false,
+	internal := false,
 	allocator := context.allocator,
 ) -> (
 	msg: protocol.Message,
@@ -419,6 +420,7 @@ api_post_message :: proc(
 		body:                 string   `json:"body"`,
 		thread_root_id:       string   `json:"thread_root_id"`,
 		also_send_to_channel: bool     `json:"also_send_to_channel"`,
+		internal:             bool     `json:"internal,omitempty"`,
 		client_nonce:         string   `json:"client_nonce"`,
 		attachment_ids:       []string `json:"attachment_ids,omitempty"`,
 	}
@@ -427,7 +429,8 @@ api_post_message :: proc(
 		Body{
 			body                 = body,
 			thread_root_id       = thread_root_id,
-			also_send_to_channel = also_send_to_channel,
+			also_send_to_channel = false if internal else also_send_to_channel,
+			internal             = internal,
 			client_nonce         = nonce,
 			attachment_ids       = attachment_ids,
 		},
@@ -442,6 +445,23 @@ api_post_message :: proc(
 		return {}, "failed to decode posted message"
 	}
 	return msg, ""
+}
+
+api_send_typing :: proc(c: ^API_Client, channel_id: string, thread_root_id := "", label := "") -> string {
+	Body :: struct {
+		thread_root_id: string `json:"thread_root_id,omitempty"`,
+		label:          string `json:"label,omitempty"`,
+	}
+	payload, _ := json.marshal(
+		Body{thread_root_id = thread_root_id, label = label},
+		allocator = context.temp_allocator,
+	)
+	url := fmt.tprintf("%s/v1/channels/%s/typing", c.base_url, channel_id)
+	resp := httpclient.post(url, string(payload), api_headers(c, has_body = true), 10, context.temp_allocator)
+	if resp.err != "" || resp.status != 200 {
+		return api_error_message(resp, context.temp_allocator)
+	}
+	return ""
 }
 
 api_add_reaction :: proc(c: ^API_Client, message_id, emoji: string) -> string {

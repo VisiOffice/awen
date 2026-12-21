@@ -752,6 +752,7 @@ build_right_panel :: proc(app: ^Desktop_App, c: ^Builder_Cursor, x, y, w, h: f32
 		}
 
 		// Show parent root message context card at top of Thread panel.
+		sync_external_thread_root_state(app, root_id)
 		root_msg: protocol.Message
 		found_root := false
 		if msgs, ok := app.client_state.messages_by_channel[cid]; ok {
@@ -762,6 +763,10 @@ build_right_panel :: proc(app: ^Desktop_App, c: ^Builder_Cursor, x, y, w, h: f32
 					break
 				}
 			}
+		}
+		ext_meta, is_ext_thread := root_msg.external_thread.?
+		if !is_ext_thread {
+			app.ext_ui.thread_internal_mode = false
 		}
 		reply_count := 0
 		if tlist, ok := app.client_state.thread_messages_by_root[root_id]; ok {
@@ -775,16 +780,20 @@ build_right_panel :: proc(app: ^Desktop_App, c: ^Builder_Cursor, x, y, w, h: f32
 			rm := sdlhost.measure_text(rplain, 13, max_width = w - 52)
 			rlines := max(math.ceil(rm.height / 16.0), 1)
 			rvis_h := clamp(max(math.ceil(rm.height) + 6, rlines * 19 + 4), 22, 120)
-			rcard_h := 30 + rvis_h + 12
+			ext_badge_row_h: f32 = 24 if is_ext_thread else 0
+			rcard_h := 30 + ext_badge_row_h + rvis_h + 12
 			add_rect(app, c, ID_THREAD_ROOT_CARD, "thread.root_card", {x + 14, cur_y, w - 28, rcard_h}, t.bg_card, t.border, 1, 9)
 			rauth_s := fmt.bprintf(app.thread_root_auth[:], "%s", rauth)
 			rbody_s := fmt.bprintf(app.thread_root_body[:], "%s", rplain)
 			add_label(app, c, ID_THREAD_ROOT_AUTH, "thread.root_author", rauth_s, {x + 26, cur_y + 7, w - 52, 21}, {
 				box = .None, color = t.accent_hover, font_size = 12, align = .Left, valign = .Middle, inset = 0,
 			})
+			if is_ext_thread {
+				build_thread_root_external_badge(app, c, ext_meta, x + 26, cur_y + 29, w - 52)
+			}
 			// Wrapped/selectable labels apply 16pt horizontal + 12pt vertical field padding;
-			// offset bounds by (-16, -12, +32, +24) so text aligns flush at (x+26, cur_y+30).
-			add_label(app, c, ID_THREAD_ROOT_BODY, "thread.root_body", rbody_s, {x + 10, cur_y + 18, w - 20, rvis_h + 24}, {
+			// offset bounds by (-16, -12, +32, +24) so text aligns flush at (x+26, cur_y+30+ext_badge_row_h).
+			add_label(app, c, ID_THREAD_ROOT_BODY, "thread.root_body", rbody_s, {x + 10, cur_y + 18 + ext_badge_row_h, w - 20, rvis_h + 24}, {
 				box = .None, color = t.text_primary, font_size = 13, align = .Left, valign = .Top, inset = 0,
 			}, rich = true)
 			if c.sel_n < MAX_SELECTABLE {
@@ -804,13 +813,15 @@ build_right_panel :: proc(app: ^Desktop_App, c: ^Builder_Cursor, x, y, w, h: f32
 			cur_y += 24
 		}
 
-		th_lay := compute_thread_composer_layout(app, w)
+		th_lay := compute_thread_composer_layout(app, w, is_ext_thread)
 		comp_y := y + h - th_lay.total_h
-		// #59 Agents: reserve room for thread-scoped live agent status above thread composer.
+		ext_banner_h: f32 = EXT_BANNER_H if is_ext_thread else 0
+		// #59 Agents + #113 Thread Typing: reserve room for thread-scoped live agent status and typing indicator above thread composer.
+		now_ts := protocol.now_unix()
 		th_status_txt := ""
+		th_typing_txt := ""
 		if cid != "" && root_id != "" {
 			if stlist, has_st := app.client_state.agent_statuses_by_channel[cid]; has_st && len(stlist) > 0 {
-				now_ts := protocol.now_unix()
 				th_active := make([dynamic]protocol.Agent_Status, 0, len(stlist), context.temp_allocator)
 				for ast in stlist {
 					if ast.thread_root_id == root_id && ast.state != "" && ast.state != "idle" &&
@@ -822,9 +833,39 @@ build_right_panel :: proc(app: ^Desktop_App, c: ^Builder_Cursor, x, y, w, h: f32
 					th_status_txt = format_agent_statuses_line(app.agents.thread_status_buf[:], th_active[:], app.client_state.actors[:], name_mode)
 				}
 			}
+			if tlist, has_ty := app.client_state.typing_by_thread[root_id]; has_ty && len(tlist) > 0 {
+				me_id := app.client_state.me.id if app.client_state.has_me else ""
+				tnames := make([dynamic]string, 0, len(tlist), context.temp_allocator)
+				for entry in tlist {
+					if entry.expires_at <= now_ts || (me_id != "" && entry.actor_id == me_id) {
+						continue
+					}
+					tname := entry.label
+					if tname == "" {
+						tname = entry.actor_id
+						for a in app.client_state.actors {
+							if a.id == entry.actor_id {
+								tname = format_actor_label_for_prefs(name_mode, a.display_name, a.handle, context.temp_allocator)
+								break
+							}
+						}
+					}
+					append(&tnames, tname)
+				}
+				if len(tnames) == 1 {
+					th_typing_txt = fmt.bprintf(app.thread_typing_buf[:], "%s is typing...", tnames[0])
+				} else if len(tnames) == 2 {
+					th_typing_txt = fmt.bprintf(app.thread_typing_buf[:], "%s, %s are typing...", tnames[0], tnames[1])
+				} else if len(tnames) == 3 {
+					th_typing_txt = fmt.bprintf(app.thread_typing_buf[:], "%s, %s, %s are typing...", tnames[0], tnames[1], tnames[2])
+				} else if len(tnames) > 3 {
+					th_typing_txt = fmt.bprintf(app.thread_typing_buf[:], "%s, %s and %d others are typing...", tnames[0], tnames[1], len(tnames) - 2)
+				}
+			}
 		}
-		th_status_h: f32 = len(th_status_txt) > 0 ? 22 : 0
-		th_list_limit_y := comp_y - th_status_h - 10
+		th_status_rows := (1 if len(th_status_txt) > 0 else 0) + (1 if len(th_typing_txt) > 0 else 0)
+		th_status_h: f32 = f32(th_status_rows) * 20 + (2 if th_status_rows > 0 else 0)
+		th_list_limit_y := comp_y - ext_banner_h - th_status_h - 10
 		if tlist, ok := app.client_state.thread_messages_by_root[root_id]; ok {
 			for m in tlist {
 				if app.right_item_count >= MAX_RIGHT_ITEMS {
@@ -837,6 +878,7 @@ build_right_panel :: proc(app: ^Desktop_App, c: ^Builder_Cursor, x, y, w, h: f32
 				}
 				ai_tag := "  [AI]" if actor_is_agent[m.author_id] else ""
 				appr_s := format_message_approval_suffix(m.approval, app.client_state.actors[:], name_mode, context.temp_allocator)
+				note_tag := "  ·  🔒 Internal note — not sent to visitor" if m.internal else ""
 				plain := strip_markdown_for_measure(m.body, context.temp_allocator)
 				rm := sdlhost.measure_text(plain, 13, max_width = w - 48)
 				rlines := max(math.ceil(rm.height / 16.0), 1)
@@ -845,11 +887,25 @@ build_right_panel :: proc(app: ^Desktop_App, c: ^Builder_Cursor, x, y, w, h: f32
 				if cur_y + ch_h > th_list_limit_y {
 					break
 				}
-				sub_s := fmt.bprintf(app.right_item_subs[idx][:], "%s%s%s", aname, ai_tag, appr_s)
+				sub_s := fmt.bprintf(app.right_item_subs[idx][:], "%s%s%s%s", aname, ai_tag, appr_s, note_tag)
 				lbl_s := fmt.bprintf(app.right_item_labels[idx][:], "%s", plain)
-				add_rect(app, c, ID_RIGHT_CARD_BASE + dagda.Object_Id(idx), "thread.reply_card", {x + 14, cur_y, w - 28, ch_h}, t.bg_surface, t.border_subtle, 1, 8)
+				card_bg := t.bg_surface
+				card_border := t.border_subtle
+				sub_col := t.text_secondary
+				if m.internal {
+					nbg, nborder, nstripe, nfg := internal_note_colors(t)
+					card_bg = nbg
+					card_border = nborder
+					sub_col = nfg
+					add_rect(app, c, ID_RIGHT_CARD_BASE + dagda.Object_Id(idx), "thread.reply_card", {x + 14, cur_y, w - 28, ch_h}, card_bg, card_border, 1, 8)
+					if idx < 30 {
+						add_rect(app, c, ID_EXT_NOTE_STRIPE_BASE + dagda.Object_Id(idx), "thread.internal_stripe", {x + 14, cur_y + 3, 3, max(ch_h - 6, 16)}, nstripe, radius = 2)
+					}
+				} else {
+					add_rect(app, c, ID_RIGHT_CARD_BASE + dagda.Object_Id(idx), "thread.reply_card", {x + 14, cur_y, w - 28, ch_h}, card_bg, card_border, 1, 8)
+				}
 				add_label(app, c, ID_RIGHT_SUB_BASE + dagda.Object_Id(idx), "thread.reply_author", sub_s, {x + 24, cur_y + 6, w - 48, 21}, {
-					box = .None, color = t.text_secondary, font_size = 12, align = .Left, valign = .Middle, inset = 0,
+					box = .None, color = sub_col, font_size = 12, align = .Left, valign = .Middle, inset = 0,
 				})
 				rep_id := ID_RIGHT_ITEM_BASE + dagda.Object_Id(idx)
 				add_label(app, c, rep_id, "thread.reply", lbl_s, {x + 8, cur_y + 17, w - 16, vis_bh + 24}, {
@@ -869,22 +925,34 @@ build_right_panel :: proc(app: ^Desktop_App, c: ^Builder_Cursor, x, y, w, h: f32
 		}
 		th_cid_clone := strings.clone(cid, context.temp_allocator)
 		th_root_clone := strings.clone(root_id, context.temp_allocator)
+		ext_meta_copy := ext_meta
 		sync.mutex_unlock(&app.client_state.mu)
 
 		// #59 Agents: thread-scoped draft/suggestion cards (if space permits) + live agent status indicator.
 		if th_cid_clone != "" && th_root_clone != "" && cur_y + 92 <= th_list_limit_y {
 			_ = build_channel_agent_cards(app, c, th_cid_clone, x, cur_y, w, th_list_limit_y - cur_y, thread_filter = th_root_clone, only_thread = true)
 		}
-		if len(th_status_txt) > 0 {
-			sy := comp_y - th_status_h
-			add_rect(app, c, ID_THREAD_AGENT_STATUS_DOT, "thread.agent_status_dot", {x + 16, sy + 7, 7, 7}, t.accent_hover, radius = 4)
-			add_label(app, c, ID_THREAD_AGENT_STATUS_LBL, "thread.agent_status", th_status_txt, {x + 28, sy + 1, w - 44, 19}, {
-				box = .None, color = t.accent_hover, font_size = 11, align = .Left, valign = .Middle, inset = 0,
-			})
+		if th_status_rows > 0 {
+			sy := comp_y - ext_banner_h - th_status_h
+			if len(th_status_txt) > 0 {
+				add_rect(app, c, ID_THREAD_AGENT_STATUS_DOT, "thread.agent_status_dot", {x + 16, sy + 7, 7, 7}, t.accent_hover, radius = 4)
+				add_label(app, c, ID_THREAD_AGENT_STATUS_LBL, "thread.agent_status", th_status_txt, {x + 28, sy + 1, w - 44, 19}, {
+					box = .None, color = t.accent_hover, font_size = 11, align = .Left, valign = .Middle, inset = 0,
+				})
+				sy += 20
+			}
+			if len(th_typing_txt) > 0 {
+				add_label(app, c, ID_THREAD_TYPING_LABEL, "thread.typing", th_typing_txt, {x + 16, sy + 1, w - 32, 19}, {
+					box = .None, color = t.text_muted, font_size = 11, align = .Left, valign = .Middle, inset = 0,
+				})
+			}
+		}
+		if is_ext_thread {
+			build_thread_external_banner(app, c, ext_meta_copy, app.ext_ui.thread_internal_mode, x, comp_y - ext_banner_h + 2, w)
 		}
 
-		// P2 Polish: Unified Rounded Thread Reply Composer Card matching #40.
-		build_unified_thread_composer(app, c, tip_n, x, comp_y, w, ch_name, ch_kind)
+		// P2 Polish: Unified Rounded Thread Reply Composer Card matching #40 (+ #114 Reply/Internal note toggle).
+		build_unified_thread_composer(app, c, tip_n, x, comp_y, w, ch_name, ch_kind, is_ext_thread, ext_meta_copy)
 		return
 	}
 
@@ -1150,7 +1218,7 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 	my_id := ""
 	if has_active {
 		now_ts := protocol.now_unix()
-		typer_ids := client.state_active_typers(&app.client_state, active_ch.id, now_ts, context.temp_allocator)
+		typers := client.state_active_channel_typers(&app.client_state, active_ch.id, now_ts, context.temp_allocator)
 		// #59 Agents: active channel-level agent statuses ("Scout is searching…")
 		active_ag_statuses := client.state_active_agent_statuses(&app.client_state, active_ch.id, "", true, now_ts, context.temp_allocator)
 		sync.mutex_lock(&app.client_state.mu)
@@ -1162,14 +1230,17 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 		if len(active_ag_statuses) > 0 {
 			agent_status_txt = format_agent_statuses_line(app.agents.status_buf[:], active_ag_statuses, app.client_state.actors[:], name_mode)
 		}
-		if len(typer_ids) > 0 {
-			names := make([dynamic]string, 0, len(typer_ids), context.temp_allocator)
-			for tid in typer_ids {
-				tname := tid
-				for a in app.client_state.actors {
-					if a.id == tid {
-						tname = format_actor_label_for_prefs(name_mode, a.display_name, a.handle, context.temp_allocator)
-						break
+		if len(typers) > 0 {
+			names := make([dynamic]string, 0, len(typers), context.temp_allocator)
+			for typer in typers {
+				tname := typer.label
+				if tname == "" {
+					tname = typer.actor_id
+					for a in app.client_state.actors {
+						if a.id == typer.actor_id {
+							tname = format_actor_label_for_prefs(name_mode, a.display_name, a.handle, context.temp_allocator)
+							break
+						}
 					}
 				}
 				append(&names, tname)
@@ -1630,6 +1701,10 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 						add_svg_icon(app, &c, saved_icon_id, "message.saved_icon", IMG_ICON_LATER, {saved_ic_x, msg_y + 13, 12, 12}, saved_tint)
 						append_scroll_child(app, &child_n, saved_icon_id)
 					}
+				}
+				if ext_meta, has_ext := item.msg.external_thread.?; has_ext {
+					ext_bx := meta_x + meta_text_w + (f32(24) if item.is_saved else f32(8))
+					build_timeline_external_badge(app, &c, &child_n, i, ext_meta, ext_bx, msg_y + 11, header_right)
 				}
 			}
 

@@ -1335,3 +1335,90 @@ test_actor_updated_carries_profile_picture :: proc(t: ^testing.T) {
 	testing.expect_value(t, st.me.avatar_url, "")
 	testing.expect_value(t, st.actors[0].avatar_url, "")
 }
+
+@(test)
+test_state_thread_scoped_typing_and_labels :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	st: Client_State
+	state_init(&st)
+	defer state_destroy(&st)
+
+	st.me = protocol.Actor{id = "a_me", handle = "ryan", display_name = "Ryan"}
+	st.has_me = true
+
+	now := protocol.now_unix()
+
+	// Thread-scoped typing with agent label must NOT pollute channel-level typing.
+	state_apply_ws_frame(&st, `{"op":"ephemeral","type":"typing","channel_id":"ch_1","thread_root_id":"msg_root","actor_id":"agt_comms","label":"Visitor","ts":101}`)
+	ch_typers := state_active_channel_typers(&st, "ch_1", now)
+	testing.expect_value(t, len(ch_typers), 0)
+
+	th_typers := state_active_thread_typers(&st, "msg_root", now)
+	testing.expect_value(t, len(th_typers), 1)
+	testing.expect_value(t, th_typers[0].actor_id, "agt_comms")
+	testing.expect_value(t, th_typers[0].label, "Visitor")
+
+	// Channel-level typing stays isolated from thread-scoped typing.
+	state_apply_ws_frame(&st, `{"op":"ephemeral","type":"typing","channel_id":"ch_1","actor_id":"a_alice","ts":102}`)
+	ch_typers = state_active_channel_typers(&st, "ch_1", now)
+	testing.expect_value(t, len(ch_typers), 1)
+	testing.expect_value(t, ch_typers[0].actor_id, "a_alice")
+	testing.expect_value(t, ch_typers[0].label, "")
+
+	th_typers = state_active_thread_typers(&st, "msg_root", now)
+	testing.expect_value(t, len(th_typers), 1)
+	testing.expect_value(t, th_typers[0].actor_id, "agt_comms")
+
+	// Updating label for same actor in same thread replaces label without duplicating entry.
+	state_apply_ws_frame(&st, `{"op":"ephemeral","type":"typing","channel_id":"ch_1","thread_root_id":"msg_root","actor_id":"agt_comms","label":"Customer Jane","ts":103}`)
+	th_typers = state_active_thread_typers(&st, "msg_root", now)
+	testing.expect_value(t, len(th_typers), 1)
+	testing.expect_value(t, th_typers[0].label, "Customer Jane")
+
+	// Posting a thread reply clears only that thread's typing entry, keeping channel typing intact.
+	state_apply_ws_frame(&st, `{"op":"event","event":{"seq":10,"id":"ev10","workspace_id":"ws1","channel_id":"ch_1","actor_id":"agt_comms","type":"message.created","payload_json":"{\"id\":\"m_rep\",\"seq\":10,\"workspace_id\":\"ws1\",\"channel_id\":\"ch_1\",\"thread_root_id\":\"msg_root\",\"author_id\":\"agt_comms\",\"body\":\"Hello from visitor\"}","created_at":104}}`)
+	th_typers = state_active_thread_typers(&st, "msg_root", now)
+	testing.expect_value(t, len(th_typers), 0)
+	ch_typers = state_active_channel_typers(&st, "ch_1", now)
+	testing.expect_value(t, len(ch_typers), 1)
+
+	// Expiry prunes thread typing entries too.
+	state_apply_ws_frame(&st, `{"op":"ephemeral","type":"typing","channel_id":"ch_1","thread_root_id":"msg_root_2","actor_id":"a_bob","ts":105}`)
+	testing.expect(t, !state_prune_expired_typers(&st, now))
+	testing.expect(t, state_prune_expired_typers(&st, now + TYPING_TTL_SECONDS + 2))
+	testing.expect_value(t, len(state_active_thread_typers(&st, "msg_root_2", now + TYPING_TTL_SECONDS + 2)), 0)
+}
+
+@(test)
+test_external_thread_and_internal_note_ws_state :: proc(t: ^testing.T) {
+	st: Client_State
+	state_init(&st)
+	defer state_destroy(&st)
+	st.has_me = true
+	st.me = protocol.Actor{id = "a_me", workspace_id = "ws1", kind = "human", handle = "me", display_name = "Me"}
+	st.active_channel_id = "ch_ext"
+
+	// 1. External thread root created via WS
+	state_apply_ws_frame(&st, `{"op":"event","event":{"seq":1,"id":"e1","workspace_id":"ws1","channel_id":"ch_ext","actor_id":"a_bridge","type":"message.created","payload_json":"{\"id\":\"m_ext\",\"seq\":1,\"workspace_id\":\"ws1\",\"channel_id\":\"ch_ext\",\"author_id\":\"a_bridge\",\"body\":\"Visitor ping\",\"external_thread\":{\"app\":\"chat\",\"channel\":\"web\",\"label\":\"Chat visitor\",\"state\":\"waiting\",\"url\":\"https://chat.example/1\"}}","created_at":10}}`)
+	msgs := st.messages_by_channel["ch_ext"]
+	testing.expect_value(t, len(msgs), 1)
+	ext1, has_ext1 := msgs[0].external_thread.?
+	testing.expect(t, has_ext1)
+	testing.expect_value(t, ext1.state, "waiting")
+	testing.expect_value(t, ext1.label, "Chat visitor")
+
+	// 2. External thread state updated via message.updated
+	state_apply_ws_frame(&st, `{"op":"event","event":{"seq":2,"id":"e2","workspace_id":"ws1","channel_id":"ch_ext","actor_id":"a_bridge","type":"message.updated","payload_json":"{\"id\":\"m_ext\",\"seq\":1,\"workspace_id\":\"ws1\",\"channel_id\":\"ch_ext\",\"author_id\":\"a_bridge\",\"body\":\"Visitor ping\",\"external_thread\":{\"app\":\"chat\",\"channel\":\"web\",\"label\":\"Chat visitor\",\"state\":\"resolved\",\"url\":\"https://chat.example/1\"}}","created_at":11}}`)
+	msgs2 := st.messages_by_channel["ch_ext"]
+	ext2, has_ext2 := msgs2[0].external_thread.?
+	testing.expect(t, has_ext2)
+	testing.expect_value(t, ext2.state, "resolved")
+
+	// 3. Internal note reply arrives in thread
+	state_apply_ws_frame(&st, `{"op":"event","event":{"seq":3,"id":"e3","workspace_id":"ws1","channel_id":"ch_ext","actor_id":"a_me","type":"message.created","payload_json":"{\"id\":\"m_note\",\"seq\":3,\"workspace_id\":\"ws1\",\"channel_id\":\"ch_ext\",\"thread_root_id\":\"m_ext\",\"author_id\":\"a_me\",\"body\":\"Private check\",\"internal\":true}","created_at":12}}`)
+	tmsgs := st.thread_messages_by_root["m_ext"]
+	testing.expect_value(t, len(tmsgs), 1)
+	testing.expect_value(t, tmsgs[0].internal, true)
+	testing.expect_value(t, len(st.messages_by_channel["ch_ext"]), 1)
+}

@@ -27,6 +27,7 @@ import app.visioffice.awen.ui.theme.AwenAccent
 import app.visioffice.awen.ui.theme.AwenAgentCyan
 import app.visioffice.awen.ui.theme.AwenBgSurface
 import app.visioffice.awen.ui.theme.AwenGreen
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 val AwenAmber = Color(0xFFF59E0B)
@@ -171,9 +172,10 @@ fun ChannelActivityStatusBar(
     agentStatuses: List<AgentStatus>,
     actorsById: Map<String, Actor>,
     modifier: Modifier = Modifier,
+    typingLabelOverrides: Map<String, String> = emptyMap(),
 ) {
-    val typingLine = remember(typingActorIds, actorsById) {
-        formatTypingLine(typingActorIds, actorsById)
+    val typingLine = remember(typingActorIds, actorsById, typingLabelOverrides) {
+        formatTypingLine(typingActorIds, actorsById, typingLabelOverrides)
     }
     if (typingLine.isEmpty() && agentStatuses.isEmpty()) return
 
@@ -236,7 +238,20 @@ fun AgentDraftCard(
     var editedBody by remember(draft.id, draft.body) { mutableStateOf(draft.body) }
     var busyAction by remember(draft.id) { mutableStateOf<String?>(null) }
     var actionError by remember(draft.id) { mutableStateOf<String?>(null) }
+    var nowUnix by remember(draft.id) { mutableLongStateOf(System.currentTimeMillis() / 1000L) }
     val displayName = agent?.displayName ?: draft.agentActorId
+
+    val sendingTimedOut = draft.isSendingTimedOut(nowUnix)
+
+    LaunchedEffect(draft.state) {
+        if (!draft.isPending) {
+            isEditing = false
+        }
+        while (draft.isSending) {
+            nowUnix = System.currentTimeMillis() / 1000L
+            delay(5_000L)
+        }
+    }
 
     fun handleDraftError(err: Throwable) {
         if (err is AwenApiException) {
@@ -257,11 +272,22 @@ fun AgentDraftCard(
         actionError = err.message ?: "Action failed"
     }
 
+    val borderColor = when {
+        draft.isFailed -> MaterialTheme.colorScheme.error.copy(alpha = 0.6f)
+        draft.isSending -> if (sendingTimedOut) AwenAmber.copy(alpha = 0.65f) else AwenAccent.copy(alpha = 0.55f)
+        else -> AwenAmber.copy(alpha = 0.42f)
+    }
+    val surfaceColor = when {
+        draft.isFailed -> MaterialTheme.colorScheme.error.copy(alpha = 0.08f)
+        draft.isSending -> AwenAccent.copy(alpha = 0.08f)
+        else -> AwenAmber.copy(alpha = 0.08f)
+    }
+
     Surface(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(12.dp),
-        color = AwenAmber.copy(alpha = 0.08f),
-        border = BorderStroke(1.dp, AwenAmber.copy(alpha = 0.42f)),
+        color = surfaceColor,
+        border = BorderStroke(1.dp, borderColor),
     ) {
         Column(
             modifier = Modifier.padding(12.dp),
@@ -302,15 +328,51 @@ fun AgentDraftCard(
                                 },
                         )
                         AgentAIBadge()
-                        Text(
-                            text = "Draft",
-                            fontSize = 9.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = AwenAmber,
-                            modifier = Modifier
-                                .background(AwenAmber.copy(alpha = 0.18f), CircleShape)
-                                .padding(horizontal = 6.dp, vertical = 1.5.dp),
-                        )
+                        when {
+                            draft.isSending -> {
+                                Row(
+                                    modifier = Modifier
+                                        .background(AwenAccent.copy(alpha = 0.18f), CircleShape)
+                                        .padding(horizontal = 6.dp, vertical = 1.5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(9.dp),
+                                        strokeWidth = 1.5.dp,
+                                        color = AwenAccent,
+                                    )
+                                    Text(
+                                        text = "Sending…",
+                                        fontSize = 9.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = AwenAccent,
+                                    )
+                                }
+                            }
+                            draft.isFailed -> {
+                                Text(
+                                    text = "Failed",
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier
+                                        .background(MaterialTheme.colorScheme.error.copy(alpha = 0.16f), CircleShape)
+                                        .padding(horizontal = 6.dp, vertical = 1.5.dp),
+                                )
+                            }
+                            else -> {
+                                Text(
+                                    text = "Draft",
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = AwenAmber,
+                                    modifier = Modifier
+                                        .background(AwenAmber.copy(alpha = 0.18f), CircleShape)
+                                        .padding(horizontal = 6.dp, vertical = 1.5.dp),
+                                )
+                            }
+                        }
                         if (draft.createdAt > 0L) {
                             Text(
                                 text = formatShortTime(draft.createdAt),
@@ -324,9 +386,17 @@ fun AgentDraftCard(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Text(
-                            text = "Pending approval",
+                            text = when {
+                                draft.isSending -> "Waiting for delivery confirmation"
+                                draft.isFailed -> "Delivery failed"
+                                else -> "Pending approval"
+                            },
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
+                            color = if (draft.isFailed) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                            },
                         )
                         val rootId = draft.normalizedThreadRootId
                         if (showThreadLink && rootId != null && onOpenThread != null) {
@@ -364,7 +434,42 @@ fun AgentDraftCard(
                 )
             }
 
-            if (isEditing) {
+            if (draft.isSending && sendingTimedOut) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(AwenAmber.copy(alpha = 0.14f), RoundedCornerShape(8.dp))
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        Icons.Default.Warning,
+                        contentDescription = null,
+                        tint = AwenAmber,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Text(
+                        text = "Still waiting for delivery confirmation — do not retry blindly.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = AwenAmber,
+                    )
+                }
+            }
+
+            if (draft.isFailed) {
+                Text(
+                    text = draft.deliveryError?.takeIf { it.isNotBlank() } ?: "External delivery failed.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.error.copy(alpha = 0.12f), RoundedCornerShape(8.dp))
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                )
+            }
+
+            if (draft.isPending && isEditing) {
                 OutlinedTextField(
                     value = editedBody,
                     onValueChange = { editedBody = it },
@@ -421,7 +526,53 @@ fun AgentDraftCard(
                     text = draft.body,
                     style = MaterialTheme.typography.bodyMedium,
                 )
-                if (canResolve) {
+                if (canResolve && draft.isSending) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            enabled = false,
+                            onClick = {},
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(13.dp), strokeWidth = 2.dp)
+                            Spacer(Modifier.width(6.dp))
+                            Text("Sending…", fontSize = 12.sp)
+                        }
+                        OutlinedButton(
+                            enabled = false,
+                            onClick = {},
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        ) {
+                            Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(14.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Edit", fontSize = 12.sp)
+                        }
+                    }
+                } else if (canResolve && draft.isFailed) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton(
+                            enabled = busyAction == null,
+                            onClick = {
+                                if (busyAction != null) return@TextButton
+                                busyAction = "discard"
+                                actionError = null
+                                scope.launch {
+                                    try {
+                                        onDiscardDraft().onFailure { handleDraftError(it) }
+                                    } finally {
+                                        busyAction = null
+                                    }
+                                }
+                            },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        ) {
+                            if (busyAction == "discard") {
+                                CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                            } else {
+                                Text("Dismiss", fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
+                            }
+                        }
+                    }
+                } else if (canResolve && draft.isPending) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(
                             enabled = busyAction == null,

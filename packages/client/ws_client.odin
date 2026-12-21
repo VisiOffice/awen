@@ -120,15 +120,25 @@ ws_client_subscribe :: proc(ws: ^WS_Client, channel_ids: []string) {
 	}
 }
 
-ws_client_send_typing :: proc(ws: ^WS_Client, channel_id: string) {
+ws_client_send_typing :: proc(ws: ^WS_Client, channel_id: string, thread_root_id := "", label := "") {
 	if channel_id == "" {
 		return
 	}
 	Typing_Msg :: struct {
-		op:         string `json:"op"`,
-		channel_id: string `json:"channel_id"`,
+		op:             string `json:"op"`,
+		channel_id:     string `json:"channel_id"`,
+		thread_root_id: string `json:"thread_root_id,omitempty"`,
+		label:          string `json:"label,omitempty"`,
 	}
-	if b, err := json.marshal(Typing_Msg{op = "typing", channel_id = channel_id}, allocator = context.temp_allocator); err == nil {
+	if b, err := json.marshal(
+		Typing_Msg{
+			op             = "typing",
+			channel_id     = channel_id,
+			thread_root_id = thread_root_id,
+			label          = label,
+		},
+		allocator = context.temp_allocator,
+	); err == nil {
 		sync.mutex_lock(&ws.mu)
 		if ws.status == .Connected {
 			append(&ws.outgoing_queue, strings.clone(string(b), ws.alloc))
