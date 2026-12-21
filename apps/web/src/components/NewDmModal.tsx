@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Bot, Check, Search, Users, X } from "lucide-react";
 import type { AwenApi } from "../lib/api";
 import type { Actor, Channel } from "../lib/types";
+import { ActorAvatar } from "./Avatar";
 
 interface NewDmModalProps {
   api: AwenApi;
@@ -250,13 +251,11 @@ export function NewDmModal({
                 >
                   <span className="dm-picker-row-left">
                     <span className="avatar-wrap">
-                      <span className={`avatar ${actor.kind === "agent" ? "agent" : ""}`}>
-                        {actor.kind === "agent" ? (
-                          <Bot size={13} />
-                        ) : (
-                          actor.display_name.slice(0, 1).toUpperCase()
-                        )}
-                      </span>
+                      <ActorAvatar
+                        name={actor.display_name}
+                        isAgent={actor.kind === "agent"}
+                        avatarUrl={actor.avatar_url}
+                      />
                       <span className={`presence-dot ${dotClass}`} title={dotTitle} />
                     </span>
                     <span className="dm-picker-meta">

@@ -370,8 +370,8 @@ build_sync_panel :: proc(
 			add_rect(app, c, ID_SYNC_TILE_BG_BASE + dagda.Object_Id(i), "sync.tile_bg", {tx, ty, tile_w, tile_h}, t.bg_card, border_col, border_w, 9)
 
 			av_col := avatar_color_for_name(pname)
-			add_rect(app, c, ID_SYNC_TILE_AV_BASE + dagda.Object_Id(i), "sync.tile_av", {tx + 8, ty + 11, 32, 32}, av_col, radius = 8)
-			init_s := sync_format_initials(u.tile_init[i][:], pname)
+			tile_photo := add_avatar_or_rect(app, c, ID_SYNC_TILE_AV_BASE + dagda.Object_Id(i), "sync.tile_av", {tx + 8, ty + 11, 32, 32}, av_col, 8, avatar_url_for(app, sync_participant_identity(p)))
+			init_s := "" if tile_photo else sync_format_initials(u.tile_init[i][:], pname)
 			add_label(app, c, ID_SYNC_TILE_INIT_BASE + dagda.Object_Id(i), "sync.tile_init", init_s, {tx + 8, ty + 11, 32, 32}, {
 				box = .None, color = {255, 255, 255, 255}, font_size = 12, align = .Center, valign = .Middle, inset = 0,
 			})

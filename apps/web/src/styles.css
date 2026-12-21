@@ -899,6 +899,62 @@ button {
   color: #7dd3fc;
 }
 
+.avatar.xl {
+  width: 64px;
+  height: 64px;
+  border-radius: 16px;
+  font-size: 22px;
+}
+
+/* Profile picture: fills the same box as the initials, no coloured ring around it. */
+.avatar.has-photo {
+  background: transparent;
+  border-color: transparent;
+  overflow: hidden;
+  padding: 0;
+}
+
+.avatar img {
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+  object-fit: cover;
+  display: block;
+}
+
+/* Change / remove photo, in the status popover */
+.profile-photo-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 2px 0 10px;
+  margin-bottom: 8px;
+  border-bottom: 1px solid var(--border);
+}
+
+.profile-photo-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.profile-photo-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.profile-photo-hint {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.profile-photo-error {
+  font-size: 11.5px;
+  color: #f87171;
+}
+
 .badge {
   display: inline-flex;
   align-items: center;

@@ -406,7 +406,9 @@ build_refined_sidebar :: proc(
 			}
 			peer_p := actor_presence_locked(app, peer)
 			dm_init := format_initials(app.sidebar_dm_init_bufs[slot][:], ch.name)
-			add_rect(app, c, ID_SIDEBAR_AV_BG_BASE + dagda.Object_Id(slot), "sidebar.dm_av", {side_x + 18, sy^ + 6, 20, 20}, avatar_color_for_name(ch.name), radius = 10)
+			if add_avatar_or_rect(app, c, ID_SIDEBAR_AV_BG_BASE + dagda.Object_Id(slot), "sidebar.dm_av", {side_x + 18, sy^ + 6, 20, 20}, avatar_color_for_name(ch.name), 10, avatar_url_for(app, peer)) {
+				dm_init = ""
+			}
 			add_label(app, c, ID_SIDEBAR_AV_TXT_BASE + dagda.Object_Id(slot), "sidebar.dm_init", dm_init, {side_x + 18, sy^ + 5, 20, 20}, {
 				box = .None, color = {255, 255, 255, 255}, font_size = 9, align = .Center, valign = .Middle, inset = 0,
 			})
@@ -556,7 +558,9 @@ build_refined_sidebar :: proc(
 				raw_name := format_actor_label_for_prefs(mate_names, a.display_name, a.handle, context.temp_allocator)
 				mate_lbl := fit_sidebar_label(app.side_mates.labels[slot][:], raw_name, 14, max(side_w - 72, 48))
 				mate_init := format_initials(app.side_mates.init_bufs[slot][:], raw_name)
-				add_rect(app, c, ID_SIDE_MATE_AV_BASE + dagda.Object_Id(slot), "sidebar.teammate_av", {side_x + 18, sy + 6, 20, 20}, avatar_color_for_name(raw_name), radius = 10)
+				if add_avatar_or_rect(app, c, ID_SIDE_MATE_AV_BASE + dagda.Object_Id(slot), "sidebar.teammate_av", {side_x + 18, sy + 6, 20, 20}, avatar_color_for_name(raw_name), 10, avatar_url_for(app, a.id)) {
+					mate_init = ""
+				}
 				add_label(app, c, ID_SIDE_MATE_INIT_BASE + dagda.Object_Id(slot), "sidebar.teammate_init", mate_init, {side_x + 18, sy + 5, 20, 20}, {
 					box = .None, color = {255, 255, 255, 255}, font_size = 9, align = .Center, valign = .Middle, inset = 0,
 				})
@@ -658,8 +662,11 @@ build_refined_sidebar :: proc(
 	me_dot_col := t.amber_star if me_dnd_active else t.online_green
 	footer_rect := dagda.Rect{side_x + 8, me_y + 6, max(side_w - 46, 80), 46}
 
-	add_rect(app, c, ID_ME_AVATAR_BG, "sidebar.me_avatar", {side_x + 16, me_y + 15, 28, 28}, me_av_col, radius = 14)
-	add_label(app, c, ID_ME_AVATAR_TXT, "sidebar.me_initials", me_init_s, {side_x + 16, me_y + 14, 28, 28}, {
+	me_init_shown := me_init_s
+	if add_avatar_or_rect(app, c, ID_ME_AVATAR_BG, "sidebar.me_avatar", {side_x + 16, me_y + 15, 28, 28}, me_av_col, 14, app.avatars.me_url) {
+		me_init_shown = ""
+	}
+	add_label(app, c, ID_ME_AVATAR_TXT, "sidebar.me_initials", me_init_shown, {side_x + 16, me_y + 14, 28, 28}, {
 		box = .None, color = {255, 255, 255, 255}, font_size = 11, align = .Center, valign = .Middle, inset = 0,
 	})
 	if me_away {

@@ -1251,6 +1251,13 @@ process_net_job :: proc(app: ^Desktop_App, job: ^Net_Job) {
 	case .Open_Attachment:
 		att_open_attachment_worker(app, job.str1)
 
+	case .Fetch_Avatar:
+		avatar_fetch_worker(app, job.str1, u64(job.num))
+	case .Upload_Avatar:
+		worker_upload_avatar(app, job.str1)
+	case .Remove_Avatar:
+		worker_remove_avatar(app)
+
 	// #35 Formatting, Block Markdown & Hotkeys
 	case .Mark_All_Read:
 		worker_mark_all_read(app, job.str1)

@@ -399,6 +399,7 @@ export function ThreadPanel({
           <ActorAvatar
             name={author?.display_name ?? UNKNOWN_ACTOR_NAME}
             isAgent={isAgent}
+            avatarUrl={author?.avatar_url}
             size="md"
             clickable={Boolean(isAgent && onInspectAgent)}
             onClick={() => {

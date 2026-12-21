@@ -39,6 +39,7 @@ import type {
 } from "../lib/types";
 import { UNKNOWN_ACTOR_NAME } from "../lib/types";
 import { MarkdownBody } from "./MarkdownBody";
+import { ActorAvatar } from "./Avatar";
 
 export type ChannelDetailsTab = "pins" | "members" | "files";
 
@@ -375,9 +376,11 @@ export function ChannelDetailsDrawer({
                   <div key={pin.message_id} className="pin-card">
                     <div className="pin-card-head">
                       <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
-                        <div className={`avatar ${isAgent ? "agent" : ""}`}>
-                          {isAgent ? <Bot size={13} /> : (author?.display_name ?? "?").slice(0, 1).toUpperCase()}
-                        </div>
+                        <ActorAvatar
+                          name={author?.display_name ?? UNKNOWN_ACTOR_NAME}
+                          isAgent={isAgent}
+                          avatarUrl={author?.avatar_url}
+                        />
                         <div style={{ minWidth: 0 }}>
                           <div style={{ display: "flex", alignItems: "center", gap: 5 }}>
                             <span className="message-author" style={{ fontSize: 13 }}>
@@ -550,9 +553,7 @@ export function ChannelDetailsDrawer({
                               }}
                             >
                               <span className="avatar-wrap">
-                                <div className="avatar agent">
-                                  <Bot size={13} />
-                                </div>
+                                <ActorAvatar name={m.actor.display_name} isAgent avatarUrl={m.actor.avatar_url} />
                                 <span
                                   className={`presence-dot sm ${isPaused ? "paused" : liveSt ? "working" : "agent"}`}
                                 />
@@ -651,9 +652,7 @@ export function ChannelDetailsDrawer({
                               if (!isSelf) onOpenDirectMessage(m.actor);
                             }}
                           >
-                            <div className="avatar">
-                              {m.actor.display_name.slice(0, 1).toUpperCase()}
-                            </div>
+                            <ActorAvatar name={m.actor.display_name} avatarUrl={m.actor.avatar_url} />
                             <div style={{ minWidth: 0, flex: 1 }}>
                               <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
                                 <span className="details-member-name">

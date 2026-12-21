@@ -320,6 +320,7 @@ destroy_attachment_state :: proc(app: ^Desktop_App) {
 		slot = {}
 	}
 	sync.mutex_unlock(&app.att_mu)
+	destroy_avatar_state(app)
 }
 
 // Opens the native OS Open File dialog on the host thread (Ctrl/Cmd+U or "+" button).
@@ -548,6 +549,9 @@ on_image_decoded :: proc(ud: rawptr, id: u64, width, height: int, ok: bool) {
 	app := (^Desktop_App)(ud)
 	sync.mutex_lock(&app.att_mu)
 	defer sync.mutex_unlock(&app.att_mu)
+	if avatar_mark_decoded_locked(app, id, ok) {
+		return
+	}
 	for &slot in app.image_cache {
 		if slot.dagda_id == id {
 			if ok && width > 0 && height > 0 {

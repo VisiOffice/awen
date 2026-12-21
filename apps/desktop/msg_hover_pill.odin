@@ -892,7 +892,9 @@ build_profile_card_popover :: proc(app: ^Desktop_App, c: ^Builder_Cursor) {
 	// Top row: 44x44 rounded squircle avatar + bold display name + @handle + presence / AI Agent badge.
 	av_sz: f32 = 44
 	init_s := format_initials(mp.profile_init_buf[:], disp_name)
-	add_rect(app, c, ID_PROFILE_CARD_AV_BG, "profile_card.avatar_bg", {pad, pad, av_sz, av_sz}, avatar_color_for_name(disp_name), radius = 10)
+	if add_avatar_or_rect(app, c, ID_PROFILE_CARD_AV_BG, "profile_card.avatar_bg", {pad, pad, av_sz, av_sz}, avatar_color_for_name(disp_name), 10, avatar_url_for(app, mp.profile_actor_id)) {
+		init_s = ""
+	}
 	mp.profile_content[content_n] = ID_PROFILE_CARD_AV_BG; content_n += 1
 
 	add_label(app, c, ID_PROFILE_CARD_AV_TXT, "profile_card.avatar_init", init_s, {pad, pad - 1, av_sz, av_sz}, {

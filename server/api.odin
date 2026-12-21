@@ -706,7 +706,20 @@ handle_workspaces_route :: proc(srv: ^Server, req: Http_Request, actor: protocol
 			return json_response(200, Resp{online_actor_ids = hub_online_actor_ids(&srv.hub, ws_id), away_actor_ids = hub_away_actor_ids(&srv.hub, ws_id), paused_agent_ids = paused[:], agent_clients = clients})
 		}
 
+	case "me":
+		if len(segs) == 5 && segs[4] == "avatar" {
+			return handle_my_avatar(srv, req, actor, ws_id)
+		}
+
+	case "avatars":
+		if req.method == "GET" && len(segs) == 6 {
+			return handle_get_avatar(srv, actor, ws_id, segs[4], segs[5])
+		}
+
 	case "actors":
+		if req.method == "DELETE" && len(segs) == 6 && segs[5] == "avatar" {
+			return clear_avatar(srv, actor, ws_id, segs[4])
+		}
 		if req.method == "GET" && len(segs) == 4 {
 			if actor.workspace_id != ws_id {
 				return json_error(403, "forbidden")

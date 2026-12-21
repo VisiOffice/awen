@@ -56,6 +56,7 @@ import {
 import { ActivityView } from "./components/ActivityView";
 import { AdminModal } from "./components/AdminModal";
 import { ActorAvatar, avatarColorForName, formatInitials } from "./components/Avatar";
+import { setAvatarApi } from "./lib/avatars";
 import { AgentDraftCard } from "./components/AgentDraftCard";
 import { AgentProfileCard } from "./components/AgentProfileCard";
 import { AgentSettingsModal } from "./components/AgentSettingsModal";
@@ -97,7 +98,7 @@ import { ShortcutsModal } from "./components/ShortcutsModal";
 import { ThreadPanel } from "./components/ThreadPanel";
 import { ThreadsView } from "./components/ThreadsView";
 import { UnfurlCards } from "./components/UnfurlCards";
-import { AwenApi, SIGNED_OUT_EVENT } from "./lib/api";
+import { AwenApi, AwenApiError, MAX_AVATAR_BYTES, SIGNED_OUT_EVENT } from "./lib/api";
 import {
   agentStatusKey,
   formatAgentStatusVerb,
@@ -445,6 +446,9 @@ export function App() {
   const [statusDraft, setStatusDraft] = useState("");
   const [statusSaving, setStatusSaving] = useState(false);
   const statusPopoverRef = useRef<HTMLDivElement | null>(null);
+  const avatarInputRef = useRef<HTMLInputElement | null>(null);
+  const [avatarBusy, setAvatarBusy] = useState<"upload" | "remove" | null>(null);
+  const [avatarError, setAvatarError] = useState<string | null>(null);
   const [editingTopic, setEditingTopic] = useState(false);
   const [topicDraft, setTopicDraft] = useState("");
   const [topicSaving, setTopicSaving] = useState(false);
@@ -552,6 +556,57 @@ export function App() {
     }
   }
 
+  function applyMyAvatar(updated: Actor) {
+    const avatarUrl = updated.avatar_url ?? "";
+    setMe((prev) => (prev && prev.id === updated.id ? { ...prev, avatar_url: avatarUrl } : prev));
+    setActors((prev) => prev.map((a) => (a.id === updated.id ? { ...a, avatar_url: avatarUrl } : a)));
+  }
+
+  function avatarErrorMessage(err: unknown): string {
+    if (err instanceof AwenApiError) {
+      if (err.status === 413) return "That image is larger than 2 MB. Try a smaller one.";
+      if (err.status === 400) return "That file isn't a supported image. Use PNG, JPEG, WebP or GIF.";
+      if (err.status === 503) return "Profile pictures aren't set up on this server yet.";
+      if (err.status === 502) return "Couldn't save your picture. Try again in a moment.";
+      return err.message || "Couldn't update your picture.";
+    }
+    return "Couldn't reach the server. Check your connection and try again.";
+  }
+
+  async function uploadMyAvatar(file: File) {
+    if (!api || !workspace || avatarBusy) return;
+    setAvatarError(null);
+    if (!/^image\/(png|jpeg|webp|gif)$/.test(file.type)) {
+      setAvatarError("Use a PNG, JPEG, WebP or GIF image.");
+      return;
+    }
+    if (file.size > MAX_AVATAR_BYTES) {
+      setAvatarError("That image is larger than 2 MB. Try a smaller one.");
+      return;
+    }
+    setAvatarBusy("upload");
+    try {
+      applyMyAvatar(await api.setMyAvatar(workspace.id, file));
+    } catch (err) {
+      setAvatarError(avatarErrorMessage(err));
+    } finally {
+      setAvatarBusy(null);
+    }
+  }
+
+  async function removeMyAvatarPhoto() {
+    if (!api || !workspace || avatarBusy) return;
+    setAvatarError(null);
+    setAvatarBusy("remove");
+    try {
+      applyMyAvatar(await api.removeMyAvatar(workspace.id));
+    } catch (err) {
+      setAvatarError(avatarErrorMessage(err));
+    } finally {
+      setAvatarBusy(null);
+    }
+  }
+
   async function saveInlineTopic() {
     if (!api || !activeChannel || topicSaving) return;
     setTopicSaving(true);
@@ -625,6 +680,11 @@ export function App() {
     () => (session ? new AwenApi(session.serverUrl, session.token) : null),
     [session],
   );
+
+  // Profile pictures load through the same api (they need its auth).
+  useEffect(() => {
+    setAvatarApi(api);
+  }, [api]);
 
   const workspace = useMemo(
     () => workspaces.find((w) => w.id === activeWorkspaceId) ?? workspaces[0] ?? null,
@@ -1894,13 +1954,16 @@ export function App() {
         case "actor.updated": {
           const actor = payload as Actor;
           if (!actor?.id) break;
+          const avatarUrl = actor.avatar_url ?? "";
           setActors((prev) =>
             prev.some((a) => a.id === actor.id)
-              ? prev.map((a) => (a.id === actor.id ? { ...a, ...actor } : a))
+              ? prev.map((a) => (a.id === actor.id ? { ...a, ...actor, avatar_url: avatarUrl } : a))
               : [...prev, actor],
           );
           setMe((prev) =>
-            prev && prev.id === actor.id ? { ...prev, display_name: actor.display_name } : prev,
+            prev && prev.id === actor.id
+              ? { ...prev, display_name: actor.display_name, avatar_url: avatarUrl }
+              : prev,
           );
           break;
         }
@@ -2623,7 +2686,7 @@ export function App() {
   );
 
   type TokenSuggestion =
-    | { kind: "actor"; id: string; insert: string; label: string; sub: string; isAgent: boolean }
+    | { kind: "actor"; id: string; insert: string; label: string; sub: string; isAgent: boolean; avatarUrl?: string }
     | { kind: "channel"; id: string; insert: string; label: string; sub: string; isPrivate: boolean }
     | { kind: "emoji"; id: string; insert: string; label: string; sub: string; unicode?: string; imageUrl?: string };
 
@@ -2648,6 +2711,7 @@ export function App() {
             label: a.display_name,
             sub: roleLine ? `@${a.handle} · ${roleLine}` : `@${a.handle}`,
             isAgent: a.kind === "agent",
+            avatarUrl: a.avatar_url,
           };
         });
       if (!q || "here".startsWith(q)) {
@@ -3994,6 +4058,7 @@ export function App() {
               <ActorAvatar
                 name={singlePeer?.display_name ?? ch.name}
                 isAgent={singlePeer?.kind === "agent"}
+                avatarUrl={singlePeer?.avatar_url}
                 size="xs"
               />
             )}
@@ -4402,9 +4467,7 @@ export function App() {
                     }}
                   >
                     <span className="avatar-wrap">
-                      <div className="avatar agent">
-                        <Bot size={13} />
-                      </div>
+                      <ActorAvatar name={a.display_name} isAgent avatarUrl={a.avatar_url} size="md" />
                       <span
                         className={`presence-dot ${
                           isRevoked
@@ -4503,7 +4566,7 @@ export function App() {
                 onClick={() => void openDirectMessage(h)}
               >
                 <span className="avatar-wrap">
-                  <ActorAvatar name={h.display_name} size="sm" />
+                  <ActorAvatar name={h.display_name} avatarUrl={h.avatar_url} size="sm" />
                   <span className={`presence-dot ${pres}`} title={presLabel} />
                 </span>
                 <span className="actor-meta">
@@ -4529,7 +4592,52 @@ export function App() {
 
         <div className="sidebar-footer" ref={statusPopoverRef}>
           {statusPopoverOpen && (
-            <div className="status-popover" role="dialog" aria-label="Set your status">
+            <div className="status-popover" role="dialog" aria-label="Your profile and status">
+              {me && me.kind === "human" && (
+                <div className="profile-photo-row">
+                  <ActorAvatar name={me.display_name} avatarUrl={me.avatar_url} size="xl" />
+                  <div className="profile-photo-meta">
+                    <div className="profile-photo-actions">
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        disabled={avatarBusy !== null}
+                        onClick={() => avatarInputRef.current?.click()}
+                      >
+                        {avatarBusy === "upload" ? "Uploading..." : me.avatar_url ? "Change photo" : "Upload photo"}
+                      </button>
+                      {me.avatar_url && (
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          disabled={avatarBusy !== null}
+                          onClick={() => void removeMyAvatarPhoto()}
+                        >
+                          {avatarBusy === "remove" ? "Removing..." : "Remove photo"}
+                        </button>
+                      )}
+                    </div>
+                    {avatarError ? (
+                      <span className="profile-photo-error" role="alert">
+                        {avatarError}
+                      </span>
+                    ) : (
+                      <span className="profile-photo-hint">PNG, JPEG, WebP or GIF, up to 2 MB</span>
+                    )}
+                  </div>
+                  <input
+                    ref={avatarInputRef}
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp,image/gif"
+                    hidden
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      e.target.value = "";
+                      if (file) void uploadMyAvatar(file);
+                    }}
+                  />
+                </div>
+              )}
               <div className="status-popover-header">
                 <span>Set a status</span>
                 <button
@@ -4596,7 +4704,20 @@ export function App() {
           )}
           <div style={{ display: "flex", alignItems: "center", gap: 9, minWidth: 0 }}>
             <span className="avatar-wrap">
-              <ActorAvatar name={me?.display_name ?? "?"} isAgent={me?.kind === "agent"} size="md" />
+              <ActorAvatar
+                name={me?.display_name ?? "?"}
+                isAgent={me?.kind === "agent"}
+                avatarUrl={me?.avatar_url}
+                size="md"
+                clickable={me?.kind === "human"}
+                title={me?.kind === "human" ? "Change your photo or status" : undefined}
+                onClick={() => {
+                  if (me?.kind !== "human") return;
+                  setStatusDraft(formatActorStatus(me));
+                  setAvatarError(null);
+                  setStatusPopoverOpen((v) => !v);
+                }}
+              />
               <span
                 className={`presence-dot ${
                   wsStatus === "connected" || (me && onlineActorIds.has(me.id))
@@ -4646,6 +4767,7 @@ export function App() {
                 title={formatActorStatus(me) ? "Update your status" : "Set a custom status"}
                 onClick={() => {
                   setStatusDraft(formatActorStatus(me));
+                  setAvatarError(null);
                   setStatusPopoverOpen((v) => !v);
                 }}
               >
@@ -5262,6 +5384,7 @@ export function App() {
                       <ActorAvatar
                         name={author?.display_name ?? UNKNOWN_ACTOR_NAME}
                         isAgent={isAgent}
+                        avatarUrl={author?.avatar_url}
                         size="lg"
                         clickable={isAgent}
                         title={isAgent ? `Inspect ${author?.display_name ?? UNKNOWN_ACTOR_NAME}` : undefined}
@@ -5728,7 +5851,12 @@ export function App() {
                         >
                           <span style={{ display: "inline-flex", alignItems: "center", gap: 7, minWidth: 0 }}>
                             <span className="avatar-wrap">
-                              <ActorAvatar name={a.display_name} isAgent={a.kind === "agent"} size="xs" />
+                              <ActorAvatar
+                                name={a.display_name}
+                                isAgent={a.kind === "agent"}
+                                avatarUrl={a.avatar_url}
+                                size="xs"
+                              />
                               <span className={`presence-dot sm ${dotClass}`} />
                             </span>
                             <span style={{ fontWeight: 600, fontSize: 12.5 }}>{a.display_name}</span>
@@ -5852,7 +5980,7 @@ export function App() {
                 >
                   <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
                     {item.kind === "actor" ? (
-                      <ActorAvatar name={item.label} isAgent={item.isAgent} size="xs" />
+                      <ActorAvatar name={item.label} isAgent={item.isAgent} avatarUrl={item.avatarUrl} size="xs" />
                     ) : item.kind === "emoji" ? (
                       item.imageUrl ? (
                         <img src={item.imageUrl} alt={item.label} className="autocomplete-emoji-img" />
