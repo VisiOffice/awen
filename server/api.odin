@@ -300,6 +300,10 @@ dispatch_api :: proc(srv: ^Server, req: Http_Request) -> Http_Response {
 		return handle_runtime_route(srv, req, segs)
 	}
 
+	if segs[1] == "integrations" {
+		return handle_integrations_route(srv, req, segs)
+	}
+
 	if is_runtime_service_transcript_request(srv, req, segs) {
 		return handle_runtime_jam_transcript(srv, req, segs[2])
 	}
