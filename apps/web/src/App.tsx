@@ -3968,6 +3968,7 @@ export function App() {
             ? "away"
             : "offline";
       const dmDotTitle = dmDotClass === "agent" ? "AI Agent" : PRESENCE_LABEL[dmDotClass];
+      const isTyping = Object.keys(typingByChannel[ch.id] ?? {}).some((id) => id !== me?.id);
       return (
         <button
           key={ch.id}
@@ -3980,8 +3981,14 @@ export function App() {
             setMobileSidebarOpen(false);
           }}
         >
-          <span className="dm-icon-wrap" title={isGroupDm ? `Group DM · ${dmDotTitle}` : dmDotTitle}>
-            {isGroupDm ? (
+          <span className="dm-icon-wrap" title={isTyping ? "Typing…" : isGroupDm ? `Group DM · ${dmDotTitle}` : dmDotTitle}>
+            {isTyping ? (
+              <span className="typing-dots sidebar-typing" aria-label="Typing">
+                <span />
+                <span />
+                <span />
+              </span>
+            ) : isGroupDm ? (
               <Users size={14} />
             ) : (
               <ActorAvatar
@@ -3990,7 +3997,7 @@ export function App() {
                 size="xs"
               />
             )}
-            <span className={`presence-dot sm ${dmDotClass}`} />
+            {!isTyping && <span className={`presence-dot sm ${dmDotClass}`} />}
           </span>
           <span className="nav-label">{ch.name}</span>
           {participantCount > 2 && (
