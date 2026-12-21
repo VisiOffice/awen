@@ -9,7 +9,7 @@ import "dagda:dagda/update"
 
 // In-app auto-updater powered by dagda:dagda/update (signed Ed25519 manifests).
 // Release builds pass -define:AWEN_APP_VERSION=<semver> to match package.json.
-AWEN_APP_VERSION         :: #config(AWEN_APP_VERSION, "0.6.2")
+AWEN_APP_VERSION         :: #config(AWEN_APP_VERSION, "0.6.3")
 AWEN_UPDATE_PUBLIC_KEY   :: #config(AWEN_UPDATE_PUBLIC_KEY, "a77b65e2c27dff1171e529fa2bc7721bf1a0ae340f59b345f69c6d19c307a10d")
 AWEN_UPDATE_MANIFEST_URL :: #config(AWEN_UPDATE_MANIFEST_URL, "https://github.com/VisiOffice/awen/releases/latest/download/update.json")
 
