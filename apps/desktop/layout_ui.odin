@@ -806,11 +806,12 @@ build_right_panel :: proc(app: ^Desktop_App, c: ^Builder_Cursor, x, y, w, h: f32
 
 		th_lay := compute_thread_composer_layout(app, w)
 		comp_y := y + h - th_lay.total_h
-		// #59 Agents: reserve room for thread-scoped live agent status above thread composer.
+		// #59 Agents + #113 Thread Typing: reserve room for thread-scoped live agent status and typing indicator above thread composer.
+		now_ts := protocol.now_unix()
 		th_status_txt := ""
+		th_typing_txt := ""
 		if cid != "" && root_id != "" {
 			if stlist, has_st := app.client_state.agent_statuses_by_channel[cid]; has_st && len(stlist) > 0 {
-				now_ts := protocol.now_unix()
 				th_active := make([dynamic]protocol.Agent_Status, 0, len(stlist), context.temp_allocator)
 				for ast in stlist {
 					if ast.thread_root_id == root_id && ast.state != "" && ast.state != "idle" &&
@@ -822,8 +823,38 @@ build_right_panel :: proc(app: ^Desktop_App, c: ^Builder_Cursor, x, y, w, h: f32
 					th_status_txt = format_agent_statuses_line(app.agents.thread_status_buf[:], th_active[:], app.client_state.actors[:], name_mode)
 				}
 			}
+			if tlist, has_ty := app.client_state.typing_by_thread[root_id]; has_ty && len(tlist) > 0 {
+				me_id := app.client_state.me.id if app.client_state.has_me else ""
+				tnames := make([dynamic]string, 0, len(tlist), context.temp_allocator)
+				for entry in tlist {
+					if entry.expires_at <= now_ts || (me_id != "" && entry.actor_id == me_id) {
+						continue
+					}
+					tname := entry.label
+					if tname == "" {
+						tname = entry.actor_id
+						for a in app.client_state.actors {
+							if a.id == entry.actor_id {
+								tname = format_actor_label_for_prefs(name_mode, a.display_name, a.handle, context.temp_allocator)
+								break
+							}
+						}
+					}
+					append(&tnames, tname)
+				}
+				if len(tnames) == 1 {
+					th_typing_txt = fmt.bprintf(app.thread_typing_buf[:], "%s is typing...", tnames[0])
+				} else if len(tnames) == 2 {
+					th_typing_txt = fmt.bprintf(app.thread_typing_buf[:], "%s, %s are typing...", tnames[0], tnames[1])
+				} else if len(tnames) == 3 {
+					th_typing_txt = fmt.bprintf(app.thread_typing_buf[:], "%s, %s, %s are typing...", tnames[0], tnames[1], tnames[2])
+				} else if len(tnames) > 3 {
+					th_typing_txt = fmt.bprintf(app.thread_typing_buf[:], "%s, %s and %d others are typing...", tnames[0], tnames[1], len(tnames) - 2)
+				}
+			}
 		}
-		th_status_h: f32 = len(th_status_txt) > 0 ? 22 : 0
+		th_status_rows := (1 if len(th_status_txt) > 0 else 0) + (1 if len(th_typing_txt) > 0 else 0)
+		th_status_h: f32 = f32(th_status_rows) * 20 + (2 if th_status_rows > 0 else 0)
 		th_list_limit_y := comp_y - th_status_h - 10
 		if tlist, ok := app.client_state.thread_messages_by_root[root_id]; ok {
 			for m in tlist {
@@ -875,12 +906,20 @@ build_right_panel :: proc(app: ^Desktop_App, c: ^Builder_Cursor, x, y, w, h: f32
 		if th_cid_clone != "" && th_root_clone != "" && cur_y + 92 <= th_list_limit_y {
 			_ = build_channel_agent_cards(app, c, th_cid_clone, x, cur_y, w, th_list_limit_y - cur_y, thread_filter = th_root_clone, only_thread = true)
 		}
-		if len(th_status_txt) > 0 {
+		if th_status_rows > 0 {
 			sy := comp_y - th_status_h
-			add_rect(app, c, ID_THREAD_AGENT_STATUS_DOT, "thread.agent_status_dot", {x + 16, sy + 7, 7, 7}, t.accent_hover, radius = 4)
-			add_label(app, c, ID_THREAD_AGENT_STATUS_LBL, "thread.agent_status", th_status_txt, {x + 28, sy + 1, w - 44, 19}, {
-				box = .None, color = t.accent_hover, font_size = 11, align = .Left, valign = .Middle, inset = 0,
-			})
+			if len(th_status_txt) > 0 {
+				add_rect(app, c, ID_THREAD_AGENT_STATUS_DOT, "thread.agent_status_dot", {x + 16, sy + 7, 7, 7}, t.accent_hover, radius = 4)
+				add_label(app, c, ID_THREAD_AGENT_STATUS_LBL, "thread.agent_status", th_status_txt, {x + 28, sy + 1, w - 44, 19}, {
+					box = .None, color = t.accent_hover, font_size = 11, align = .Left, valign = .Middle, inset = 0,
+				})
+				sy += 20
+			}
+			if len(th_typing_txt) > 0 {
+				add_label(app, c, ID_THREAD_TYPING_LABEL, "thread.typing", th_typing_txt, {x + 16, sy + 1, w - 32, 19}, {
+					box = .None, color = t.text_muted, font_size = 11, align = .Left, valign = .Middle, inset = 0,
+				})
+			}
 		}
 
 		// P2 Polish: Unified Rounded Thread Reply Composer Card matching #40.
@@ -1150,7 +1189,7 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 	my_id := ""
 	if has_active {
 		now_ts := protocol.now_unix()
-		typer_ids := client.state_active_typers(&app.client_state, active_ch.id, now_ts, context.temp_allocator)
+		typers := client.state_active_channel_typers(&app.client_state, active_ch.id, now_ts, context.temp_allocator)
 		// #59 Agents: active channel-level agent statuses ("Scout is searching…")
 		active_ag_statuses := client.state_active_agent_statuses(&app.client_state, active_ch.id, "", true, now_ts, context.temp_allocator)
 		sync.mutex_lock(&app.client_state.mu)
@@ -1162,14 +1201,17 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 		if len(active_ag_statuses) > 0 {
 			agent_status_txt = format_agent_statuses_line(app.agents.status_buf[:], active_ag_statuses, app.client_state.actors[:], name_mode)
 		}
-		if len(typer_ids) > 0 {
-			names := make([dynamic]string, 0, len(typer_ids), context.temp_allocator)
-			for tid in typer_ids {
-				tname := tid
-				for a in app.client_state.actors {
-					if a.id == tid {
-						tname = format_actor_label_for_prefs(name_mode, a.display_name, a.handle, context.temp_allocator)
-						break
+		if len(typers) > 0 {
+			names := make([dynamic]string, 0, len(typers), context.temp_allocator)
+			for typer in typers {
+				tname := typer.label
+				if tname == "" {
+					tname = typer.actor_id
+					for a in app.client_state.actors {
+						if a.id == typer.actor_id {
+							tname = format_actor_label_for_prefs(name_mode, a.display_name, a.handle, context.temp_allocator)
+							break
+						}
 					}
 				}
 				append(&names, tname)

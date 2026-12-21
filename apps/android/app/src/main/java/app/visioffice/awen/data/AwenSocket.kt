@@ -8,7 +8,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -58,8 +61,16 @@ class AwenSocket(
         ws?.send("""{"op":"subscribe","channel_ids":[$joined]}""")
     }
 
-    fun sendTyping(channelId: String) {
-        ws?.send("""{"op":"typing","channel_id":"$channelId"}""")
+    fun sendTyping(channelId: String, threadRootId: String? = null, label: String? = null) {
+        val obj = buildJsonObject {
+            put("op", JsonPrimitive("typing"))
+            put("channel_id", JsonPrimitive(channelId))
+            val cleanRoot = threadRootId?.trim()
+            if (!cleanRoot.isNullOrEmpty()) put("thread_root_id", JsonPrimitive(cleanRoot))
+            val cleanLabel = label?.trim()
+            if (!cleanLabel.isNullOrEmpty()) put("label", JsonPrimitive(cleanLabel))
+        }
+        ws?.send(wsJson.encodeToString(obj))
     }
 
     fun close() {

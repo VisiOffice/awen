@@ -915,6 +915,7 @@ public struct WsServerFrame: Codable, Sendable {
     public let channelId: String?
     public let threadRootId: String?
     public let actorId: String?
+    public let label: String?
     public let online: Bool?
     public let state: String?
     public let detail: String?
@@ -965,6 +966,9 @@ public struct WsServerFrame: Codable, Sendable {
         let rawRoot = try container.decodeIfPresent(String.self, forKey: .threadRootId)
         self.threadRootId = (rawRoot?.isEmpty == false) ? rawRoot : nil
         self.actorId = try container.decodeIfPresent(String.self, forKey: .actorId)
+        let rawLabel = try container.decodeIfPresent(String.self, forKey: .label)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        self.label = (rawLabel?.isEmpty == false) ? rawLabel : nil
         self.online = try container.decodeIfPresent(Bool.self, forKey: .online)
         self.state = try container.decodeIfPresent(String.self, forKey: .state)
         let rawDetail = try container.decodeIfPresent(String.self, forKey: .detail)
@@ -986,6 +990,7 @@ public struct WsServerFrame: Codable, Sendable {
         try container.encodeIfPresent(channelId, forKey: .channelId)
         try container.encodeIfPresent(threadRootId, forKey: .threadRootId)
         try container.encodeIfPresent(actorId, forKey: .actorId)
+        try container.encodeIfPresent(label, forKey: .label)
         try container.encodeIfPresent(online, forKey: .online)
         try container.encodeIfPresent(state, forKey: .state)
         try container.encodeIfPresent(detail, forKey: .detail)
@@ -999,7 +1004,7 @@ public struct WsServerFrame: Codable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case op, seq, event, type, online, state, detail, payload, ts, error
+        case op, seq, event, type, label, online, state, detail, payload, ts, error
         case latestSeq = "latest_seq"
         case workspaceId = "workspace_id"
         case channelId = "channel_id"

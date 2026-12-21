@@ -61,7 +61,8 @@ data class AwenUiState(
     val triggeredReminders: List<Reminder> = emptyList(),
     // Agent teammates state (issue #59)
     val agentState: AgentWorkspaceState = AgentWorkspaceState(),
-    val typingByChannel: Map<String, Set<String>> = emptyMap(),
+    val typingByChannel: Map<String, Map<String, String>> = emptyMap(),
+    val typingByThread: Map<String, Map<String, String>> = emptyMap(),
     val inspectedAgent: Actor? = null,
 ) {
     val activeChannel: Channel? get() = channels.firstOrNull { it.id == activeChannelId }
@@ -77,8 +78,12 @@ data class AwenUiState(
         get() = activeChannelId?.let { agentState.pendingSuggestionsForChannel(it) }.orEmpty()
     val activeChannelAgentStatuses: List<AgentStatus>
         get() = activeChannelId?.let { agentState.activeStatusesFor(it, threadRootId = null) }.orEmpty()
-    val activeChannelTypingActorIds: Set<String>
+    val activeChannelTypingLabels: Map<String, String>
         get() = activeChannelId?.let { typingByChannel[it] }.orEmpty()
+    val activeChannelTypingActorIds: Set<String>
+        get() = activeChannelTypingLabels.keys
+    fun threadTypingLabels(threadRootId: String): Map<String, String> =
+        typingByThread[threadRootId].orEmpty()
     val activeChannelAcceptedSuggestions: List<AcceptedSuggestionNotice>
         get() = activeChannelId?.let { agentState.acceptedSuggestionsFor(it, threadRootId = null) }.orEmpty()
 
@@ -107,7 +112,7 @@ class AwenViewModel(app: Application) : AndroidViewModel(app) {
     private val agentStatusExpiryJobs = mutableMapOf<String, Job>()
     private val typingExpiryJobs = mutableMapOf<String, Job>()
     private var agentProfilePrefetchJob: Job? = null
-    private var lastTypingSentAtMs: Long = 0L
+    private val lastTypingSentByScopeMs = mutableMapOf<String, Long>()
 
     init {
         val saved = store.load()
@@ -125,10 +130,25 @@ class AwenViewModel(app: Application) : AndroidViewModel(app) {
     fun setComposerDraft(text: String) {
         _state.update { it.copy(composerDraft = text) }
         val cid = _state.value.activeChannelId
+        if (text.isNotBlank() && !text.trimStart().startsWith("/") && cid != null) {
+            notifyTyping(cid, threadRootId = null)
+        }
+    }
+
+    fun notifyThreadTyping(channelId: String, threadRootId: String) {
+        if (channelId.isNotBlank() && threadRootId.isNotBlank()) {
+            notifyTyping(channelId, threadRootId = threadRootId)
+        }
+    }
+
+    private fun notifyTyping(channelId: String, threadRootId: String?) {
+        val cleanRoot = threadRootId?.takeIf { it.isNotBlank() }
+        val scopeKey = "$channelId:${cleanRoot.orEmpty()}"
         val now = System.currentTimeMillis()
-        if (text.isNotBlank() && cid != null && now - lastTypingSentAtMs >= 3_000L) {
-            lastTypingSentAtMs = now
-            socket?.sendTyping(cid)
+        val last = lastTypingSentByScopeMs[scopeKey] ?: 0L
+        if (now - last >= 3_000L) {
+            lastTypingSentByScopeMs[scopeKey] = now
+            socket?.sendTyping(channelId, cleanRoot)
         }
     }
 
@@ -202,6 +222,7 @@ class AwenViewModel(app: Application) : AndroidViewModel(app) {
                 hasMoreMessages = false,
                 agentState = AgentWorkspaceState(),
                 typingByChannel = emptyMap(),
+                typingByThread = emptyMap(),
                 inspectedAgent = null,
             )
         }
@@ -1397,8 +1418,10 @@ class AwenViewModel(app: Application) : AndroidViewModel(app) {
                     "typing" -> {
                         val cid = frame.channelId
                         val aid = frame.actorId
+                        val rootId = frame.threadRootId?.takeIf { it.isNotBlank() }
+                        val label = frame.label?.trim().orEmpty()
                         if (!cid.isNullOrBlank() && !aid.isNullOrBlank() && aid != _state.value.me?.id) {
-                            recordTyping(cid, aid)
+                            recordTyping(cid, aid, threadRootId = rootId, label = label)
                         }
                     }
                     "jam.transcribing" -> {
@@ -1466,6 +1489,7 @@ class AwenViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
             "message.created" -> runCatching { json.decodeFromString<Message>(evt.payloadJson) }.onSuccess { msg ->
+                clearTyping(msg.channelId, msg.authorId, msg.threadRootId)
                 _state.update { st ->
                     st.copy(
                         agentState = AgentStateReducer.clearAcceptedSuggestionsForMessage(
@@ -1848,16 +1872,43 @@ class AwenViewModel(app: Application) : AndroidViewModel(app) {
         keys.forEach { k -> agentStatusExpiryJobs.remove(k)?.cancel() }
     }
 
-    private fun recordTyping(channelId: String, actorId: String) {
-        val key = "$channelId:$actorId"
+    private fun recordTyping(
+        channelId: String,
+        actorId: String,
+        threadRootId: String? = null,
+        label: String = "",
+    ) {
+        val cleanRoot = threadRootId?.takeIf { it.isNotBlank() }
+        val key = "$channelId:${cleanRoot.orEmpty()}:$actorId"
         typingExpiryJobs.remove(key)?.cancel()
         _state.update { st ->
-            val nextSet = st.typingByChannel[channelId].orEmpty() + actorId
-            st.copy(typingByChannel = st.typingByChannel + (channelId to nextSet))
+            if (cleanRoot != null) {
+                val nextMap = st.typingByThread[cleanRoot].orEmpty() + (actorId to label)
+                st.copy(typingByThread = st.typingByThread + (cleanRoot to nextMap))
+            } else {
+                val nextMap = st.typingByChannel[channelId].orEmpty() + (actorId to label)
+                st.copy(typingByChannel = st.typingByChannel + (channelId to nextMap))
+            }
         }
         typingExpiryJobs[key] = viewModelScope.launch {
             delay(3_500L)
-            _state.update { st ->
+            clearTyping(channelId, actorId, cleanRoot)
+        }
+    }
+
+    private fun clearTyping(channelId: String, actorId: String, threadRootId: String? = null) {
+        val cleanRoot = threadRootId?.takeIf { it.isNotBlank() }
+        val key = "$channelId:${cleanRoot.orEmpty()}:$actorId"
+        typingExpiryJobs.remove(key)?.cancel()
+        _state.update { st ->
+            if (cleanRoot != null) {
+                val cur = st.typingByThread[cleanRoot] ?: return@update st
+                val next = cur - actorId
+                st.copy(
+                    typingByThread = if (next.isEmpty()) st.typingByThread - cleanRoot
+                    else st.typingByThread + (cleanRoot to next),
+                )
+            } else {
                 val cur = st.typingByChannel[channelId] ?: return@update st
                 val next = cur - actorId
                 st.copy(
@@ -1865,7 +1916,6 @@ class AwenViewModel(app: Application) : AndroidViewModel(app) {
                     else st.typingByChannel + (channelId to next),
                 )
             }
-            typingExpiryJobs.remove(key)
         }
     }
 
@@ -1876,6 +1926,7 @@ class AwenViewModel(app: Application) : AndroidViewModel(app) {
         agentStatusExpiryJobs.clear()
         typingExpiryJobs.values.forEach { it.cancel() }
         typingExpiryJobs.clear()
+        lastTypingSentByScopeMs.clear()
     }
 
     override fun onCleared() {

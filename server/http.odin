@@ -669,6 +669,7 @@ handle_websocket_upgrade :: proc(srv: ^Server, sock: net.TCP_Socket, req: Http_R
 		status:         string   `json:"status"`,
 		ts:             i64      `json:"ts"`,
 		thread_root_id: string   `json:"thread_root_id"`,
+		label:          string   `json:"label"`,
 		state:          string   `json:"state"`,
 		detail:         string   `json:"detail"`,
 	}
@@ -694,7 +695,15 @@ handle_websocket_upgrade :: proc(srv: ^Server, sock: net.TCP_Socket, req: Http_R
 					hub_unsubscribe(&srv.hub, client, cmd.channel_ids)
 				case "typing":
 					if cmd.channel_id != "" {
-						hub_broadcast_ephemeral(&srv.hub, actor.workspace_id, cmd.channel_id, "typing", actor.id)
+						_, serr := server_send_typing(srv, actor, cmd.channel_id, cmd.thread_root_id, cmd.label)
+						if serr != "" {
+							Err_Frame :: struct {
+								op:    string `json:"op"`,
+								error: string `json:"error"`,
+							}
+							ebytes, _ := json.marshal(Err_Frame{op = "error", error = serr}, allocator = context.temp_allocator)
+							_ = ws_send_text(client, string(ebytes))
+						}
 					}
 				case "agent.status":
 					_, _, serr := server_set_agent_status(srv, actor, cmd.channel_id, cmd.thread_root_id, cmd.state, cmd.detail)

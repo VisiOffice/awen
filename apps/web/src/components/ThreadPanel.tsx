@@ -59,6 +59,8 @@ interface ThreadPanelProps {
   pendingSuggestions?: AgentSuggestion[];
   acceptedSuggestions?: AcceptedSuggestionNotice[];
   agentStatuses?: AgentStatus[];
+  typingNames?: string[];
+  onTyping?: () => void;
   meId?: string;
   meKind?: Actor["kind"];
   currentHandle?: string;
@@ -116,6 +118,8 @@ export function ThreadPanel({
   pendingSuggestions = [],
   acceptedSuggestions = [],
   agentStatuses = [],
+  typingNames = [],
+  onTyping,
   meId,
   meKind,
   currentHandle,
@@ -682,13 +686,32 @@ export function ThreadPanel({
       </div>
 
       <div className="composer-wrap" style={{ padding: 12 }}>
-        {agentStatuses.length > 0 && (
+        {(agentStatuses.length > 0 || typingNames.length > 0) && (
           <div className="typing-bar" style={{ marginBottom: 4 }}>
-            <span className="agent-status-inline">
-              <span className="agent-status-dot" />
-              <span>
-                {agentStatuses.map((s) => formatSingleAgentStatus(s, actorsById)).join(" · ")}
-              </span>
+            <span className="typing-bar-items">
+              {agentStatuses.length > 0 && (
+                <span className="agent-status-inline">
+                  <span className="agent-status-dot" />
+                  <span>
+                    {agentStatuses.map((s) => formatSingleAgentStatus(s, actorsById)).join(" · ")}
+                  </span>
+                </span>
+              )}
+              {agentStatuses.length > 0 && typingNames.length > 0 && (
+                <span className="typing-bar-sep">·</span>
+              )}
+              {typingNames.length > 0 && (
+                <span className="typing-live">
+                  <span className="typing-dots" aria-hidden="true">
+                    <span />
+                    <span />
+                    <span />
+                  </span>
+                  <span>
+                    {typingNames.join(", ")} {typingNames.length === 1 ? "is" : "are"} typing
+                  </span>
+                </span>
+              )}
             </span>
           </div>
         )}
@@ -758,7 +781,11 @@ export function ThreadPanel({
             rows={2}
             placeholder="Reply in thread..."
             value={draft}
-            onChange={(e) => onDraftChange(root.id, e.target.value)}
+            onChange={(e) => {
+              const next = e.target.value;
+              onDraftChange(root.id, next);
+              if (next.trim().length > 0) onTyping?.();
+            }}
             onKeyDown={onKeyDown}
             onPaste={handlePaste}
           />

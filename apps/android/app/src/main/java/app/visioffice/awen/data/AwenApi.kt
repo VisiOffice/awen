@@ -5,6 +5,8 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -160,6 +162,16 @@ class AwenApi(
     suspend fun listChannelFiles(channelId: String): List<Attachment> {
         val raw = request("GET", "/v1/channels/$channelId/files")
         return json.decodeFromString<ChannelFilesResponse>(raw).files
+    }
+
+    suspend fun sendTyping(channelId: String, threadRootId: String? = null, label: String? = null) {
+        val body = buildJsonObject {
+            val cleanRoot = threadRootId?.trim()
+            if (!cleanRoot.isNullOrEmpty()) put("thread_root_id", JsonPrimitive(cleanRoot))
+            val cleanLabel = label?.trim()
+            if (!cleanLabel.isNullOrEmpty()) put("label", JsonPrimitive(cleanLabel))
+        }
+        request("POST", "/v1/channels/$channelId/typing", json.encodeToString(body))
     }
 
     // Global Threads, Activity, Bookmarks (Later)

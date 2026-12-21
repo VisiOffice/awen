@@ -1335,3 +1335,57 @@ test_actor_updated_carries_profile_picture :: proc(t: ^testing.T) {
 	testing.expect_value(t, st.me.avatar_url, "")
 	testing.expect_value(t, st.actors[0].avatar_url, "")
 }
+
+@(test)
+test_state_thread_scoped_typing_and_labels :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	st: Client_State
+	state_init(&st)
+	defer state_destroy(&st)
+
+	st.me = protocol.Actor{id = "a_me", handle = "ryan", display_name = "Ryan"}
+	st.has_me = true
+
+	now := protocol.now_unix()
+
+	// Thread-scoped typing with agent label must NOT pollute channel-level typing.
+	state_apply_ws_frame(&st, `{"op":"ephemeral","type":"typing","channel_id":"ch_1","thread_root_id":"msg_root","actor_id":"agt_comms","label":"Visitor","ts":101}`)
+	ch_typers := state_active_channel_typers(&st, "ch_1", now)
+	testing.expect_value(t, len(ch_typers), 0)
+
+	th_typers := state_active_thread_typers(&st, "msg_root", now)
+	testing.expect_value(t, len(th_typers), 1)
+	testing.expect_value(t, th_typers[0].actor_id, "agt_comms")
+	testing.expect_value(t, th_typers[0].label, "Visitor")
+
+	// Channel-level typing stays isolated from thread-scoped typing.
+	state_apply_ws_frame(&st, `{"op":"ephemeral","type":"typing","channel_id":"ch_1","actor_id":"a_alice","ts":102}`)
+	ch_typers = state_active_channel_typers(&st, "ch_1", now)
+	testing.expect_value(t, len(ch_typers), 1)
+	testing.expect_value(t, ch_typers[0].actor_id, "a_alice")
+	testing.expect_value(t, ch_typers[0].label, "")
+
+	th_typers = state_active_thread_typers(&st, "msg_root", now)
+	testing.expect_value(t, len(th_typers), 1)
+	testing.expect_value(t, th_typers[0].actor_id, "agt_comms")
+
+	// Updating label for same actor in same thread replaces label without duplicating entry.
+	state_apply_ws_frame(&st, `{"op":"ephemeral","type":"typing","channel_id":"ch_1","thread_root_id":"msg_root","actor_id":"agt_comms","label":"Customer Jane","ts":103}`)
+	th_typers = state_active_thread_typers(&st, "msg_root", now)
+	testing.expect_value(t, len(th_typers), 1)
+	testing.expect_value(t, th_typers[0].label, "Customer Jane")
+
+	// Posting a thread reply clears only that thread's typing entry, keeping channel typing intact.
+	state_apply_ws_frame(&st, `{"op":"event","event":{"seq":10,"id":"ev10","workspace_id":"ws1","channel_id":"ch_1","actor_id":"agt_comms","type":"message.created","payload_json":"{\"id\":\"m_rep\",\"seq\":10,\"workspace_id\":\"ws1\",\"channel_id\":\"ch_1\",\"thread_root_id\":\"msg_root\",\"author_id\":\"agt_comms\",\"body\":\"Hello from visitor\"}","created_at":104}}`)
+	th_typers = state_active_thread_typers(&st, "msg_root", now)
+	testing.expect_value(t, len(th_typers), 0)
+	ch_typers = state_active_channel_typers(&st, "ch_1", now)
+	testing.expect_value(t, len(ch_typers), 1)
+
+	// Expiry prunes thread typing entries too.
+	state_apply_ws_frame(&st, `{"op":"ephemeral","type":"typing","channel_id":"ch_1","thread_root_id":"msg_root_2","actor_id":"a_bob","ts":105}`)
+	testing.expect(t, !state_prune_expired_typers(&st, now))
+	testing.expect(t, state_prune_expired_typers(&st, now + TYPING_TTL_SECONDS + 2))
+	testing.expect_value(t, len(state_active_thread_typers(&st, "msg_root_2", now + TYPING_TTL_SECONDS + 2)), 0)
+}

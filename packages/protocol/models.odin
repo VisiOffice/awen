@@ -437,6 +437,18 @@ Agent_Status :: struct {
 	expires_at:     i64    `json:"expires_at,omitempty"`,
 }
 
+MAX_TYPING_LABEL_CHARS :: 64
+
+Typing_Ephemeral :: struct {
+	op:             string `json:"op"`,
+	type:           string `json:"type"`,
+	channel_id:     string `json:"channel_id"`,
+	thread_root_id: string `json:"thread_root_id,omitempty"`,
+	actor_id:       string `json:"actor_id"`,
+	label:          string `json:"label,omitempty"`,
+	ts:             i64    `json:"ts"`,
+}
+
 Agent_Automation :: struct {
 	id:             string `json:"id"`,
 	workspace_id:   string `json:"workspace_id"`,

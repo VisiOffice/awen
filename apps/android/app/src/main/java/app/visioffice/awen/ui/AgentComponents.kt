@@ -171,9 +171,10 @@ fun ChannelActivityStatusBar(
     agentStatuses: List<AgentStatus>,
     actorsById: Map<String, Actor>,
     modifier: Modifier = Modifier,
+    typingLabelOverrides: Map<String, String> = emptyMap(),
 ) {
-    val typingLine = remember(typingActorIds, actorsById) {
-        formatTypingLine(typingActorIds, actorsById)
+    val typingLine = remember(typingActorIds, actorsById, typingLabelOverrides) {
+        formatTypingLine(typingActorIds, actorsById, typingLabelOverrides)
     }
     if (typingLine.isEmpty() && agentStatuses.isEmpty()) return
 

@@ -270,11 +270,20 @@ test_agent_live_status_channel_and_thread :: proc(t: ^testing.T) {
 	app.right_panel = .Thread
 
 	client.state_apply_ws_frame(&app.client_state, `{"op":"ephemeral","type":"agent.status","channel_id":"ch1","thread_root_id":"m_root","actor_id":"ag1","state":"replying"}`)
+	client.state_apply_ws_frame(&app.client_state, `{"op":"ephemeral","type":"typing","channel_id":"ch1","thread_root_id":"m_root","actor_id":"ag1","label":"Visitor"}`)
 	canvas_th := build_canvas(app)
-	ag_check_unique_ids(t, canvas_th.elements, "thread_live_status")
+	ag_check_unique_ids(t, canvas_th.elements, "thread_live_status_and_typing")
 	th_el, has_th := ag_find_el(canvas_th.elements, ID_THREAD_AGENT_STATUS_LBL)
 	testing.expect(t, has_th, "expected thread agent status label")
 	testing.expect_value(t, th_el.text, "Scout is replying…")
+	th_ty_el, has_th_ty := ag_find_el(canvas_th.elements, ID_THREAD_TYPING_LABEL)
+	testing.expect(t, has_th_ty, "expected thread typing label")
+	testing.expect(t, strings.contains(th_ty_el.text, "Visitor is typing"), "expected custom agent label in thread typing indicator")
+	testing.expect(t, th_el.bounds.y + th_el.bounds.height <= th_ty_el.bounds.y, "thread agent status and thread typing must not overlap")
+	// Thread typing with label must NOT pollute the main channel typing indicator
+	ch_ty_el, has_ch_ty := ag_find_el(canvas_th.elements, ID_TYPING_LABEL)
+	testing.expect(t, has_ch_ty)
+	testing.expect(t, !strings.contains(ch_ty_el.text, "Visitor"), "thread typing must not leak into main channel typing bar")
 
 	// Sending idle clears channel status
 	client.state_apply_ws_frame(&app.client_state, `{"op":"ephemeral","type":"agent.status","channel_id":"ch1","actor_id":"ag1","state":"idle"}`)

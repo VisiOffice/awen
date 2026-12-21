@@ -262,6 +262,7 @@ submit_thread_reply :: proc(app: ^Desktop_App) -> bool {
 	})
 	// #34 Search, Schedule, Forward & Drafts: clear thread draft on send
 	set_thread_draft(app, root_id, "")
+	app.last_thread_typing_sent_ok = false
 	app.thread_text = copy_into(app.thread_buf[:], "")
 	app.thread_broadcast = false
 	return true
@@ -1256,10 +1257,21 @@ on_text_commit :: proc(ud: rawptr, id: dagda.Object_Id, new_text: string) -> boo
 		app.thread_text = copy_into(app.thread_buf[:], new_text)
 		// #34 Search, Schedule, Forward & Drafts: persist thread draft as user types
 		sync.mutex_lock(&app.client_state.mu)
+		cid := strings.clone(app.client_state.active_channel_id, context.temp_allocator)
 		root_id := strings.clone(app.client_state.active_thread_root_id, context.temp_allocator)
 		sync.mutex_unlock(&app.client_state.mu)
 		if root_id != "" {
 			set_thread_draft(app, root_id, app.thread_text)
+		}
+		trimmed := strings.trim_space(app.thread_text)
+		if sync.atomic_load(&app.ws_started) && len(trimmed) > 0 && cid != "" && root_id != "" {
+			now := time.now()
+			if !app.last_thread_typing_sent_ok || root_id != app.last_thread_typing_root || time.since(app.last_thread_typing_sent_at) >= 3 * time.Second {
+				client.ws_client_send_typing(&app.ws, cid, root_id)
+				app.last_thread_typing_sent_at = now
+				app.last_thread_typing_sent_ok = true
+				app.last_thread_typing_root = copy_into(app.last_thread_typing_root_buf[:], root_id)
+			}
 		}
 		return true
 	case ID_SEARCH_FIELD:

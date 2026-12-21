@@ -11,7 +11,14 @@ TYPING_TTL_SECONDS :: i64(5)
 
 Typing_Entry :: struct {
 	actor_id:   string,
+	label:      string,
+	channel_id: string,
 	expires_at: i64,
+}
+
+Active_Typer :: struct {
+	actor_id: string,
+	label:    string,
 }
 
 Client_Notification_Kind :: enum {
@@ -52,6 +59,7 @@ Client_State :: struct {
 	pins_by_channel:            map[string][dynamic]protocol.Pinned_Item,
 	custom_emoji:               map[string]protocol.Custom_Emoji,
 	typing_by_channel:          map[string][dynamic]Typing_Entry,
+	typing_by_thread:           map[string][dynamic]Typing_Entry,
 	channel_unread_divider_seq: map[string]i64,
 	pending_actors_refresh:     bool,
 	pending_channels_refresh:   bool,
@@ -105,6 +113,7 @@ state_init :: proc(st: ^Client_State) {
 	st.pins_by_channel = make(map[string][dynamic]protocol.Pinned_Item)
 	st.custom_emoji = make(map[string]protocol.Custom_Emoji)
 	st.typing_by_channel = make(map[string][dynamic]Typing_Entry)
+	st.typing_by_thread = make(map[string][dynamic]Typing_Entry)
 	st.channel_unread_divider_seq = make(map[string]i64)
 	st.threads = make([dynamic]protocol.Thread_Summary)
 	st.activity = make([dynamic]protocol.Activity_Item)
@@ -164,9 +173,7 @@ state_destroy :: proc(st: ^Client_State) {
 	delete(st.custom_emoji)
 	for k, list in st.typing_by_channel {
 		for entry in list {
-			if len(entry.actor_id) > 0 {
-				delete(entry.actor_id)
-			}
+			destroy_typing_entry(entry)
 		}
 		delete(list)
 		if len(k) > 0 {
@@ -174,6 +181,16 @@ state_destroy :: proc(st: ^Client_State) {
 		}
 	}
 	delete(st.typing_by_channel)
+	for k, list in st.typing_by_thread {
+		for entry in list {
+			destroy_typing_entry(entry)
+		}
+		delete(list)
+		if len(k) > 0 {
+			delete(k)
+		}
+	}
+	delete(st.typing_by_thread)
 	delete(st.channel_unread_divider_seq)
 	delete(st.threads)
 	delete(st.activity)
@@ -194,28 +211,178 @@ state_destroy :: proc(st: ^Client_State) {
 }
 
 @(private)
-clear_typer_locked :: proc(st: ^Client_State, channel_id, actor_id: string) -> bool {
-	if channel_id == "" || actor_id == "" {
+destroy_typing_entry :: proc(entry: Typing_Entry) {
+	if len(entry.actor_id) > 0 {
+		delete(entry.actor_id)
+	}
+	if len(entry.label) > 0 {
+		delete(entry.label)
+	}
+	if len(entry.channel_id) > 0 {
+		delete(entry.channel_id)
+	}
+}
+
+@(private)
+upsert_typing_entry_locked :: proc(
+	table: ^map[string][dynamic]Typing_Entry,
+	scope_key: string,
+	channel_id: string,
+	actor_id: string,
+	label: string,
+	now: i64,
+	exp: i64,
+) {
+	list, has := table^[scope_key]
+	if !has {
+		list = make([dynamic]Typing_Entry)
+	}
+	found := false
+	for i := len(list) - 1; i >= 0; i -= 1 {
+		if list[i].actor_id == actor_id {
+			list[i].expires_at = exp
+			if list[i].label != label {
+				if len(list[i].label) > 0 {
+					delete(list[i].label)
+				}
+				list[i].label = strings.clone(label) if label != "" else ""
+			}
+			found = true
+		} else if list[i].expires_at <= now {
+			destroy_typing_entry(list[i])
+			ordered_remove(&list, i)
+		}
+	}
+	if !found {
+		append(&list, Typing_Entry{
+			actor_id   = strings.clone(actor_id),
+			label      = strings.clone(label) if label != "" else "",
+			channel_id = strings.clone(channel_id) if channel_id != "" else "",
+			expires_at = exp,
+		})
+	}
+	if !has {
+		table^[strings.clone(scope_key)] = list
+	} else {
+		table^[scope_key] = list
+	}
+}
+
+@(private)
+clear_typer_from_map_locked :: proc(table: ^map[string][dynamic]Typing_Entry, scope_key, actor_id: string) -> bool {
+	if scope_key == "" || actor_id == "" {
 		return false
 	}
-	list, ok := st.typing_by_channel[channel_id]
+	list, ok := table^[scope_key]
 	if !ok {
 		return false
 	}
 	removed := false
 	for i := len(list) - 1; i >= 0; i -= 1 {
 		if list[i].actor_id == actor_id {
-			if len(list[i].actor_id) > 0 {
-				delete(list[i].actor_id)
-			}
+			destroy_typing_entry(list[i])
 			ordered_remove(&list, i)
 			removed = true
 		}
 	}
 	if removed {
-		st.typing_by_channel[channel_id] = list
+		table^[scope_key] = list
 	}
 	return removed
+}
+
+@(private)
+clear_typer_locked :: proc(st: ^Client_State, channel_id, actor_id: string) -> bool {
+	return clear_typer_from_map_locked(&st.typing_by_channel, channel_id, actor_id)
+}
+
+@(private)
+clear_thread_typer_locked :: proc(st: ^Client_State, thread_root_id, actor_id: string) -> bool {
+	return clear_typer_from_map_locked(&st.typing_by_thread, thread_root_id, actor_id)
+}
+
+@(private)
+clear_channel_thread_typers_locked :: proc(st: ^Client_State, channel_id, actor_id: string) -> bool {
+	if channel_id == "" || actor_id == "" {
+		return false
+	}
+	removed := false
+	for _, &list in st.typing_by_thread {
+		for i := len(list) - 1; i >= 0; i -= 1 {
+			if list[i].actor_id == actor_id && list[i].channel_id == channel_id {
+				destroy_typing_entry(list[i])
+				ordered_remove(&list, i)
+				removed = true
+			}
+		}
+	}
+	return removed
+}
+
+@(private)
+active_typers_from_map :: proc(
+	st: ^Client_State,
+	table: ^map[string][dynamic]Typing_Entry,
+	scope_key: string,
+	now_unix: i64,
+	allocator := context.temp_allocator,
+) -> []Active_Typer {
+	if scope_key == "" {
+		return nil
+	}
+	now := now_unix if now_unix > 0 else protocol.now_unix()
+	sync.mutex_lock(&st.mu)
+	defer sync.mutex_unlock(&st.mu)
+
+	list, ok := table^[scope_key]
+	if !ok || len(list) == 0 {
+		return nil
+	}
+
+	pruned := false
+	for i := len(list) - 1; i >= 0; i -= 1 {
+		entry := list[i]
+		if entry.expires_at <= now || (st.has_me && entry.actor_id == st.me.id) {
+			destroy_typing_entry(entry)
+			ordered_remove(&list, i)
+			pruned = true
+		}
+	}
+	if pruned {
+		table^[scope_key] = list
+		bump_version_locked(st)
+	}
+	if len(list) == 0 {
+		return nil
+	}
+	out := make([dynamic]Active_Typer, 0, len(list), allocator)
+	for entry in list {
+		append(&out, Active_Typer{
+			actor_id = strings.clone(entry.actor_id, allocator),
+			label    = strings.clone(entry.label, allocator) if entry.label != "" else "",
+		})
+	}
+	return out[:]
+}
+
+// Returns active (non-expired) channel-level typers (with optional agent labels) for `channel_id`.
+state_active_channel_typers :: proc(
+	st: ^Client_State,
+	channel_id: string,
+	now_unix: i64 = 0,
+	allocator := context.temp_allocator,
+) -> []Active_Typer {
+	return active_typers_from_map(st, &st.typing_by_channel, channel_id, now_unix, allocator)
+}
+
+// Returns active (non-expired) thread-scoped typers (with optional agent labels) for `thread_root_id`.
+state_active_thread_typers :: proc(
+	st: ^Client_State,
+	thread_root_id: string,
+	now_unix: i64 = 0,
+	allocator := context.temp_allocator,
+) -> []Active_Typer {
+	return active_typers_from_map(st, &st.typing_by_thread, thread_root_id, now_unix, allocator)
 }
 
 // Returns active (non-expired) typing actor IDs for `channel_id`, pruning expired entries and excluding `me.id`.
@@ -225,38 +392,18 @@ state_active_typers :: proc(
 	now_unix: i64 = 0,
 	allocator := context.temp_allocator,
 ) -> []string {
-	now := now_unix if now_unix > 0 else protocol.now_unix()
-	sync.mutex_lock(&st.mu)
-	defer sync.mutex_unlock(&st.mu)
-
-	list, ok := st.typing_by_channel[channel_id]
-	if !ok || len(list) == 0 {
+	entries := state_active_channel_typers(st, channel_id, now_unix, context.temp_allocator)
+	if len(entries) == 0 {
 		return nil
 	}
-
-	pruned := false
-	out := make([dynamic]string, 0, len(list), allocator)
-	for i := len(list) - 1; i >= 0; i -= 1 {
-		entry := list[i]
-		if entry.expires_at <= now || (st.has_me && entry.actor_id == st.me.id) {
-			if len(entry.actor_id) > 0 {
-				delete(entry.actor_id)
-			}
-			ordered_remove(&list, i)
-			pruned = true
-		}
-	}
-	if pruned {
-		st.typing_by_channel[channel_id] = list
-		bump_version_locked(st)
-	}
-	for entry in list {
+	out := make([dynamic]string, 0, len(entries), allocator)
+	for entry in entries {
 		append(&out, strings.clone(entry.actor_id, allocator))
 	}
 	return out[:]
 }
 
-// Prunes expired typing entries across all channels. Returns true if any entry expired.
+// Prunes expired typing entries across all channels and threads. Returns true if any entry expired.
 state_prune_expired_typers :: proc(st: ^Client_State, now_unix: i64 = 0) -> bool {
 	now := now_unix if now_unix > 0 else protocol.now_unix()
 	sync.mutex_lock(&st.mu)
@@ -266,9 +413,16 @@ state_prune_expired_typers :: proc(st: ^Client_State, now_unix: i64 = 0) -> bool
 	for _, &list in st.typing_by_channel {
 		for i := len(list) - 1; i >= 0; i -= 1 {
 			if list[i].expires_at <= now || (st.has_me && list[i].actor_id == st.me.id) {
-				if len(list[i].actor_id) > 0 {
-					delete(list[i].actor_id)
-				}
+				destroy_typing_entry(list[i])
+				ordered_remove(&list, i)
+				pruned = true
+			}
+		}
+	}
+	for _, &list in st.typing_by_thread {
+		for i := len(list) - 1; i >= 0; i -= 1 {
+			if list[i].expires_at <= now || (st.has_me && list[i].actor_id == st.me.id) {
+				destroy_typing_entry(list[i])
 				ordered_remove(&list, i)
 				pruned = true
 			}
@@ -387,9 +541,7 @@ state_load_workspace_core :: proc(st: ^Client_State, api: ^API_Client, workspace
 	clear(&st.custom_emoji)
 	for k, list in st.typing_by_channel {
 		for entry in list {
-			if len(entry.actor_id) > 0 {
-				delete(entry.actor_id)
-			}
+			destroy_typing_entry(entry)
 		}
 		delete(list)
 		if len(k) > 0 {
@@ -397,6 +549,16 @@ state_load_workspace_core :: proc(st: ^Client_State, api: ^API_Client, workspace
 		}
 	}
 	clear(&st.typing_by_channel)
+	for k, list in st.typing_by_thread {
+		for entry in list {
+			destroy_typing_entry(entry)
+		}
+		delete(list)
+		if len(k) > 0 {
+			delete(k)
+		}
+	}
+	clear(&st.typing_by_thread)
 	clear(&st.channel_unread_divider_seq)
 	// #59 Agents: clear workspace-scoped agent caches
 	clear_agent_state_locked(st)
@@ -822,6 +984,7 @@ state_apply_ws_frame :: proc(st: ^Client_State, raw_json: string) {
 		actor_id:       string `json:"actor_id"`,
 		channel_id:     string `json:"channel_id"`,
 		thread_root_id: string `json:"thread_root_id"`,
+		label:          string `json:"label"`,
 		online:         bool   `json:"online"`,
 		away:           bool   `json:"away"`,
 		state:          string `json:"state"`,
@@ -836,6 +999,7 @@ state_apply_ws_frame :: proc(st: ^Client_State, raw_json: string) {
 		channel_id:     string            `json:"channel_id"`,
 		thread_root_id: string            `json:"thread_root_id"`,
 		actor_id:       string            `json:"actor_id"`,
+		label:          string            `json:"label"`,
 		online:         bool              `json:"online"`,
 		away:           bool              `json:"away"`,
 		state:          string            `json:"state"`,
@@ -876,34 +1040,17 @@ state_apply_ws_frame :: proc(st: ^Client_State, raw_json: string) {
 		case "typing", "typing.start":
 			cid := f.channel_id if f.channel_id != "" else f.payload.channel_id
 			aid := f.actor_id if f.actor_id != "" else f.payload.actor_id
+			root_id := strings.trim_space(f.thread_root_id if f.thread_root_id != "" else f.payload.thread_root_id)
+			lbl := strings.trim_space(f.label if f.label != "" else f.payload.label)
 			if cid != "" && aid != "" {
 				now := protocol.now_unix()
 				exp := now + TYPING_TTL_SECONDS
 				sync.mutex_lock(&st.mu)
 				if !st.has_me || aid != st.me.id {
-					list, has := st.typing_by_channel[cid]
-					if !has {
-						list = make([dynamic]Typing_Entry)
-					}
-					found := false
-					for i := len(list) - 1; i >= 0; i -= 1 {
-						if list[i].actor_id == aid {
-							list[i].expires_at = exp
-							found = true
-						} else if list[i].expires_at <= now {
-							if len(list[i].actor_id) > 0 {
-								delete(list[i].actor_id)
-							}
-							ordered_remove(&list, i)
-						}
-					}
-					if !found {
-						append(&list, Typing_Entry{actor_id = strings.clone(aid), expires_at = exp})
-					}
-					if !has {
-						st.typing_by_channel[strings.clone(cid)] = list
+					if root_id != "" {
+						upsert_typing_entry_locked(&st.typing_by_thread, root_id, cid, aid, lbl, now, exp)
 					} else {
-						st.typing_by_channel[cid] = list
+						upsert_typing_entry_locked(&st.typing_by_channel, cid, cid, aid, lbl, now, exp)
 					}
 					bump_version_locked(st)
 				}
@@ -1096,7 +1243,13 @@ state_apply_ws_frame :: proc(st: ^Client_State, raw_json: string) {
 		msg: protocol.Message
 		if json.unmarshal(transmute([]byte)evt.payload_json, &msg) == nil {
 			request_unknown_actor_locked(st, msg.author_id)
-			if clear_typer_locked(st, msg.channel_id, msg.author_id) {
+			if msg.thread_root_id != "" {
+				cleared_th := clear_thread_typer_locked(st, msg.thread_root_id, msg.author_id)
+				cleared_ch := msg.also_send_to_channel && clear_typer_locked(st, msg.channel_id, msg.author_id)
+				if cleared_th || cleared_ch {
+					bump_version_locked(st)
+				}
+			} else if clear_typer_locked(st, msg.channel_id, msg.author_id) {
 				bump_version_locked(st)
 			}
 			if st.has_me && msg.author_id == st.me.id && (msg.channel_id in st.channel_unread_divider_seq) {
@@ -1497,6 +1650,7 @@ state_apply_ws_frame :: proc(st: ^Client_State, raw_json: string) {
 		p: Member_Rem
 		if json.unmarshal(transmute([]byte)evt.payload_json, &p, allocator = context.temp_allocator) == nil && p.channel_id != "" {
 			_ = clear_typer_locked(st, p.channel_id, p.actor_id)
+			_ = clear_channel_thread_typers_locked(st, p.channel_id, p.actor_id)
 			if st.has_me && p.actor_id == st.me.id {
 				for existing, idx in st.channels {
 					if existing.id == p.channel_id {

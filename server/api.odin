@@ -1291,7 +1291,21 @@ handle_channels_route :: proc(srv: ^Server, req: Http_Request, actor: protocol.A
 
 	case "typing":
 		if req.method == "POST" {
-			hub_broadcast_ephemeral(&srv.hub, actor.workspace_id, ch_id, "typing", actor.id)
+			Body :: struct {
+				thread_root_id: string `json:"thread_root_id"`,
+				label:          string `json:"label"`,
+			}
+			b: Body
+			trimmed_body := strings.trim_space(req.body)
+			if trimmed_body != "" {
+				if err := json.unmarshal(transmute([]byte)trimmed_body, &b, allocator = context.temp_allocator); err != nil {
+					return json_error(400, "invalid JSON body")
+				}
+			}
+			code, serr := server_send_typing(srv, actor, ch_id, b.thread_root_id, b.label)
+			if serr != "" {
+				return json_error(code, serr)
+			}
 			Ok :: struct {
 				ok: bool `json:"ok"`,
 			}

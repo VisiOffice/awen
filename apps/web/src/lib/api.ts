@@ -623,8 +623,11 @@ export class AwenApi {
     return this.request<AwenEvent>("DELETE", `/v1/messages/${messageId}/unfurls`);
   }
 
-  sendTyping(channelId: string) {
-    return this.request<{ ok: boolean }>("POST", `/v1/channels/${channelId}/typing`, {});
+  sendTyping(channelId: string, opts?: { thread_root_id?: string; label?: string }) {
+    const body: Record<string, string> = {};
+    if (opts?.thread_root_id) body.thread_root_id = opts.thread_root_id;
+    if (opts?.label) body.label = opts.label;
+    return this.request<{ ok: boolean }>("POST", `/v1/channels/${channelId}/typing`, body);
   }
 
   markRead(channelId: string, last_read_seq: number) {

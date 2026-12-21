@@ -444,6 +444,23 @@ api_post_message :: proc(
 	return msg, ""
 }
 
+api_send_typing :: proc(c: ^API_Client, channel_id: string, thread_root_id := "", label := "") -> string {
+	Body :: struct {
+		thread_root_id: string `json:"thread_root_id,omitempty"`,
+		label:          string `json:"label,omitempty"`,
+	}
+	payload, _ := json.marshal(
+		Body{thread_root_id = thread_root_id, label = label},
+		allocator = context.temp_allocator,
+	)
+	url := fmt.tprintf("%s/v1/channels/%s/typing", c.base_url, channel_id)
+	resp := httpclient.post(url, string(payload), api_headers(c, has_body = true), 10, context.temp_allocator)
+	if resp.err != "" || resp.status != 200 {
+		return api_error_message(resp, context.temp_allocator)
+	}
+	return ""
+}
+
 api_add_reaction :: proc(c: ^API_Client, message_id, emoji: string) -> string {
 	Body :: struct {
 		emoji: string `json:"emoji"`,
