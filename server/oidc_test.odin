@@ -770,3 +770,47 @@ test_oidc_visioffice_orgs_dms_reactions_unreads_and_backchannel_logout :: proc(t
 	testing.expect(t, ok)
 	testing.expect_value(t, st, 403)
 }
+
+@(test)
+test_org_sync_announces_added_renamed_and_reactivated_actors :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	srv := new(Server)
+	defer free(srv)
+	testing.expect_value(t, server_init(srv, Config{host = "127.0.0.1", port = 0}), "")
+	server_start_async(srv)
+	defer server_stop(srv)
+
+	sync_user :: proc(srv: ^Server, name: string, orgs: []External_Org_Spec) -> []protocol.Event {
+		user, err := store_upsert_user(&srv.store, "https://issuer.test", "sub-alex", "alex@example.com", name, "")
+		assert(err == "")
+		events := make([dynamic]protocol.Event, context.temp_allocator)
+		_ = store_sync_external_orgs(&srv.store, user, orgs, events = &events)
+		return events[:]
+	}
+	org := []External_Org_Spec{{organisation_id = "org-live-1", name = "Live Org", role = "member"}}
+
+	// Added: the event carries the whole actor and no channel, so everyone in the workspace gets it.
+	evts := sync_user(srv, "Alex", org)
+	testing.expect_value(t, len(evts), 1)
+	testing.expect_value(t, evts[0].type, "actor.updated")
+	testing.expect_value(t, evts[0].channel_id, "")
+	added: protocol.Actor
+	testing.expect(t, json.unmarshal(transmute([]byte)evts[0].payload_json, &added, allocator = context.temp_allocator) == nil)
+	testing.expect_value(t, added.display_name, "Alex")
+	testing.expect_value(t, added.id, evts[0].actor_id)
+
+	// Signing in again with nothing changed says nothing.
+	testing.expect_value(t, len(sync_user(srv, "Alex", org)), 0)
+
+	// Renamed.
+	evts = sync_user(srv, "Alex P", org)
+	testing.expect_value(t, len(evts), 1)
+	testing.expect(t, strings.contains(evts[0].payload_json, `"Alex P"`))
+
+	// Left, then came back.
+	testing.expect_value(t, len(sync_user(srv, "Alex P", nil)), 0)
+	evts = sync_user(srv, "Alex P", org)
+	testing.expect_value(t, len(evts), 1)
+	testing.expect_value(t, evts[0].actor_id, added.id)
+}

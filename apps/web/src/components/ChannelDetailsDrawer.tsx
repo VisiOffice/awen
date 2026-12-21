@@ -37,6 +37,7 @@ import type {
   ChannelPin,
   CustomEmoji,
 } from "../lib/types";
+import { UNKNOWN_ACTOR_NAME } from "../lib/types";
 import { MarkdownBody } from "./MarkdownBody";
 
 export type ChannelDetailsTab = "pins" | "members" | "files";
@@ -380,7 +381,7 @@ export function ChannelDetailsDrawer({
                         <div style={{ minWidth: 0 }}>
                           <div style={{ display: "flex", alignItems: "center", gap: 5 }}>
                             <span className="message-author" style={{ fontSize: 13 }}>
-                              {author?.display_name ?? msg.author_id}
+                              {author?.display_name ?? UNKNOWN_ACTOR_NAME}
                             </span>
                             {isAgent && (
                               <span className="badge badge-agent">

@@ -102,6 +102,7 @@ WebSocket connections authenticate via `Authorization: Bearer <actor_token>` or 
 - `message.created`, `message.updated`, `message.deleted`
 - `reaction.added`, `reaction.removed`
 - `channel.created`, `member.joined`
+- `actor.updated`: someone was added to the workspace, reactivated or renamed. `channel_id` is empty and the payload is the full actor. A client that sees an unknown actor ID should fetch `GET /v1/workspaces/:ws/actors` again.
 - `jam.started`, `jam.ended`, `jam.transcript`
 - `agent.status`, `agent.draft`, `agent.draft_resolved`, `agent.suggestion`, `agent.suggestion_resolved`, `agent.profile_updated`, `agent.automation_due`, `agent.trigger`
 

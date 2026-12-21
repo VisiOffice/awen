@@ -1,6 +1,7 @@
 import { useState, type KeyboardEvent } from "react";
 import { Bot, Hash, Lock, Menu, MessageCircle, MessageSquare, PanelLeft, RefreshCw, Send } from "lucide-react";
 import type { Actor, CustomEmoji, ThreadSummary } from "../lib/types";
+import { UNKNOWN_ACTOR_NAME } from "../lib/types";
 import { MarkdownBody } from "./MarkdownBody";
 
 interface ThreadsViewProps {
@@ -204,7 +205,7 @@ export function ThreadsView({
                           </div>
                           <div className="message-content">
                             <div className="message-meta">
-                              <span className="message-author">{ra?.display_name ?? r.author_id}</span>
+                              <span className="message-author">{ra?.display_name ?? UNKNOWN_ACTOR_NAME}</span>
                               <span className="message-time">{formatTime(r.created_at)}</span>
                             </div>
                             <MarkdownBody

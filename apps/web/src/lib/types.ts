@@ -27,6 +27,9 @@ export interface AuthSessionResponse {
   workspaces?: Workspace[];
 }
 
+/** Shown for an actor whose name isn't loaded yet, never the raw ID. */
+export const UNKNOWN_ACTOR_NAME = "Unknown member";
+
 export interface Actor {
   id: string;
   workspace_id: string;

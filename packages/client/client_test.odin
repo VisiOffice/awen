@@ -1256,3 +1256,35 @@ test_jam_transcript_ws_ingestion_and_dedup :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(got), 2)
 	testing.expect_value(t, got[1].text, "Let us ship #37 today!")
 }
+
+@(test)
+test_state_learns_new_and_unknown_actors :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	st: Client_State
+	state_init(&st)
+	defer state_destroy(&st)
+	append(&st.channels, protocol.Channel{id = "ch_gen", kind = "public", name = "general"})
+
+	// Someone unknown posts: ask for a fresh list, and never show their raw ID.
+	state_apply_ws_frame(&st, `{"op":"event","event":{"seq":1,"id":"e1","workspace_id":"ws1","channel_id":"ch_gen","actor_id":"act_new","type":"message.created","payload_json":"{\"id\":\"m1\",\"seq\":1,\"channel_id\":\"ch_gen\",\"author_id\":\"act_new\",\"body\":\"hi\"}","created_at":1}}`)
+	testing.expect(t, st.pending_actors_refresh)
+	testing.expect_value(t, st.notification_title, UNKNOWN_ACTOR_NAME)
+
+	// Someone unknown comes online.
+	st.pending_actors_refresh = false
+	state_apply_ws_frame(&st, `{"op":"ephemeral","type":"presence.updated","actor_id":"act_new","online":true,"payload":{"actor_id":"act_new","online":true},"ts":2}`)
+	testing.expect(t, st.pending_actors_refresh)
+
+	// actor.updated adds them, then renames them without a second entry.
+	st.pending_actors_refresh = false
+	state_apply_ws_frame(&st, `{"op":"event","event":{"seq":2,"id":"e2","workspace_id":"ws1","channel_id":"","actor_id":"act_new","type":"actor.updated","payload_json":"{\"id\":\"act_new\",\"workspace_id\":\"ws1\",\"kind\":\"human\",\"handle\":\"alex\",\"display_name\":\"Alex\",\"status\":\"active\"}","created_at":2}}`)
+	state_apply_ws_frame(&st, `{"op":"event","event":{"seq":3,"id":"e3","workspace_id":"ws1","channel_id":"","actor_id":"act_new","type":"actor.updated","payload_json":"{\"id\":\"act_new\",\"workspace_id\":\"ws1\",\"kind\":\"human\",\"handle\":\"alex\",\"display_name\":\"Alex P\",\"status\":\"active\"}","created_at":3}}`)
+	testing.expect_value(t, len(st.actors), 1)
+	testing.expect_value(t, st.actors[0].display_name, "Alex P")
+
+	// Now known: their messages use the name and need no refresh.
+	state_apply_ws_frame(&st, `{"op":"event","event":{"seq":4,"id":"e4","workspace_id":"ws1","channel_id":"ch_gen","actor_id":"act_new","type":"message.created","payload_json":"{\"id\":\"m2\",\"seq\":4,\"channel_id\":\"ch_gen\",\"author_id\":\"act_new\",\"body\":\"hello\"}","created_at":4}}`)
+	testing.expect(t, !st.pending_actors_refresh)
+	testing.expect_value(t, st.notification_title, "Alex P")
+}

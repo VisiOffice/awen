@@ -850,6 +850,7 @@ state_apply_ws_frame :: proc(st: ^Client_State, raw_json: string) {
 					} else {
 						st.online_actor_ids[strings.clone(aid)] = true
 					}
+					request_unknown_actor_locked(st, aid)
 				} else {
 					delete_key(&st.online_actor_ids, aid)
 				}
@@ -970,6 +971,26 @@ state_apply_ws_frame :: proc(st: ^Client_State, raw_json: string) {
 			}
 		}
 
+	case "actor.updated":
+		a: protocol.Actor
+		if json.unmarshal(transmute([]byte)evt.payload_json, &a) == nil && a.id != "" {
+			found := false
+			for &existing in st.actors {
+				if existing.id == a.id {
+					existing = a
+					found = true
+					break
+				}
+			}
+			if !found {
+				append(&st.actors, a)
+			}
+			if st.has_me && st.me.id == a.id {
+				st.me.display_name = a.display_name
+			}
+			bump_version_locked(st)
+		}
+
 	case "actor.status_updated":
 		Status_Payload :: struct {
 			id:           string `json:"id"`,
@@ -1073,6 +1094,7 @@ state_apply_ws_frame :: proc(st: ^Client_State, raw_json: string) {
 	case "message.created":
 		msg: protocol.Message
 		if json.unmarshal(transmute([]byte)evt.payload_json, &msg) == nil {
+			request_unknown_actor_locked(st, msg.author_id)
 			if clear_typer_locked(st, msg.channel_id, msg.author_id) {
 				bump_version_locked(st)
 			}
@@ -1633,13 +1655,35 @@ state_apply_ws_frame :: proc(st: ^Client_State, raw_json: string) {
 }
 
 @(private = "file")
+actor_known_locked :: proc(st: ^Client_State, actor_id: string) -> bool {
+	for a in st.actors {
+		if a.id == actor_id {
+			return true
+		}
+	}
+	return false
+}
+
+// Asks for a fresh actor list when someone we don't know posts or comes online,
+// for example because the event that added them was missed.
+@(private = "file")
+request_unknown_actor_locked :: proc(st: ^Client_State, actor_id: string) {
+	if actor_id != "" && !actor_known_locked(st, actor_id) {
+		st.pending_actors_refresh = true
+	}
+}
+
+// Shown for an actor whose name isn't loaded yet, never the raw ID.
+UNKNOWN_ACTOR_NAME :: "Unknown member"
+
+@(private = "file")
 lookup_actor_name_locked :: proc(st: ^Client_State, actor_id: string) -> string {
 	for a in st.actors {
 		if a.id == actor_id {
 			return a.display_name if a.display_name != "" else a.handle
 		}
 	}
-	return actor_id
+	return UNKNOWN_ACTOR_NAME
 }
 
 @(private = "file")

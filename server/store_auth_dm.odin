@@ -476,11 +476,14 @@ External_Org_Spec :: struct {
 }
 
 // Syncs a VisiOffice user's organisation memberships into Awen workspaces and actors.
+// When events is given, it receives an "actor.updated" event for each actor that
+// was added, reactivated or renamed, for the caller to broadcast.
 store_sync_external_orgs :: proc(
 	s: ^Store,
 	user: protocol.User,
 	orgs: []External_Org_Spec,
 	allocator := context.temp_allocator,
+	events: ^[dynamic]protocol.Event = nil,
 ) -> (
 	revoked_actor_ids: []string,
 ) {
@@ -577,6 +580,7 @@ store_sync_external_orgs :: proc(
 		if existing_wm, has_wm := s.workspace_members[wk]; has_wm {
 			actor_id = existing_wm.actor_id
 			if act, aok := s.actors[actor_id]; aok {
+				prev_status, prev_name := act.status, act.display_name
 				act.status = "active"
 				if user.display_name != "" {
 					act.display_name = strings.clone(user.display_name)
@@ -588,6 +592,12 @@ store_sync_external_orgs :: proc(
 						"UPDATE actors SET status = 'active', display_name = $2 WHERE id = $1",
 						{actor_id, act.display_name},
 					)
+				}
+				if act.status != prev_status || act.display_name != prev_name {
+					evt := append_event_locked(s, ws_id, "", act.id, "actor.updated", act)
+					if events != nil {
+						append(events, evt)
+					}
 				}
 			}
 		} else {
@@ -626,6 +636,10 @@ store_sync_external_orgs :: proc(
 					"INSERT INTO actors (id, workspace_id, user_id, kind, handle, display_name, status, created_at) VALUES ($1, $2, $3, 'human', $4, $5, 'active', $6)",
 					{act.id, act.workspace_id, act.user_id, act.handle, act.display_name, fmt.tprintf("%d", now)},
 				)
+			}
+			evt := append_event_locked(s, ws_id, "", act.id, "actor.updated", act)
+			if events != nil {
+				append(events, evt)
 			}
 		}
 
