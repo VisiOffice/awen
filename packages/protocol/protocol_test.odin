@@ -417,3 +417,60 @@ test_typing_ephemeral_json_roundtrip_and_omitempty :: proc(t: ^testing.T) {
 	testing.expect_value(t, decoded.label, "Visitor")
 	testing.expect_value(t, decoded.ts, i64(1734180002))
 }
+
+@(test)
+test_external_thread_and_internal_note_json :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	plain := Message{
+		id           = "msg_1",
+		seq          = 1,
+		workspace_id = "ws_1",
+		channel_id   = "ch_1",
+		author_id    = "act_1",
+		body         = "hello",
+		created_at   = 100,
+	}
+	plain_bytes, perr := json.marshal(plain, allocator = context.temp_allocator)
+	testing.expect(t, perr == nil)
+	testing.expect(t, !strings.contains(string(plain_bytes), `"external_thread"`), "plain message must omit external_thread")
+	testing.expect(t, !strings.contains(string(plain_bytes), `"internal":true`), "plain message must not have internal:true")
+
+	ext_root := plain
+	ext_root.author_id = "agt_1"
+	ext_root.external_thread = External_Thread{
+		app     = "chat",
+		channel = "web-widget",
+		label   = "Chat visitor",
+		state   = "waiting",
+		url     = "https://chat.visioffice.app/conversations/conv_1",
+	}
+	ext_bytes, eerr := json.marshal(ext_root, allocator = context.temp_allocator)
+	testing.expect(t, eerr == nil)
+	testing.expect(t, strings.contains(string(ext_bytes), `"external_thread":{`))
+	testing.expect(t, strings.contains(string(ext_bytes), `"state":"waiting"`))
+	testing.expect(t, strings.contains(string(ext_bytes), `"url":"https://chat.visioffice.app/conversations/conv_1"`))
+
+	decoded_root: Message
+	testing.expect(t, json.unmarshal(ext_bytes, &decoded_root, allocator = context.temp_allocator) == nil)
+	ext, has_ext := decoded_root.external_thread.?
+	testing.expect(t, has_ext, "decoded message must retain external_thread")
+	testing.expect_value(t, ext.app, "chat")
+	testing.expect_value(t, ext.channel, "web-widget")
+	testing.expect_value(t, ext.label, "Chat visitor")
+	testing.expect_value(t, ext.state, "waiting")
+	testing.expect_value(t, ext.url, "https://chat.visioffice.app/conversations/conv_1")
+
+	note := plain
+	note.id = "msg_2"
+	note.thread_root_id = "msg_1"
+	note.internal = true
+	note_bytes, nerr := json.marshal(note, allocator = context.temp_allocator)
+	testing.expect(t, nerr == nil)
+	testing.expect(t, strings.contains(string(note_bytes), `"internal":true`))
+
+	decoded_note: Message
+	testing.expect(t, json.unmarshal(note_bytes, &decoded_note, allocator = context.temp_allocator) == nil)
+	testing.expect_value(t, decoded_note.internal, true)
+	testing.expect_value(t, decoded_note.thread_root_id, "msg_1")
+}

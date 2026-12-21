@@ -15,6 +15,8 @@ import "core:strings"
 import "dagda:dagda"
 import "dagda:dagda/sdlhost"
 
+import "awen:protocol"
+
 // Reserved Object_Id allocations (4_900 .. 4_999).
 ID_POLISH_THREAD_CARD         :: dagda.Object_Id(4_900)
 ID_POLISH_TH_BCAST_BG         :: dagda.Object_Id(4_901)
@@ -118,12 +120,13 @@ thread_composer_can_send :: proc(app: ^Desktop_App) -> bool {
 	return len(strings.trim_space(app.thread_text)) > 0
 }
 
-compute_thread_composer_layout :: proc(app: ^Desktop_App, panel_w: f32) -> Thread_Composer_Layout {
+compute_thread_composer_layout :: proc(app: ^Desktop_App, panel_w: f32, is_external := false) -> Thread_Composer_Layout {
 	card_w := max(panel_w - THREAD_COMP_MARGIN_X * 2, 180)
 	field_w := max(card_w - 10, 120)
 	lines := clamp(compute_composer_visual_lines(app.thread_text, field_w), THREAD_COMP_MIN_LINES, THREAD_COMP_MAX_LINES)
 	input_h := max(f32(lines) * THREAD_COMP_LINE_H + THREAD_COMP_INPUT_VPAD, 48)
-	card_h := input_h + THREAD_COMP_BOTTOM_H
+	mode_h: f32 = EXT_MODE_ROW_H if is_external else 0
+	card_h := mode_h + input_h + THREAD_COMP_BOTTOM_H
 	total_h := THREAD_COMP_TOP_PAD + card_h + THREAD_COMP_BOT_PAD
 	return {
 		card_w  = card_w,
@@ -144,11 +147,30 @@ build_unified_thread_composer :: proc(
 	tip_n: ^int,
 	panel_x, comp_y, panel_w: f32,
 	ch_name, ch_kind: string,
+	is_external := false,
+	ext_meta := protocol.External_Thread{},
 ) {
 	sync_composer_field_colors(app)
 
 	t := app.theme
-	lay := compute_thread_composer_layout(app, panel_w)
+	lay := compute_thread_composer_layout(app, panel_w, is_external)
+	internal_mode := is_external && app.ext_ui.thread_internal_mode
+	mode_h: f32 = EXT_MODE_ROW_H if is_external else 0
+
+	// Update thread composer placeholder for external threads / internal note mode.
+	if app.placeholders[3].id == ID_THREAD_FIELD {
+		if internal_mode {
+			app.placeholders[3].text = "Write an internal note… (not sent to visitor)"
+		} else if is_external {
+			if ext_meta.state == "resolved" {
+				app.placeholders[3].text = "Reply to reopen & message visitor… (// for note)"
+			} else {
+				app.placeholders[3].text = "Reply to visitor… (type // for internal note)"
+			}
+		} else {
+			app.placeholders[3].text = "Reply in thread…"
+		}
+	}
 
 	// Top hairline separating replies list from thread composer area.
 	add_rect(app, c, ID_THREAD_COMP_DIV, "thread.comp_div", {panel_x + 1, comp_y, panel_w - 1, 1}, t.border_subtle)
@@ -158,14 +180,25 @@ build_unified_thread_composer :: proc(
 	card_w := lay.card_w
 	card_h := lay.card_h
 
-	// 1. Rounded outer composer card container (radius=10, accent border when focused).
+	// 1. Rounded outer composer card container (radius=10, accent border when focused, amber tint in internal note mode).
+	card_fill := t.bg_surface
 	card_border := t.accent if app.polish.thread_focused else t.border
+	if internal_mode {
+		nbg, nborder, _, _ := internal_note_colors(t)
+		card_fill = nbg
+		card_border = nborder
+	}
 	add_rect(
 		app, c,
 		ID_POLISH_THREAD_CARD, "thread.composer_card",
 		{card_x, card_y, card_w, card_h},
-		t.bg_surface, card_border, 1, THREAD_COMP_CARD_RADIUS,
+		card_fill, card_border, 1, THREAD_COMP_CARD_RADIUS,
 	)
+
+	// 1b. Segmented Reply / Internal note toggle inside the top of external thread composer cards.
+	if is_external {
+		build_thread_composer_mode_toggle(app, c, internal_mode, card_x, card_y, card_w)
+	}
 
 	// 2. Seamless borderless inner multiline thread input (`ID_THREAD_FIELD`),
 	//    inset cleanly inside the corner_radius=10 outer card border so the
@@ -174,14 +207,14 @@ build_unified_thread_composer :: proc(
 		info   = {id = ID_THREAD_FIELD, role = "thread.composer"},
 		kind   = .Label,
 		text   = app.thread_text,
-		bounds = {card_x + 5, card_y + 3, lay.field_w, lay.input_h - 3},
+		bounds = {card_x + 5, card_y + mode_h + 3, lay.field_w, lay.input_h - 3},
 	})
 	add_composer_mention_highlights(app, c, ID_THREAD_FIELD, app.thread_text, app.thread_mention_spans[:])
 
 	// 3. Integrated bottom row inside the card:
-	//    Left:  styled pill/checkbox toggle `Also send to #channel` (`ID_THREAD_BROADCAST`)
+	//    Left:  styled pill/checkbox toggle `Also send to #channel` (`ID_THREAD_BROADCAST`) (hidden in internal note mode)
 	//    Right: muted-when-empty `IMG_ICON_SEND` button (`ID_THREAD_SEND`)
-	bot_y := card_y + lay.input_h
+	bot_y := card_y + mode_h + lay.input_h
 	clear_col := dagda.Color{0, 0, 0, 0}
 	glass_hover := dagda.Color{255, 255, 255, 18} if t.is_dark else dagda.Color{15, 23, 42, 12}
 
@@ -191,57 +224,59 @@ build_unified_thread_composer :: proc(
 	send_x := card_x + card_w - 8 - send_w
 	send_y := bot_y + 3
 
-	// 3b. Left-side "Also send to #channel" styled checkbox pill toggle.
-	bcast_x := card_x + 8
-	bcast_y := bot_y + 4
-	bcast_h: f32 = 26
-	max_bcast_w := max(send_x - bcast_x - 8, 96)
+	// 3b. Left-side "Also send to #channel" styled checkbox pill toggle (omitted for internal notes).
+	if !internal_mode {
+		bcast_x := card_x + 8
+		bcast_y := bot_y + 4
+		bcast_h: f32 = 26
+		max_bcast_w := max(send_x - bcast_x - 8, 96)
 
-	bcast_txt: string
-	if ch_kind == "dm" || ch_kind == "group_dm" || ch_name == "" {
-		bcast_txt = fmt.bprintf(app.polish.thread_bcast_buf[:], "Also send to %s", ch_name != "" ? "DM" : "channel")
-	} else {
-		max_ch_chars := max(int((max_bcast_w - 108) / 6.8), 6)
-		short_ch := truncate_preview(ch_name, min(max_ch_chars, 18), context.temp_allocator)
-		bcast_txt = fmt.bprintf(app.polish.thread_bcast_buf[:], "Also send to #%s", short_ch)
-	}
-	lbl_measured_w := math.ceil(sdlhost.measure_text(bcast_txt, 11).width) + 6
-	bcast_w := clamp(28 + lbl_measured_w + 8, 108, max_bcast_w)
+		bcast_txt: string
+		if ch_kind == "dm" || ch_kind == "group_dm" || ch_name == "" {
+			bcast_txt = fmt.bprintf(app.polish.thread_bcast_buf[:], "Also send to %s", ch_name != "" ? "DM" : "channel")
+		} else {
+			max_ch_chars := max(int((max_bcast_w - 108) / 6.8), 6)
+			short_ch := truncate_preview(ch_name, min(max_ch_chars, 18), context.temp_allocator)
+			bcast_txt = fmt.bprintf(app.polish.thread_bcast_buf[:], "Also send to #%s", short_ch)
+		}
+		lbl_measured_w := math.ceil(sdlhost.measure_text(bcast_txt, 11).width) + 6
+		bcast_w := clamp(28 + lbl_measured_w + 8, 108, max_bcast_w)
 
-	checked := app.thread_broadcast
-	bcast_bg_fill := t.accent_soft if checked else clear_col
-	bcast_bg_border := t.accent if checked else clear_col
-	bcast_bg_sw: f32 = 1 if checked else 0
-	box_fill := t.accent if checked else t.bg_card
-	box_border := t.accent if checked else t.text_muted
-	bcast_txt_col := (t.accent_hover if t.is_dark else t.accent) if checked else t.text_secondary
+		checked := app.thread_broadcast
+		bcast_bg_fill := t.accent_soft if checked else clear_col
+		bcast_bg_border := t.accent if checked else clear_col
+		bcast_bg_sw: f32 = 1 if checked else 0
+		box_fill := t.accent if checked else t.bg_card
+		box_border := t.accent if checked else t.text_muted
+		bcast_txt_col := (t.accent_hover if t.is_dark else t.accent) if checked else t.text_secondary
 
-	// Decorative broadcast layers FIRST (underneath `ID_THREAD_BROADCAST`).
-	add_rect(app, c, ID_POLISH_TH_BCAST_BG, "thread.broadcast_bg", {bcast_x, bcast_y, bcast_w, bcast_h}, bcast_bg_fill, bcast_bg_border, bcast_bg_sw, 7)
-	box_x := bcast_x + 7
-	box_y := bcast_y + 6
-	add_rect(app, c, ID_POLISH_TH_BCAST_BOX, "thread.broadcast_box", {box_x, box_y, 14, 14}, box_fill, box_border, 1.5, 4)
-	if checked {
-		add_label(app, c, ID_POLISH_TH_BCAST_CHK, "thread.broadcast_chk", "✓", {box_x, box_y - 1, 14, 15}, {
-			box = .None, color = {255, 255, 255, 255}, font_size = 10, align = .Center, valign = .Middle, inset = 0,
+		// Decorative broadcast layers FIRST (underneath `ID_THREAD_BROADCAST`).
+		add_rect(app, c, ID_POLISH_TH_BCAST_BG, "thread.broadcast_bg", {bcast_x, bcast_y, bcast_w, bcast_h}, bcast_bg_fill, bcast_bg_border, bcast_bg_sw, 7)
+		box_x := bcast_x + 7
+		box_y := bcast_y + 6
+		add_rect(app, c, ID_POLISH_TH_BCAST_BOX, "thread.broadcast_box", {box_x, box_y, 14, 14}, box_fill, box_border, 1.5, 4)
+		if checked {
+			add_label(app, c, ID_POLISH_TH_BCAST_CHK, "thread.broadcast_chk", "✓", {box_x, box_y - 1, 14, 15}, {
+				box = .None, color = {255, 255, 255, 255}, font_size = 10, align = .Center, valign = .Middle, inset = 0,
+			})
+		}
+		add_label(app, c, ID_POLISH_TH_BCAST_LBL, "thread.broadcast_lbl", bcast_txt, {bcast_x + 26, bcast_y + 2, max(bcast_w - 32, 48), bcast_h - 4}, {
+			box = .None, color = bcast_txt_col, font_size = 11, align = .Left, valign = .Middle, inset = 0,
 		})
-	}
-	add_label(app, c, ID_POLISH_TH_BCAST_LBL, "thread.broadcast_lbl", bcast_txt, {bcast_x + 26, bcast_y + 2, max(bcast_w - 32, 48), bcast_h - 4}, {
-		box = .None, color = bcast_txt_col, font_size = 11, align = .Left, valign = .Middle, inset = 0,
-	})
 
-	// Interactive transparent .Button ON TOP (`ID_THREAD_BROADCAST`).
-	add_button(app, c, ID_THREAD_BROADCAST, "thread.broadcast", "", {bcast_x, bcast_y, bcast_w, bcast_h}, {
-		fill          = clear_col,
-		hover         = glass_hover,
-		border        = clear_col,
-		text          = clear_col,
-		corner_radius = 7,
-		font_size     = 11,
-	})
-	if tip_n != nil && tip_n^ < MAX_TOOLTIPS {
-		app.tooltips[tip_n^] = {id = ID_THREAD_BROADCAST, text = "Also post this reply to the channel"}
-		tip_n^ += 1
+		// Interactive transparent .Button ON TOP (`ID_THREAD_BROADCAST`).
+		add_button(app, c, ID_THREAD_BROADCAST, "thread.broadcast", "", {bcast_x, bcast_y, bcast_w, bcast_h}, {
+			fill          = clear_col,
+			hover         = glass_hover,
+			border        = clear_col,
+			text          = clear_col,
+			corner_radius = 7,
+			font_size     = 11,
+		})
+		if tip_n != nil && tip_n^ < MAX_TOOLTIPS {
+			app.tooltips[tip_n^] = {id = ID_THREAD_BROADCAST, text = "Also post this reply to the channel"}
+			tip_n^ += 1
+		}
 	}
 
 	// 3c. Right-side muted-when-empty Send icon button (`ID_THREAD_SEND`).

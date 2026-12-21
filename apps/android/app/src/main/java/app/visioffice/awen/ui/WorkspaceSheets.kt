@@ -930,7 +930,7 @@ fun ThreadSheet(
     canResolveDrafts: Boolean,
     onTyping: () -> Unit = {},
     onLoadReplies: suspend () -> List<Message>,
-    onSendReply: suspend (body: String, alsoSendToChannel: Boolean) -> Message?,
+    onSendReply: suspend (body: String, alsoSendToChannel: Boolean, internal: Boolean) -> Message?,
     onSendDraft: suspend (draftId: String, channelId: String, editedBody: String?) -> Result<DraftSendResponse>,
     onDiscardDraft: suspend (draftId: String, channelId: String) -> Result<Unit>,
     onStaleDraft: (channelId: String, draftId: String, notice: String) -> Unit,
@@ -944,6 +944,9 @@ fun ThreadSheet(
     var replies by remember(root.id) { mutableStateOf<List<Message>>(emptyList()) }
     var replyDraft by remember(root.id) { mutableStateOf("") }
     var alsoSendToChannel by remember(root.id) { mutableStateOf(false) }
+    var isInternalNote by remember(root.id) { mutableStateOf(false) }
+    val externalThread = root.externalThread
+    val isExternalThread = externalThread != null
 
     val threadDrafts = remember(agentState, root.channelId, root.id) {
         agentState.pendingDraftsForThread(root.channelId, root.id)
@@ -997,6 +1000,12 @@ fun ThreadSheet(
                         root.approval?.let { approval ->
                             MessageApprovalAttribution(approval = approval, actorsById = actorsById)
                         }
+                        externalThread?.let { ext ->
+                            ExternalThreadBadge(
+                                externalThread = ext,
+                                modifier = Modifier.padding(vertical = 3.dp),
+                            )
+                        }
                         Text(root.body, style = MaterialTheme.typography.bodyMedium)
                     }
                 }
@@ -1008,38 +1017,55 @@ fun ThreadSheet(
             ) {
                 items(replies, key = { it.id }) { r ->
                     val author = actorsById[r.authorId]
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Top) {
-                        Box(
-                            modifier = Modifier.clickable(enabled = author?.isAgent == true) {
-                                if (author != null && author.isAgent) onInspectAgent(author)
-                            },
+                    val isNote = r.internal
+                    val noteBg = Color(0x1FF59E0B)
+                    val noteBorder = Color(0x66F59E0B)
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = if (isNote) noteBg else Color.Transparent,
+                        border = if (isNote) BorderStroke(1.dp, noteBorder) else null,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(if (isNote) 8.dp else 0.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.Top,
                         ) {
-                            PresenceAvatar(author, r.authorId, r.authorId in onlineActorIds, size = 26.dp)
-                        }
-                        Column(modifier = Modifier.weight(1f)) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    author?.displayName ?: r.authorId,
-                                    fontWeight = FontWeight.SemiBold,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier
-                                        .weight(1f, fill = false)
-                                        .clickable(enabled = author?.isAgent == true) {
-                                            if (author != null && author.isAgent) onInspectAgent(author)
-                                        },
-                                )
-                                if (author?.isAgent == true) AgentAIBadge()
-                                if (r.proactive) ProactiveMessageBadge()
-                                if (r.alsoSendToChannel) {
-                                    Text("broadcast", style = MaterialTheme.typography.labelSmall, color = AwenAccent, maxLines = 1)
+                            Box(
+                                modifier = Modifier.clickable(enabled = author?.isAgent == true) {
+                                    if (author != null && author.isAgent) onInspectAgent(author)
+                                },
+                            ) {
+                                PresenceAvatar(author, r.authorId, r.authorId in onlineActorIds, size = 26.dp)
+                            }
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        author?.displayName ?: r.authorId,
+                                        fontWeight = FontWeight.SemiBold,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier
+                                            .weight(1f, fill = false)
+                                            .clickable(enabled = author?.isAgent == true) {
+                                                if (author != null && author.isAgent) onInspectAgent(author)
+                                            },
+                                    )
+                                    if (author?.isAgent == true) AgentAIBadge()
+                                    if (r.proactive) ProactiveMessageBadge()
+                                    if (r.alsoSendToChannel) {
+                                        Text("broadcast", style = MaterialTheme.typography.labelSmall, color = AwenAccent, maxLines = 1)
+                                    }
                                 }
+                                if (isNote) {
+                                    InternalNoteBadge()
+                                }
+                                r.approval?.let { approval ->
+                                    MessageApprovalAttribution(approval = approval, actorsById = actorsById)
+                                }
+                                Text(r.body, style = MaterialTheme.typography.bodySmall)
                             }
-                            r.approval?.let { approval ->
-                                MessageApprovalAttribution(approval = approval, actorsById = actorsById)
-                            }
-                            Text(r.body, style = MaterialTheme.typography.bodySmall)
                         }
                     }
                 }
@@ -1098,37 +1124,87 @@ fun ThreadSheet(
                 )
             }
 
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.clickable { alsoSendToChannel = !alsoSendToChannel },
-            ) {
-                Checkbox(checked = alsoSendToChannel, onCheckedChange = { alsoSendToChannel = it })
-                Text("Also send to #$channelName", style = MaterialTheme.typography.bodySmall)
+            if (externalThread != null) {
+                ExternalThreadBanner(
+                    externalThread = externalThread,
+                    isInternalNote = isInternalNote,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    FilterChip(
+                        selected = !isInternalNote,
+                        onClick = { isInternalNote = false },
+                        label = { Text("Reply", style = MaterialTheme.typography.labelMedium) },
+                    )
+                    FilterChip(
+                        selected = isInternalNote,
+                        onClick = {
+                            isInternalNote = true
+                            alsoSendToChannel = false
+                        },
+                        leadingIcon = {
+                            Icon(Icons.Default.Lock, contentDescription = null, modifier = Modifier.size(14.dp))
+                        },
+                        label = { Text("Internal note", style = MaterialTheme.typography.labelMedium) },
+                    )
+                }
+            }
+
+            if (!(isExternalThread && isInternalNote)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.clickable { alsoSendToChannel = !alsoSendToChannel },
+                ) {
+                    Checkbox(checked = alsoSendToChannel, onCheckedChange = { alsoSendToChannel = it })
+                    Text("Also send to #$channelName", style = MaterialTheme.typography.bodySmall)
+                }
             }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                val composerPlaceholder = when {
+                    isExternalThread && isInternalNote -> "Write an internal note… (not sent to visitor)"
+                    isExternalThread && externalThread?.state == "resolved" -> "Reply to reopen & message visitor… (// for note)"
+                    isExternalThread -> "Reply to visitor… (type // for internal note)"
+                    else -> "Reply in thread…"
+                }
                 OutlinedTextField(
                     value = replyDraft,
                     onValueChange = { next ->
-                        replyDraft = next
-                        if (next.isNotBlank()) onTyping()
+                        if (isExternalThread && !isInternalNote && next.startsWith("// ")) {
+                            isInternalNote = true
+                            alsoSendToChannel = false
+                            replyDraft = next.removePrefix("// ")
+                        } else {
+                            replyDraft = next
+                            // Internal notes are never announced as typing.
+                            if (!isInternalNote && next.isNotBlank()) onTyping()
+                        }
                     },
-                    placeholder = { Text("Reply in thread…") },
+                    placeholder = { Text(composerPlaceholder) },
                     modifier = Modifier.weight(1f),
                     maxLines = 3,
                 )
                 FilledIconButton(
                     enabled = replyDraft.isNotBlank(),
                     onClick = {
-                        val txt = replyDraft.trim()
-                        val broadcast = alsoSendToChannel
+                        var txt = replyDraft.trim()
+                        var sendInternal = isExternalThread && isInternalNote
+                        if (isExternalThread && !sendInternal && txt.startsWith("//")) {
+                            sendInternal = true
+                            txt = txt.removePrefix("//").trimStart()
+                        }
+                        if (txt.isBlank()) return@FilledIconButton
+                        val broadcast = if (sendInternal) false else alsoSendToChannel
                         replyDraft = ""
                         alsoSendToChannel = false
                         scope.launch {
-                            onSendReply(txt, broadcast)?.let { created ->
+                            onSendReply(txt, broadcast, sendInternal)?.let { created ->
                                 if (replies.none { it.id == created.id }) replies = replies + created
                             }
                         }

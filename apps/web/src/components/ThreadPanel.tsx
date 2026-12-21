@@ -10,6 +10,8 @@ import {
   Bot,
   CheckCircle2,
   FileText,
+  Lock,
+  MessageSquare,
   Paperclip,
   Send,
   Smile,
@@ -37,6 +39,12 @@ import {
   type AcceptedSuggestionNotice,
 } from "./AgentSuggestionCard";
 import { EmojiPicker } from "./EmojiPicker";
+import {
+  ExternalThreadBadge,
+  ExternalThreadBanner,
+  InternalNoteBadge,
+  resolveInternalNoteSend,
+} from "./ExternalThreadBadge";
 import {
   FormattingToolbar,
   loadFmtBarVisible,
@@ -94,7 +102,7 @@ interface ThreadPanelProps {
   onForwardMessage?: (msg: Message) => void;
   onSendReply: (
     body: string,
-    opts: { also_send_to_channel: boolean; attachment_ids: string[] },
+    opts: { also_send_to_channel: boolean; internal: boolean; attachment_ids: string[] },
   ) => Promise<void>;
   showFmtBar?: boolean;
   onToggleFmtBar?: () => void;
@@ -159,7 +167,10 @@ export function ThreadPanel({
   const [localFmtBar, setLocalFmtBar] = useState<boolean>(() => loadFmtBarVisible());
   const fmtBarOpen = showFmtBar ?? localFmtBar;
   const [alsoSend, setAlsoSend] = useState(false);
+  const [internalMode, setInternalMode] = useState(false);
   const [sending, setSending] = useState(false);
+  const externalThread = root.external_thread ?? null;
+  const isExternalThread = Boolean(externalThread);
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState("");
   const [editingMsgId, setEditingMsgId] = useState<string | null>(null);
@@ -184,6 +195,7 @@ export function ThreadPanel({
 
   useEffect(() => {
     setAlsoSend(false);
+    setInternalMode(false);
     setOpenMoreMsgId(null);
     setUploadError("");
     setEditingMsgId(null);
@@ -292,14 +304,28 @@ export function ThreadPanel({
     });
   }
 
+  function handleDraftChange(next: string) {
+    if (isExternalThread && !internalMode && next.startsWith("// ")) {
+      setInternalMode(true);
+      setAlsoSend(false);
+      onDraftChange(root.id, next.slice(3));
+      return;
+    }
+    onDraftChange(root.id, next);
+    // Internal notes are never announced as typing.
+    if (!internalMode && next.trim().length > 0) onTyping?.();
+  }
+
   async function send() {
     const trimmed = draft.trim();
-    if ((!trimmed && pendingAttachments.length === 0) || sending || uploading) return;
+    const resolved = resolveInternalNoteSend(trimmed, isExternalThread, internalMode);
+    if ((!resolved.body && pendingAttachments.length === 0) || sending || uploading) return;
     const targetRootId = root.id;
     setSending(true);
     try {
-      await onSendReply(trimmed, {
-        also_send_to_channel: alsoSend,
+      await onSendReply(resolved.body, {
+        also_send_to_channel: resolved.internal ? false : alsoSend,
+        internal: resolved.internal,
         attachment_ids: pendingAttachments.map((a) => a.id),
       });
       onClearDraft(targetRootId);
@@ -382,14 +408,16 @@ export function ThreadPanel({
         !msg.also_send_to_channel &&
         !msg.approval &&
         !msg.proactive &&
-        !prevMsg.proactive,
+        !prevMsg.proactive &&
+        !msg.internal &&
+        !prevMsg.internal,
     );
 
     return (
       <div
         key={msg.id}
         data-msg-id={msg.id}
-        className={`message-card ${isGrouped ? "is-grouped" : ""} ${isAgent ? "from-agent" : ""} ${isRoot ? "thread-root-card" : ""} ${highlightedMsgId === msg.id ? "msg-highlight" : ""}`}
+        className={`message-card ${isGrouped ? "is-grouped" : ""} ${isAgent ? "from-agent" : ""} ${isRoot ? "thread-root-card" : ""} ${msg.internal ? "is-internal-note" : ""} ${highlightedMsgId === msg.id ? "msg-highlight" : ""}`}
       >
         {isGrouped ? (
           <div className="msg-gutter msg-gutter-sm">
@@ -457,6 +485,8 @@ export function ThreadPanel({
               {!isRoot && msg.also_send_to_channel && (
                 <span className="broadcast-pill">also sent to channel</span>
               )}
+              {isRoot && msg.external_thread && <ExternalThreadBadge ext={msg.external_thread} />}
+              {msg.internal && <InternalNoteBadge />}
             </div>
           )}
 
@@ -755,13 +785,53 @@ export function ThreadPanel({
           </div>
         )}
 
-        <div className="composer-card thread-composer-card">
+        {externalThread && (
+          <ExternalThreadBanner ext={externalThread} internalMode={internalMode} />
+        )}
+
+        <div className={`composer-card thread-composer-card ${isExternalThread && internalMode ? "internal-note-mode" : ""}`}>
+          {isExternalThread && (
+            <div className="thread-mode-row" role="tablist" aria-label="Reply destination">
+              <div className="thread-mode-segmented">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={!internalMode}
+                  className={`thread-mode-btn ${!internalMode ? "active" : ""}`}
+                  onClick={() => {
+                    setInternalMode(false);
+                    inputRef.current?.focus();
+                  }}
+                >
+                  <MessageSquare size={12} />
+                  <span>Reply</span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={internalMode}
+                  className={`thread-mode-btn is-internal ${internalMode ? "active" : ""}`}
+                  onClick={() => {
+                    setInternalMode(true);
+                    setAlsoSend(false);
+                    inputRef.current?.focus();
+                  }}
+                >
+                  <Lock size={12} />
+                  <span>Internal note</span>
+                </button>
+              </div>
+              {!internalMode && (
+                <span className="thread-mode-hint">Tip: start with // for internal note</span>
+              )}
+            </div>
+          )}
           {fmtBarOpen && (
             <div className="composer-fmt-row">
               <FormattingToolbar
                 textareaRef={inputRef}
                 value={draft}
-                onChange={(next) => onDraftChange(root.id, next)}
+                onChange={(next) => handleDraftChange(next)}
               />
             </div>
           )}
@@ -779,13 +849,17 @@ export function ThreadPanel({
             ref={inputRef}
             className="composer-input"
             rows={2}
-            placeholder="Reply in thread..."
+            placeholder={
+              isExternalThread
+                ? internalMode
+                  ? "Write an internal note… (not sent to visitor)"
+                  : externalThread?.state === "resolved"
+                    ? "Reply to reopen and message visitor… (// for note)"
+                    : "Reply to visitor… (type // for internal note)"
+                : "Reply in thread..."
+            }
             value={draft}
-            onChange={(e) => {
-              const next = e.target.value;
-              onDraftChange(root.id, next);
-              if (next.trim().length > 0) onTyping?.();
-            }}
+            onChange={(e) => handleDraftChange(e.target.value)}
             onKeyDown={onKeyDown}
             onPaste={handlePaste}
           />
@@ -837,14 +911,16 @@ export function ThreadPanel({
           </div>
         </div>
 
-        <label className="thread-broadcast-toggle">
-          <input
-            type="checkbox"
-            checked={alsoSend}
-            onChange={(e) => setAlsoSend(e.target.checked)}
-          />
-          <span>Also send to {channelLabel}</span>
-        </label>
+        {!(isExternalThread && internalMode) && (
+          <label className="thread-broadcast-toggle">
+            <input
+              type="checkbox"
+              checked={alsoSend}
+              onChange={(e) => setAlsoSend(e.target.checked)}
+            />
+            <span>Also send to {channelLabel}</span>
+          </label>
+        )}
       </div>
     </aside>
   );

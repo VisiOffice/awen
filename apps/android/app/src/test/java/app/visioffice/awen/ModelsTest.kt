@@ -398,4 +398,53 @@ class ModelsTest {
         assertEquals("ws_1", helloFrame?.workspaceId)
         assertEquals(500L, helloFrame?.latestSeq)
     }
+
+    @Test
+    fun decodeExternalThreadAndInternalNote() {
+        val extRoot = json.decodeFromString<Message>(
+            """
+            {
+              "id": "msg_ext_1",
+              "seq": 100,
+              "workspace_id": "ws_1",
+              "channel_id": "ch_1",
+              "author_id": "agt_1",
+              "body": "Visitor asks about SSO",
+              "reply_count": 1,
+              "external_thread": {
+                "app": "chat",
+                "channel": "web-widget",
+                "label": "Chat visitor",
+                "state": "waiting",
+                "url": "https://chat.visioffice.app/c/9"
+              },
+              "created_at": 1700001000
+            }
+            """.trimIndent(),
+        )
+        assertNotNull(extRoot.externalThread)
+        assertEquals("waiting", extRoot.externalThread?.state)
+        assertEquals("Waiting", extRoot.externalThread?.stateDisplayLabel)
+        assertEquals("Chat visitor", extRoot.externalThread?.label)
+        assertEquals("https://chat.visioffice.app/c/9", extRoot.externalThread?.safeUrl)
+        assertFalse(extRoot.internal)
+
+        val note = json.decodeFromString<Message>(
+            """
+            {
+              "id": "msg_note_1",
+              "seq": 101,
+              "workspace_id": "ws_1",
+              "channel_id": "ch_1",
+              "thread_root_id": "msg_ext_1",
+              "author_id": "act_1",
+              "body": "Internal check before replying",
+              "internal": true,
+              "created_at": 1700001005
+            }
+            """.trimIndent(),
+        )
+        assertTrue(note.internal)
+        assertEquals("msg_ext_1", note.threadRootId)
+    }
 }

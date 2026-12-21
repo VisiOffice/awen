@@ -96,6 +96,7 @@ import { QuickSwitcherModal, type QuickSwitcherMode } from "./components/QuickSw
 import { ScheduledPopover } from "./components/ScheduledPopover";
 import { ShortcutsModal } from "./components/ShortcutsModal";
 import { ThreadPanel } from "./components/ThreadPanel";
+import { ExternalThreadBadge } from "./components/ExternalThreadBadge";
 import { ThreadsView } from "./components/ThreadsView";
 import { UnfurlCards } from "./components/UnfurlCards";
 import { AwenApi, AwenApiError, MAX_AVATAR_BYTES, SIGNED_OUT_EVENT } from "./lib/api";
@@ -4877,11 +4878,12 @@ export function App() {
             setDetailsTab(null);
             setOpenThreadId(rootId);
           }}
-          onReplyInThread={async (cid, rootId, body, alsoSend) => {
+          onReplyInThread={async (cid, rootId, body, alsoSend, internal) => {
             if (!api) return;
             await api.postMessage(cid, body, {
               thread_root_id: rootId,
-              also_send_to_channel: alsoSend,
+              also_send_to_channel: internal ? false : alsoSend,
+              internal: Boolean(internal),
             });
             await refreshThreads();
           }}
@@ -5537,6 +5539,7 @@ export function App() {
                               </span>
                             </span>
                           )}
+                          {msg.external_thread && <ExternalThreadBadge ext={msg.external_thread} />}
                         </div>
                       )}
 
@@ -6423,7 +6426,8 @@ export function App() {
           onSendReply={async (body, opts) => {
             const reply = await api.postMessage(openThreadRoot.channel_id, body, {
               thread_root_id: openThreadRoot.id,
-              also_send_to_channel: opts.also_send_to_channel,
+              also_send_to_channel: opts.internal ? false : opts.also_send_to_channel,
+              internal: opts.internal,
               attachment_ids: opts.attachment_ids,
             });
             setThreadReplies((prev) => (prev.some((r) => r.id === reply.id) ? prev : [...prev, reply]));

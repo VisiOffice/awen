@@ -530,7 +530,14 @@ process_net_job :: proc(app: ^Desktop_App, job: ^Net_Job) {
 		_ = sdlhost.request_rebuild(app.rebuild_handle)
 
 	case .Send_Thread_Reply:
-		msg, err := client.api_post_message(&app.api, job.str1, job.str3, thread_root_id = job.str2, also_send_to_channel = job.flag)
+		msg, err := client.api_post_message(
+			&app.api,
+			job.str1,
+			job.str3,
+			thread_root_id = job.str2,
+			also_send_to_channel = false if job.flag2 else job.flag,
+			internal = job.flag2,
+		)
 		if err != "" {
 			set_status_banner(app, "Thread reply failed: %s", err)
 		} else {

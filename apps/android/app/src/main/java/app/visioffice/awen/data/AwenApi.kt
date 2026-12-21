@@ -236,6 +236,7 @@ class AwenApi(
         body: String,
         threadRootId: String = "",
         alsoSendToChannel: Boolean = false,
+        internal: Boolean = false,
         attachmentIds: List<String> = emptyList(),
     ): Message {
         @Serializable
@@ -243,14 +244,16 @@ class AwenApi(
             val body: String,
             val thread_root_id: String,
             val also_send_to_channel: Boolean,
+            val internal: Boolean = false,
             val client_nonce: String,
             val attachment_ids: List<String>,
         )
         val nonce = "and_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(8)}"
+        val effectiveBroadcast = if (internal) false else alsoSendToChannel
         val raw = request(
             "POST",
             "/v1/channels/$channelId/messages",
-            json.encodeToString(Body(body, threadRootId, alsoSendToChannel, nonce, attachmentIds)),
+            json.encodeToString(Body(body, threadRootId, effectiveBroadcast, internal, nonce, attachmentIds)),
         )
         return json.decodeFromString(raw)
     }

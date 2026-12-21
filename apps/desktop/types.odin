@@ -504,6 +504,7 @@ Net_Job :: struct {
 	str2:      string,
 	str3:      string,
 	flag:      bool,
+	flag2:     bool,
 	num:       i64,
 	att_ids:   [MAX_PENDING_ATTACHMENTS]string,
 	att_count: int,
@@ -722,6 +723,7 @@ Desktop_App :: struct {
 	side:                      Sidebar_Polish_State,
 	right_panel:      Right_Panel_Mode,
 	thread_broadcast: bool,
+	ext_ui:           External_Threads_UI_State,
 
 	// Search & composer text storage (host-thread owned).
 	composer_text:       string,

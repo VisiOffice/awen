@@ -852,4 +852,52 @@ final class AwenKitTests: XCTestCase {
         XCTAssertNil(chFrame.threadRootId)
         XCTAssertNil(chFrame.label)
     }
+
+    func testExternalThreadAndInternalNoteDecoding() throws {
+        let extRootJson = """
+        {
+          "id": "msg_ext_1",
+          "seq": 201,
+          "workspace_id": "ws_1",
+          "channel_id": "ch_1",
+          "author_id": "agt_1",
+          "body": "Visitor asks about SSO",
+          "reply_count": 1,
+          "external_thread": {
+            "app": "chat",
+            "channel": "web-widget",
+            "label": "Chat visitor",
+            "state": "waiting",
+            "url": "https://chat.visioffice.app/c/12"
+          },
+          "created_at": 1700001000
+        }
+        """.data(using: .utf8)!
+        let extRoot = try JSONDecoder().decode(Message.self, from: extRootJson)
+        XCTAssertEqual(extRoot.externalThread?.app, "chat")
+        XCTAssertEqual(extRoot.externalThread?.label, "Chat visitor")
+        XCTAssertEqual(extRoot.externalThread?.state, "waiting")
+        XCTAssertEqual(extRoot.externalThread?.stateDisplayLabel, "Waiting")
+        XCTAssertEqual(extRoot.externalThread?.safeURL?.absoluteString, "https://chat.visioffice.app/c/12")
+        XCTAssertEqual(extRoot.updatingUnfurls([]).externalThread?.state, "waiting")
+        XCTAssertEqual(extRoot.updatingThreadMeta(replyCount: 2, lastReplyAt: 1700001010, threadParticipantIds: nil).externalThread?.state, "waiting")
+
+        let noteJson = """
+        {
+          "id": "msg_note_1",
+          "seq": 202,
+          "workspace_id": "ws_1",
+          "channel_id": "ch_1",
+          "thread_root_id": "msg_ext_1",
+          "author_id": "act_1",
+          "body": "Internal check before replying",
+          "reply_count": 0,
+          "internal": true,
+          "created_at": 1700001005
+        }
+        """.data(using: .utf8)!
+        let note = try JSONDecoder().decode(Message.self, from: noteJson)
+        XCTAssertEqual(note.internalNote, true)
+        XCTAssertEqual(note.threadRootId, "msg_ext_1")
+    }
 }

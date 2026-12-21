@@ -997,8 +997,9 @@ fun WorkspaceScreen(vm: AwenViewModel, state: AwenUiState) {
     // Thread Sheet
     threadRoot?.let { root ->
         val cid = threadChannelId ?: root.channelId
+        val liveRoot = state.messages.firstOrNull { it.id == root.id } ?: root
         ThreadSheet(
-            root = root,
+            root = liveRoot,
             channelName = threadChannelName.ifBlank { state.activeChannel?.name ?: "channel" },
             actors = state.actors,
             actorsById = state.actorsById,
@@ -1009,7 +1010,15 @@ fun WorkspaceScreen(vm: AwenViewModel, state: AwenUiState) {
             canResolveDrafts = state.canResolveDrafts,
             onTyping = { vm.notifyThreadTyping(cid, root.id) },
             onLoadReplies = { vm.listReplies(root.id, channelId = cid) },
-            onSendReply = { body, broadcast -> vm.sendReply(root.id, body, alsoSendToChannel = broadcast, channelId = cid) },
+            onSendReply = { body, broadcast, internal ->
+                vm.sendReply(
+                    root.id,
+                    body,
+                    alsoSendToChannel = if (internal) false else broadcast,
+                    internal = internal,
+                    channelId = cid,
+                )
+            },
             onSendDraft = { draftId, chId, editedBody -> vm.sendDraft(draftId, chId, editedBody) },
             onDiscardDraft = { draftId, chId -> vm.discardDraft(draftId, chId) },
             onStaleDraft = { chId, draftId, notice ->

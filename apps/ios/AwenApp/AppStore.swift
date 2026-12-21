@@ -1007,6 +1007,7 @@ final class AppStore {
         channelId: String,
         threadRootId: String?,
         alsoSendToChannel: Bool,
+        internalNote: Bool = false,
         body: String,
         attachmentIds: [String],
         failed: Bool,
@@ -1018,7 +1019,8 @@ final class AppStore {
             workspaceId: wsId,
             channelId: channelId,
             threadRootId: threadRootId,
-            alsoSendToChannel: alsoSendToChannel,
+            alsoSendToChannel: internalNote ? false : alsoSendToChannel,
+            internalNote: internalNote ? true : nil,
             body: body,
             attachmentIds: attachmentIds,
             createdAt: Int64(Date().timeIntervalSince1970),
@@ -1056,18 +1058,20 @@ final class AppStore {
 
     private func deliverQueuedMessage(_ item: QueuedOutgoingMessage, client: AwenClient) async {
         do {
+            let isInternal = item.internalNote == true
             let created = try await client.postMessage(
                 channelId: item.channelId,
                 body: item.body,
                 threadRootId: item.threadRootId ?? "",
-                alsoSendToChannel: item.alsoSendToChannel,
+                alsoSendToChannel: isInternal ? false : item.alsoSendToChannel,
+                internalNote: isInternal,
                 attachmentIds: item.attachmentIds
             )
             outgoingQueue.removeAll { $0.id == item.id }
             WorkspaceCacheStore.saveOutgoingQueue(outgoingQueue)
             if let rootId = item.threadRootId, !rootId.isEmpty {
                 appendThreadReply(created, rootId: rootId)
-                if item.alsoSendToChannel {
+                if item.alsoSendToChannel && !isInternal {
                     appendMessage(created)
                 }
             } else {
@@ -1661,14 +1665,17 @@ final class AppStore {
         rootId: String,
         body: String,
         alsoSendToChannel: Bool = false,
+        internalNote: Bool = false,
         attachmentIds: [String] = []
     ) async -> Message? {
         guard let client, let cid = channelId ?? activeChannelId else { return nil }
+        let broadcast = internalNote ? false : alsoSendToChannel
         if !isNetworkReachable {
             enqueueOutgoing(
                 channelId: cid,
                 threadRootId: rootId,
-                alsoSendToChannel: alsoSendToChannel,
+                alsoSendToChannel: broadcast,
+                internalNote: internalNote,
                 body: body,
                 attachmentIds: attachmentIds,
                 failed: false,
@@ -1681,11 +1688,12 @@ final class AppStore {
                 channelId: cid,
                 body: body,
                 threadRootId: rootId,
-                alsoSendToChannel: alsoSendToChannel,
+                alsoSendToChannel: broadcast,
+                internalNote: internalNote,
                 attachmentIds: attachmentIds
             )
             appendThreadReply(reply, rootId: rootId)
-            if alsoSendToChannel {
+            if broadcast {
                 appendMessage(reply)
             }
             return reply
@@ -1694,7 +1702,8 @@ final class AppStore {
                 enqueueOutgoing(
                     channelId: cid,
                     threadRootId: rootId,
-                    alsoSendToChannel: alsoSendToChannel,
+                    alsoSendToChannel: broadcast,
+                    internalNote: internalNote,
                     body: body,
                     attachmentIds: attachmentIds,
                     failed: isNetworkReachable,

@@ -1064,18 +1064,21 @@ class AwenViewModel(app: Application) : AndroidViewModel(app) {
         rootId: String,
         body: String,
         alsoSendToChannel: Boolean = false,
+        internal: Boolean = false,
         channelId: String? = null,
     ): Message? {
         val client = api ?: return null
         val cid = channelId ?: _state.value.activeChannelId ?: return null
+        val broadcast = if (internal) false else alsoSendToChannel
         return runCatching {
             val msg = client.postMessage(
                 cid,
                 body,
                 threadRootId = rootId,
-                alsoSendToChannel = alsoSendToChannel,
+                alsoSendToChannel = broadcast,
+                internal = internal,
             )
-            if (alsoSendToChannel) {
+            if (broadcast) {
                 appendMessage(msg)
             }
             msg

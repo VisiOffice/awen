@@ -8,6 +8,7 @@ struct QueuedOutgoingMessage: Codable, Identifiable, Hashable, Sendable {
     let channelId: String
     let threadRootId: String?
     let alsoSendToChannel: Bool
+    var internalNote: Bool? = nil
     let body: String
     let attachmentIds: [String]
     let createdAt: Int64

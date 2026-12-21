@@ -1041,6 +1041,62 @@ resolve_message_attachments_locked :: proc(
 	return out[:]
 }
 
+@(private)
+validate_external_thread :: proc(ext: protocol.External_Thread) -> (clean: protocol.External_Thread, err_msg: string) {
+	app := strings.trim_space(ext.app)
+	channel := strings.trim_space(ext.channel)
+	label := strings.trim_space(ext.label)
+	state := strings.trim_space(ext.state)
+	url := strings.trim_space(ext.url)
+
+	if app == "" {
+		return {}, "external_thread.app is required"
+	}
+	if channel == "" {
+		return {}, "external_thread.channel is required"
+	}
+	if label == "" {
+		return {}, "external_thread.label is required"
+	}
+	switch state {
+	case "waiting", "active", "resolved":
+	case:
+		return {}, "external_thread.state must be waiting, active, or resolved"
+	}
+	if url != "" {
+		lower := strings.to_lower(url, context.temp_allocator)
+		has_http := strings.has_prefix(lower, "http://") && len(url) > 7
+		has_https := strings.has_prefix(lower, "https://") && len(url) > 8
+		if !has_http && !has_https {
+			return {}, "external_thread.url must be an http:// or https:// URL"
+		}
+		for i := 0; i < len(url); i += 1 {
+			c := url[i]
+			if c <= 0x20 || c == 0x7f {
+				return {}, "external_thread.url contains invalid characters"
+			}
+		}
+	}
+	return protocol.External_Thread{
+		app     = app,
+		channel = channel,
+		label   = label,
+		state   = state,
+		url     = url,
+	}, ""
+}
+
+@(private)
+clone_external_thread :: proc(ext: protocol.External_Thread, allocator := context.allocator) -> protocol.External_Thread {
+	return protocol.External_Thread{
+		app     = strings.clone(ext.app, allocator),
+		channel = strings.clone(ext.channel, allocator),
+		label   = strings.clone(ext.label, allocator),
+		state   = strings.clone(ext.state, allocator),
+		url     = strings.clone(ext.url, allocator),
+	}
+}
+
 store_post_message :: proc(
 	s: ^Store,
 	actor: protocol.Actor,
@@ -1052,6 +1108,8 @@ store_post_message :: proc(
 	s3_cfg := protocol.S3_Config{},
 	also_send_to_channel := false,
 	explicit_proactive := false,
+	external_thread: Maybe(protocol.External_Thread) = nil,
+	internal := false,
 ) -> (
 	msg: protocol.Message,
 	evt: protocol.Event,
@@ -1079,6 +1137,30 @@ store_post_message :: proc(
 		}
 	}
 
+	clean_ext: Maybe(protocol.External_Thread) = nil
+	if raw_ext, has_ext := external_thread.?; has_ext {
+		if actor.kind != "agent" {
+			return {}, {}, false, "forbidden: only agent actors can attach external_thread"
+		}
+		if thread_root_id != "" {
+			return {}, {}, false, "external_thread is only allowed on root messages"
+		}
+		validated, verr := validate_external_thread(raw_ext)
+		if verr != "" {
+			return {}, {}, false, verr
+		}
+		clean_ext = clone_external_thread(validated, context.allocator)
+	}
+
+	if internal {
+		if thread_root_id == "" {
+			return {}, {}, false, "internal notes are only allowed on external thread replies"
+		}
+		if also_send_to_channel {
+			return {}, {}, false, "internal notes cannot set also_send_to_channel"
+		}
+	}
+
 	now := protocol.now_unix()
 	is_proactive, pro_err := check_proactive_post_allowed_locked(s, actor, ch.id, explicit_proactive, now)
 	if pro_err != "" {
@@ -1090,6 +1172,11 @@ store_post_message :: proc(
 		root, rok := s.messages[thread_root_id]
 		if !rok || root.channel_id != channel_id || root.deleted_at != 0 {
 			return {}, {}, false, "thread_root_id not found in channel"
+		}
+		if internal {
+			if _, is_ext := root.external_thread.?; !is_ext {
+				return {}, {}, false, "internal notes are only allowed on external threads"
+			}
 		}
 		root.reply_count += 1
 		root.last_reply_at = now
@@ -1109,6 +1196,8 @@ store_post_message :: proc(
 		reply_count          = 0,
 		created_at           = now,
 		proactive            = is_proactive,
+		external_thread      = clean_ext,
+		internal             = internal,
 	}
 	s.messages[msg.id] = msg
 	append(&s.message_order, msg.id)
@@ -1119,9 +1208,15 @@ store_post_message :: proc(
 	}
 
 	if s.pg != nil {
+		ext_param: pq.Param = nil
+		if ext_val, has_ext := msg.external_thread.?; has_ext {
+			if eb, eerr := json.marshal(ext_val, allocator = context.temp_allocator); eerr == nil {
+				ext_param = string(eb)
+			}
+		}
 		_ = pg_exec_checked(
 			s.pg,
-			"INSERT INTO messages (id, seq, workspace_id, channel_id, thread_root_id, also_send_to_channel, author_id, body, client_nonce, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
+			"INSERT INTO messages (id, seq, workspace_id, channel_id, thread_root_id, also_send_to_channel, author_id, body, client_nonce, created_at, external_thread_json, internal) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb, $12)",
 			{
 				msg.id,
 				fmt.tprintf("%d", msg.seq),
@@ -1133,6 +1228,8 @@ store_post_message :: proc(
 				msg.body,
 				pq.opt_str(msg.client_nonce),
 				fmt.tprintf("%d", now),
+				ext_param,
+				"true" if msg.internal else "false",
 			},
 		)
 		if thread_root_id != "" {
@@ -1441,6 +1538,9 @@ store_edit_message :: proc(
 	actor: protocol.Actor,
 	message_id: string,
 	new_body: string,
+	has_body := true,
+	has_external_thread := false,
+	external_thread := protocol.External_Thread{},
 	s3_cfg := protocol.S3_Config{},
 	allocator := context.temp_allocator,
 ) -> (
@@ -1451,6 +1551,10 @@ store_edit_message :: proc(
 	sync.mutex_lock(&s.mu)
 	defer sync.mutex_unlock(&s.mu)
 
+	if !has_body && !has_external_thread {
+		return {}, {}, "body or external_thread is required"
+	}
+
 	m, ok := s.messages[message_id]
 	if !ok || m.workspace_id != actor.workspace_id || m.deleted_at != 0 {
 		return {}, {}, "message not found"
@@ -1458,21 +1562,51 @@ store_edit_message :: proc(
 	if m.author_id != actor.id {
 		return {}, {}, "forbidden: only author can edit message"
 	}
-	if strings.trim_space(new_body) == "" {
-		return {}, {}, "body is required"
+
+	validated_ext: protocol.External_Thread
+	if has_external_thread {
+		if actor.kind != "agent" {
+			return {}, {}, "forbidden: only agent actors can update external_thread"
+		}
+		if m.thread_root_id != "" {
+			return {}, {}, "external_thread is only allowed on root messages"
+		}
+		verr: string
+		validated_ext, verr = validate_external_thread(external_thread)
+		if verr != "" {
+			return {}, {}, verr
+		}
 	}
-	m.body = strings.clone(new_body)
-	m.edited_at = protocol.now_unix()
+
+	if has_body {
+		if strings.trim_space(new_body) == "" {
+			return {}, {}, "body is required"
+		}
+		if new_body != m.body {
+			m.body = strings.clone(new_body)
+			m.edited_at = protocol.now_unix()
+		}
+	}
+
+	if has_external_thread {
+		m.external_thread = clone_external_thread(validated_ext, context.allocator)
+	}
+
 	s.messages[message_id] = m
 
 	if s.pg != nil {
-		if r, _ := pq.exec_params(
-			s.pg,
-			"UPDATE messages SET body = $2, edited_at = $3 WHERE id = $1",
-			{m.id, m.body, fmt.tprintf("%d", m.edited_at)},
-		); r != nil {
-			pq.PQclear(r)
+		edited_param: pq.Param = fmt.tprintf("%d", m.edited_at) if m.edited_at != 0 else nil
+		ext_param: pq.Param = nil
+		if ext_val, has_ext := m.external_thread.?; has_ext {
+			if eb, eerr := json.marshal(ext_val, allocator = context.temp_allocator); eerr == nil {
+				ext_param = string(eb)
+			}
 		}
+		_ = pg_exec_checked(
+			s.pg,
+			"UPDATE messages SET body = $2, edited_at = $3, external_thread_json = $4::jsonb WHERE id = $1",
+			{m.id, m.body, edited_param, ext_param},
+		)
 	}
 
 	hydrated := hydrate_message_locked(s, m, s3_cfg, allocator)
