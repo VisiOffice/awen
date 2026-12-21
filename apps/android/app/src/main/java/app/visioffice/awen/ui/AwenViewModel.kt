@@ -1185,12 +1185,17 @@ class AwenViewModel(app: Application) : AndroidViewModel(app) {
         return viewModelScope.async {
             runCatching { client.sendDraft(draftId, editedBody) }.onSuccess { res ->
                 if (_state.value.activeWorkspace?.id == wsId) {
-                    if (res.message.threadRootId.isNullOrEmpty() || res.message.alsoSendToChannel) {
-                        appendMessage(res.message)
+                    val msg = res.message
+                    if (msg != null && (msg.threadRootId.isNullOrEmpty() || msg.alsoSendToChannel)) {
+                        appendMessage(msg)
                     }
                     _state.update { st ->
                         if (st.activeWorkspace?.id != wsId) st
-                        else st.copy(agentState = AgentStateReducer.removeDraft(st.agentState, channelId, draftId))
+                        else if (res.draft.isVisible) {
+                            st.copy(agentState = AgentStateReducer.upsertDraft(st.agentState, res.draft))
+                        } else {
+                            st.copy(agentState = AgentStateReducer.removeDraft(st.agentState, channelId, draftId))
+                        }
                     }
                 }
             }
@@ -1710,7 +1715,7 @@ class AwenViewModel(app: Application) : AndroidViewModel(app) {
                     st.copy(reactionsByMessage = st.reactionsByMessage + (rx.messageId to cur))
                 }
             }
-            "agent.draft" -> runCatching { json.decodeFromString<AgentDraft>(evt.payloadJson) }.onSuccess { draft ->
+            "agent.draft", "agent.draft_updated" -> runCatching { json.decodeFromString<AgentDraft>(evt.payloadJson) }.onSuccess { draft ->
                 _state.update { st -> st.copy(agentState = AgentStateReducer.upsertDraft(st.agentState, draft)) }
             }
             "agent.draft_resolved" -> runCatching { json.decodeFromString<AgentDraft>(evt.payloadJson) }.onSuccess { draft ->

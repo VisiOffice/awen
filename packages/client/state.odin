@@ -693,10 +693,10 @@ state_select_channel :: proc(st: ^Client_State, api: ^API_Client, channel_id: st
 		st.pins_by_channel[strings.clone(channel_id)] = plist
 	}
 
-	// #59 Agents: store pending drafts, pending suggestions, and active live statuses (owned clones).
+	// #59/#115 Agents: store visible drafts (pending/sending/failed), pending suggestions, and active live statuses (owned clones).
 	dlist := make([dynamic]protocol.Agent_Draft, 0, len(drafts))
 	for d in drafts {
-		if d.state == "pending" {
+		if is_draft_visible(d.state) {
 			append(&dlist, clone_agent_draft(d))
 		}
 	}
@@ -1621,7 +1621,7 @@ state_apply_ws_frame :: proc(st: ^Client_State, raw_json: string) {
 			bump_version_locked(st)
 		}
 
-	case "agent.draft":
+	case "agent.draft", "agent.draft_updated":
 		draft: protocol.Agent_Draft
 		if json.unmarshal(transmute([]byte)evt.payload_json, &draft, allocator = context.temp_allocator) == nil && draft.id != "" && draft.channel_id != "" {
 			if upsert_channel_draft_locked(st, draft) {

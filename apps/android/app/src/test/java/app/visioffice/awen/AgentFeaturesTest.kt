@@ -127,10 +127,39 @@ class AgentFeaturesTest {
         )
         assertFalse(draftSend.draft.isPending)
         assertEquals("msg_root", draftSend.draft.normalizedThreadRootId)
-        assertEquals("act_human", draftSend.message.approval?.approvedBy)
-        assertEquals(true, draftSend.message.approval?.edited)
-        assertEquals("drf_1", draftSend.message.approval?.draftId)
-        assertTrue(draftSend.message.proactive)
+        val sentMsg = requireNotNull(draftSend.message)
+        assertEquals("act_human", sentMsg.approval?.approvedBy)
+        assertEquals(true, sentMsg.approval?.edited)
+        assertEquals("drf_1", sentMsg.approval?.draftId)
+        assertTrue(sentMsg.proactive)
+
+        // External draft send response omits message and keeps draft visible in sending state
+        val extDraftSend = json.decodeFromString<DraftSendResponse>(
+            """
+            {
+              "draft": {
+                "id": "drf_ext_1",
+                "workspace_id": "ws_1",
+                "channel_id": "ch_1",
+                "agent_actor_id": "agt_1",
+                "body": "External email reply",
+                "state": "sending",
+                "delivery_mode": "external",
+                "external_ref": "email_99",
+                "edited": true,
+                "resolved_by": "act_human",
+                "resolved_at": 1700000100,
+                "created_at": 1700000050
+              }
+            }
+            """.trimIndent(),
+        )
+        assertNull(extDraftSend.message)
+        assertTrue(extDraftSend.draft.isSending)
+        assertTrue(extDraftSend.draft.isVisible)
+        assertEquals("external", extDraftSend.draft.deliveryMode)
+        assertEquals("email_99", extDraftSend.draft.externalRef)
+        assertTrue(extDraftSend.draft.edited)
 
         // Older server message omitting approval and proactive
         val legacyMsg = json.decodeFromString<Message>(
@@ -490,6 +519,33 @@ class AgentFeaturesTest {
         assertTrue(st.acceptedSuggestionsFor("ch_1", null).isEmpty())
 
         st = AgentStateReducer.removeDraft(st, "ch_1", "drf_1")
+        assertTrue(st.pendingDraftsForChannel("ch_1").isEmpty())
+
+        // External draft transitions: pending -> sending -> failed stay visible, voided is removed
+        val extPending = AgentDraft(
+            id = "drf_ext",
+            channelId = "ch_1",
+            agentActorId = "agt_1",
+            body = "External email",
+            state = "pending",
+            deliveryMode = "external",
+            externalRef = "email_1",
+            createdAt = 2100L,
+        )
+        st = AgentStateReducer.upsertDraft(st, extPending)
+        val extSending = extPending.copy(state = "sending", resolvedAt = 2110L, edited = true)
+        st = AgentStateReducer.upsertDraft(st, extSending)
+        assertEquals(1, st.pendingDraftsForChannel("ch_1").size)
+        assertEquals("sending", st.pendingDraftsForChannel("ch_1").first().state)
+        assertFalse(extSending.isSendingTimedOut(nowUnix = 2150L))
+        assertTrue(extSending.isSendingTimedOut(nowUnix = 2175L))
+
+        val extFailed = extSending.copy(state = "failed", deliveryError = "SMTP 550")
+        st = AgentStateReducer.upsertDraft(st, extFailed)
+        assertEquals(1, st.pendingDraftsForChannel("ch_1").size)
+        assertEquals("SMTP 550", st.pendingDraftsForChannel("ch_1").first().deliveryError)
+
+        st = AgentStateReducer.upsertDraft(st, extFailed.copy(state = "voided"))
         assertTrue(st.pendingDraftsForChannel("ch_1").isEmpty())
     }
 

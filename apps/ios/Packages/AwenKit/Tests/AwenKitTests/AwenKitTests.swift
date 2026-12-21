@@ -609,13 +609,61 @@ final class AwenKitTests: XCTestCase {
         XCTAssertEqual(resp.draft.state, "edited_sent")
         XCTAssertFalse(resp.draft.isPending)
         XCTAssertEqual(resp.draft.normalizedThreadRootId, "msg_root")
-        XCTAssertEqual(resp.message.approval?.approvedBy, "act_human")
-        XCTAssertEqual(resp.message.approval?.edited, true)
-        XCTAssertEqual(resp.message.approval?.draftId, "drf_1")
+        XCTAssertEqual(resp.message?.approval?.approvedBy, "act_human")
+        XCTAssertEqual(resp.message?.approval?.edited, true)
+        XCTAssertEqual(resp.message?.approval?.draftId, "drf_1")
 
         // Preserved across message helper mutations
-        let updated = resp.message.updatingUnfurls([])
-        XCTAssertEqual(updated.approval, resp.message.approval)
+        let msg = try XCTUnwrap(resp.message)
+        let updated = msg.updatingUnfurls([])
+        XCTAssertEqual(updated.approval, msg.approval)
+
+        // External draft send response omits message and stays visible while sending/failed
+        let extSendingJson = """
+        {
+          "draft": {
+            "id": "drf_ext_1",
+            "workspace_id": "ws_1",
+            "channel_id": "ch_1",
+            "agent_actor_id": "agt_1",
+            "body": "External email reply",
+            "state": "sending",
+            "delivery_mode": "external",
+            "external_ref": "email_99",
+            "edited": true,
+            "resolved_by": "act_human",
+            "resolved_at": 1700000500,
+            "created_at": 1700000400
+          }
+        }
+        """.data(using: .utf8)!
+        let extResp = try JSONDecoder().decode(DraftSendResponse.self, from: extSendingJson)
+        XCTAssertNil(extResp.message)
+        XCTAssertTrue(extResp.draft.isSending)
+        XCTAssertTrue(extResp.draft.isVisible)
+        XCTAssertEqual(extResp.draft.deliveryMode, "external")
+        XCTAssertEqual(extResp.draft.externalRef, "email_99")
+        XCTAssertTrue(extResp.draft.edited)
+        XCTAssertTrue(extResp.draft.isSendingTimedOut(nowUnix: 1700000565))
+        XCTAssertFalse(extResp.draft.isSendingTimedOut(nowUnix: 1700000530))
+
+        let extFailedJson = """
+        {
+          "id": "drf_ext_1",
+          "workspace_id": "ws_1",
+          "channel_id": "ch_1",
+          "agent_actor_id": "agt_1",
+          "body": "External email reply",
+          "state": "failed",
+          "delivery_mode": "external",
+          "delivery_error": "SMTP 550 rejected",
+          "created_at": 1700000400
+        }
+        """.data(using: .utf8)!
+        let failedDraft = try JSONDecoder().decode(AgentDraft.self, from: extFailedJson)
+        XCTAssertTrue(failedDraft.isFailed)
+        XCTAssertTrue(failedDraft.isVisible)
+        XCTAssertEqual(failedDraft.deliveryError, "SMTP 550 rejected")
     }
 
     func testDecodeAgentStatusWsFramesAndPausedPresence() throws {

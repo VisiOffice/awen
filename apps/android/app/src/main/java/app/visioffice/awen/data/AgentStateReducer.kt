@@ -44,11 +44,11 @@ data class AgentWorkspaceState(
     }
 
     fun pendingDraftsForChannel(channelId: String): List<AgentDraft> =
-        draftsByChannel[channelId].orEmpty().filter { it.isPending }
+        draftsByChannel[channelId].orEmpty().filter { it.isVisible }
 
     fun pendingDraftsForThread(channelId: String, threadRootId: String): List<AgentDraft> =
         draftsByChannel[channelId].orEmpty().filter {
-            it.isPending && it.normalizedThreadRootId == threadRootId
+            it.isVisible && it.normalizedThreadRootId == threadRootId
         }
 
     fun pendingSuggestionsForChannel(channelId: String): List<AgentSuggestion> =
@@ -213,22 +213,26 @@ object AgentStateReducer {
         channelId: String,
         drafts: List<AgentDraft>,
     ): AgentWorkspaceState {
-        val pending = drafts.filter { it.isPending }.sortedBy { it.createdAt }
-        return state.copy(draftsByChannel = state.draftsByChannel + (channelId to pending))
+        val visible = drafts.filter { it.isVisible }.sortedBy { it.createdAt }
+        return state.copy(draftsByChannel = state.draftsByChannel + (channelId to visible))
     }
 
     fun upsertDraft(state: AgentWorkspaceState, draft: AgentDraft): AgentWorkspaceState {
-        if (!draft.isPending) {
+        if (!draft.isVisible) {
             return removeDraft(state, draft.channelId, draft.id)
         }
         val cur = state.draftsByChannel[draft.channelId].orEmpty()
         val next = (cur.filterNot { it.id == draft.id } + draft).sortedBy { it.createdAt }
-        val clearedNotices = clearAcceptedSuggestionsMatching(
-            state.acceptedSuggestions,
-            channelId = draft.channelId,
-            agentActorId = draft.agentActorId,
-            threadRootId = draft.normalizedThreadRootId,
-        )
+        val clearedNotices = if (draft.isPending) {
+            clearAcceptedSuggestionsMatching(
+                state.acceptedSuggestions,
+                channelId = draft.channelId,
+                agentActorId = draft.agentActorId,
+                threadRootId = draft.normalizedThreadRootId,
+            )
+        } else {
+            state.acceptedSuggestions
+        }
         return state.copy(
             draftsByChannel = state.draftsByChannel + (draft.channelId to next),
             acceptedSuggestions = clearedNotices,

@@ -182,6 +182,68 @@ test_message_approval_and_agent_draft_json :: proc(t: ^testing.T) {
 	testing.expect_value(t, decoded_draft.id, "drf_1")
 	testing.expect_value(t, decoded_draft.state, "pending")
 	testing.expect_value(t, decoded_draft.thread_root_id, "msg_root")
+
+	ext_draft := Agent_Draft{
+		id                = "drf_ext_1",
+		workspace_id      = "ws_1",
+		channel_id        = "ch_1",
+		thread_root_id    = "msg_root",
+		agent_actor_id    = "agt_1",
+		body              = "external email reply",
+		state             = "failed",
+		delivery_mode     = "external",
+		external_ref      = "email:draft_42",
+		edited            = true,
+		delivery_error    = "SMTP 550 rejected",
+		void_reason       = "",
+		sending_timed_out = false,
+		resolved_by       = "act_1",
+		resolved_at       = 200,
+		created_at        = 101,
+	}
+	ebytes, eerr := json.marshal(ext_draft, allocator = context.temp_allocator)
+	testing.expect(t, eerr == nil)
+	testing.expect(t, strings.contains(string(ebytes), `"delivery_mode":"external"`))
+	testing.expect(t, strings.contains(string(ebytes), `"external_ref":"email:draft_42"`))
+	testing.expect(t, strings.contains(string(ebytes), `"edited":true`))
+	testing.expect(t, strings.contains(string(ebytes), `"delivery_error":"SMTP 550 rejected"`))
+	decoded_ext: Agent_Draft
+	testing.expect(t, json.unmarshal(ebytes, &decoded_ext, allocator = context.temp_allocator) == nil)
+	testing.expect_value(t, decoded_ext.delivery_mode, "external")
+	testing.expect_value(t, decoded_ext.external_ref, "email:draft_42")
+	testing.expect_value(t, decoded_ext.edited, true)
+	testing.expect_value(t, decoded_ext.delivery_error, "SMTP 550 rejected")
+
+	tr := Agent_Trigger{
+		id                        = "trg_1",
+		workspace_id              = "ws_1",
+		agent_actor_id            = "agt_1",
+		kind                      = "draft_resolved",
+		channel_id                = "ch_1",
+		thread_root_id            = "msg_root",
+		source_seq                = 99,
+		state                     = "pending",
+		created_at                = 201,
+		draft_id                  = "drf_ext_1",
+		external_ref              = "email:draft_42",
+		decision                  = "send",
+		body                      = "external email reply",
+		edited                    = false,
+		resolver_actor_id         = "act_1",
+		resolver_accounts_subject = "sub_ryan",
+	}
+	tbytes, terr := json.marshal(tr, allocator = context.temp_allocator)
+	testing.expect(t, terr == nil)
+	testing.expect(t, strings.contains(string(tbytes), `"kind":"draft_resolved"`))
+	testing.expect(t, strings.contains(string(tbytes), `"edited":false`))
+	testing.expect(t, strings.contains(string(tbytes), `"resolver_accounts_subject":"sub_ryan"`))
+	decoded_tr: Agent_Trigger
+	testing.expect(t, json.unmarshal(tbytes, &decoded_tr, allocator = context.temp_allocator) == nil)
+	testing.expect_value(t, decoded_tr.draft_id, "drf_ext_1")
+	testing.expect_value(t, decoded_tr.decision, "send")
+	testing.expect_value(t, decoded_tr.resolver_accounts_subject, "sub_ryan")
+	ed_val, has_ed := decoded_tr.edited.?
+	testing.expect(t, has_ed && !ed_val)
 }
 
 @(test)
