@@ -567,6 +567,7 @@ Timeline_Item :: struct {
 	is_agent:            bool,
 	approval_label:      string,
 	online:              bool,
+	away:                bool,
 	is_pinned:           bool,
 	is_saved:            bool,
 	grouped:             bool,
@@ -743,6 +744,10 @@ Desktop_App :: struct {
 	last_notif_seq:     u64,
 	last_badge_count:   int,
 	notif_timer:        sdlhost.Timer_Id,
+	// Away status: when the person last used the app, and whether the window had focus.
+	last_input_unix:    i64,
+	window_was_focused: bool,
+	side_mates:         Sidebar_Teammates,
 	unread_below:         int,
 	last_msg_count:       int,
 	last_timeline_w:      f32,

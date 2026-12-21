@@ -222,6 +222,7 @@ build_refined_sidebar :: proc(
 		me_dnd_until = app.client_state.me.dnd_until
 	}
 	me_dnd_active := me_dnd_until > now_me_ts
+	me_away := !me_dnd_active && app.client_state.has_me && client.actor_is_away_locked(&app.client_state, app.client_state.me.id)
 	me_stat_s := format_me_card_status(
 		app.me_status_buf[:],
 		app.client_state.me.status_emoji,
@@ -389,20 +390,22 @@ build_refined_sidebar :: proc(
 		} else if is_group_dm {
 			add_svg_icon(app, c, ID_SIDEBAR_LOCK_BASE + dagda.Object_Id(slot), "sidebar.group_dm", IMG_ICON_USERS, {side_x + 19, sy^ + 9, 15, 15}, icon_col)
 		} else if is_1on1_dm {
-			peer_on := false
-			for a in app.client_state.actors {
-				if a.id != app.client_state.me.id && (a.display_name == ch.name || a.handle == ch.name) {
-					peer_on = app.client_state.online_actor_ids[a.id]
-					break
+			peer := dm_peer_id(ch.dm_key, app.client_state.me.id)
+			if peer == "" {
+				for a in app.client_state.actors {
+					if a.id != app.client_state.me.id && (a.display_name == ch.name || a.handle == ch.name) {
+						peer = a.id
+						break
+					}
 				}
 			}
+			peer_p := actor_presence_locked(app, peer)
 			dm_init := format_initials(app.sidebar_dm_init_bufs[slot][:], ch.name)
 			add_rect(app, c, ID_SIDEBAR_AV_BG_BASE + dagda.Object_Id(slot), "sidebar.dm_av", {side_x + 18, sy^ + 6, 20, 20}, avatar_color_for_name(ch.name), radius = 10)
 			add_label(app, c, ID_SIDEBAR_AV_TXT_BASE + dagda.Object_Id(slot), "sidebar.dm_init", dm_init, {side_x + 18, sy^ + 5, 20, 20}, {
 				box = .None, color = {255, 255, 255, 255}, font_size = 9, align = .Center, valign = .Middle, inset = 0,
 			})
-			dot_col := t.online_green if peer_on else t.text_muted
-			add_rect(app, c, ID_SIDEBAR_DOT_BASE + dagda.Object_Id(slot), "sidebar.dm_dot", {side_x + 31, sy^ + 19, 8, 8}, dot_col, row_bg, 1.5, 4)
+			add_presence_dot(app, c, ID_SIDEBAR_DOT_BASE + dagda.Object_Id(slot), "sidebar.dm_dot", {side_x + 31, sy^ + 19, 8, 8}, peer_p, row_bg, 1.5)
 		} else {
 			// Public channel: crisp monochrome SVG # hash icon optically aligned with 14px text and matched to txt_col.
 			add_svg_icon(app, c, ID_SIDEBAR_LOCK_BASE + dagda.Object_Id(slot), "sidebar.hash", IMG_ICON_HASH, {side_x + 20, sy^ + 10, 14, 14}, txt_col)
@@ -525,11 +528,45 @@ build_refined_sidebar :: proc(
 			tip_n = tip_n,
 		)
 		sy += 24
+		app.side_mates.count = 0
 		if !app.sidebar_collapse_dms {
 			for ch in app.client_state.channels {
 				if (ch.kind == "dm" || ch.kind == "group_dm") && !app.client_state.starred_channel_ids[ch.id] {
 					emit_sidebar_ch(app, c, ch, &sy, side_x, side_w, max_sy)
 				}
+			}
+			// Teammates you haven't messaged yet, so everyone is one click away.
+			mates := collect_sidebar_teammates(app.client_state.actors[:], app.client_state.channels[:], app.client_state.me.id, app.client_state.online_actor_ids)
+			mate_names := prefs_name_display(app)
+			for a in mates {
+				if app.side_mates.count >= MAX_SIDEBAR_TEAMMATES || sy + 32 > max_sy {
+					break
+				}
+				slot := app.side_mates.count
+				id_n := min(len(a.id), len(app.side_mates.id_bufs[slot]))
+				copy(app.side_mates.id_bufs[slot][:id_n], a.id[:id_n])
+				app.side_mates.id_lens[slot] = id_n
+				app.side_mates.count += 1
+
+				raw_name := format_actor_label_for_prefs(mate_names, a.display_name, a.handle, context.temp_allocator)
+				mate_lbl := fit_sidebar_label(app.side_mates.labels[slot][:], raw_name, 14, max(side_w - 72, 48))
+				mate_init := format_initials(app.side_mates.init_bufs[slot][:], raw_name)
+				add_rect(app, c, ID_SIDE_MATE_AV_BASE + dagda.Object_Id(slot), "sidebar.teammate_av", {side_x + 18, sy + 6, 20, 20}, avatar_color_for_name(raw_name), radius = 10)
+				add_label(app, c, ID_SIDE_MATE_INIT_BASE + dagda.Object_Id(slot), "sidebar.teammate_init", mate_init, {side_x + 18, sy + 5, 20, 20}, {
+					box = .None, color = {255, 255, 255, 255}, font_size = 9, align = .Center, valign = .Middle, inset = 0,
+				})
+				add_presence_dot(app, c, ID_SIDE_MATE_DOT_BASE + dagda.Object_Id(slot), "sidebar.teammate_dot", {side_x + 31, sy + 19, 8, 8}, actor_presence_locked(app, a.id), t.bg_sidebar, 1.5)
+				add_button(app, c, ID_SIDE_MATE_BTN_BASE + dagda.Object_Id(slot), "sidebar.teammate", mate_lbl, {side_x + 8, sy, side_w - 16, 32}, {
+					fill          = nav_clear,
+					hover         = nav_hover,
+					border        = nav_clear,
+					text          = t.text_secondary,
+					corner_radius = 7,
+					font_size     = 14,
+					align         = .Left,
+					inset         = 38,
+				})
+				sy += 33
 			}
 		}
 		sy += 8
@@ -620,7 +657,11 @@ build_refined_sidebar :: proc(
 	add_label(app, c, ID_ME_AVATAR_TXT, "sidebar.me_initials", me_init_s, {side_x + 16, me_y + 14, 28, 28}, {
 		box = .None, color = {255, 255, 255, 255}, font_size = 11, align = .Center, valign = .Middle, inset = 0,
 	})
-	add_rect(app, c, ID_ME_DOT, "sidebar.me_dot", {side_x + 36, me_y + 34, 9, 9}, me_dot_col, t.bg_sidebar, 2, 5)
+	if me_away {
+		add_presence_dot(app, c, ID_ME_DOT, "sidebar.me_dot", {side_x + 36, me_y + 34, 9, 9}, .Away, t.bg_sidebar)
+	} else {
+		add_rect(app, c, ID_ME_DOT, "sidebar.me_dot", {side_x + 36, me_y + 34, 9, 9}, me_dot_col, t.bg_sidebar, 2, 5)
+	}
 	me_txt_w := max(footer_rect.x + footer_rect.width - (side_x + 52) - 4, 40)
 	add_label(app, c, ID_ME_NAME, "sidebar.me_name", me_name_s, {side_x + 52, me_y + 11, me_txt_w, 19}, {
 		box = .None, color = t.text_primary, font_size = 13, align = .Left, valign = .Middle, inset = 0,

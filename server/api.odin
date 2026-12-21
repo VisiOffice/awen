@@ -688,6 +688,7 @@ handle_workspaces_route :: proc(srv: ^Server, req: Http_Request, actor: protocol
 			}
 			Resp :: struct {
 				online_actor_ids: []string          `json:"online_actor_ids"`,
+				away_actor_ids:   []string          `json:"away_actor_ids,omitempty"`,
 				paused_agent_ids: []string          `json:"paused_agent_ids,omitempty"`,
 				agent_clients:    map[string]string `json:"agent_clients,omitempty"`,
 			}
@@ -702,7 +703,7 @@ handle_workspaces_route :: proc(srv: ^Server, req: Http_Request, actor: protocol
 				}
 			}
 			clients := agent_client_map_for_workspace(&srv.agent_clients, ws_id, context.temp_allocator)
-			return json_response(200, Resp{online_actor_ids = hub_online_actor_ids(&srv.hub, ws_id), paused_agent_ids = paused[:], agent_clients = clients})
+			return json_response(200, Resp{online_actor_ids = hub_online_actor_ids(&srv.hub, ws_id), away_actor_ids = hub_away_actor_ids(&srv.hub, ws_id), paused_agent_ids = paused[:], agent_clients = clients})
 		}
 
 	case "actors":

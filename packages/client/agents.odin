@@ -59,6 +59,7 @@ AGENT_TOOL_OPTIONS :: [20]Agent_Tool_Option{
 
 Presence_Full_Response :: struct {
 	online_actor_ids: []string          `json:"online_actor_ids"`,
+	away_actor_ids:   []string          `json:"away_actor_ids,omitempty"`,
 	paused_agent_ids: []string          `json:"paused_agent_ids,omitempty"`,
 	agent_clients:    map[string]string `json:"agent_clients,omitempty"`,
 }
@@ -893,6 +894,12 @@ free_presence_full_response :: proc(res: ^Presence_Full_Response, allocator := c
 	}
 	delete(res.online_actor_ids, allocator)
 	res.online_actor_ids = nil
+
+	for id in res.away_actor_ids {
+		free_non_empty(id, allocator)
+	}
+	delete(res.away_actor_ids, allocator)
+	res.away_actor_ids = nil
 
 	for id in res.paused_agent_ids {
 		free_non_empty(id, allocator)

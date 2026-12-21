@@ -828,6 +828,16 @@ button {
   border: 2px solid #6b7280;
 }
 
+/* Away: connected, but not using Awen for a while. A green ring. */
+.presence-dot.away {
+  background: var(--bg-sidebar);
+  border: 2px solid var(--green);
+}
+
+.presence-dot.sm.away {
+  border-width: 1.5px;
+}
+
 .presence-dot.sm.offline {
   border-width: 1.5px;
 }

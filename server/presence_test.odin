@@ -337,3 +337,90 @@ test_presence_and_custom_status :: proc(t: ^testing.T) {
 	testing.expect(t, !strings.contains(body, agent.actor.id), "disconnected agent must not appear in /presence")
 	testing.expect(t, strings.contains(body, boot.actor.id), "connected alice must still appear in /presence")
 }
+
+// Away: an actor is away only when every open connection says so, and the
+// workspace hears about each change.
+@(test)
+test_presence_away_needs_every_connection :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	srv := new(Server)
+	defer free(srv)
+	err := server_init(srv, Config{host = "127.0.0.1", port = 0})
+	testing.expect_value(t, err, "")
+	server_start_async(srv)
+	defer server_stop(srv)
+	port := srv.bound_port
+
+	st, body, ok := presence_http_call(port, "POST", "/v1/auth/bootstrap", "",
+		`{"slug":"away-co","workspace_name":"Away Co","handle":"alice","display_name":"Alice"}`)
+	testing.expect(t, ok)
+	testing.expect_value(t, st, 201)
+	boot: Bootstrap_Result
+	testing.expect(t, json.unmarshal(transmute([]byte)body, &boot, allocator = context.temp_allocator) == nil)
+	pres_path := fmt.tprintf("/v1/workspaces/%s/presence", boot.workspace.id)
+
+	send_state :: proc(t: ^testing.T, sock: net.TCP_Socket, state: string) {
+		cmd := strings.concatenate({`{"op":"presence","state":"`, state, `"}`}, context.temp_allocator)
+		testing.expect(t, protocol.send_all(sock, protocol.encode_ws_frame(.Text, transmute([]byte)cmd, [4]byte{1, 2, 3, 4}, context.temp_allocator)))
+	}
+	expect_presence :: proc(t: ^testing.T, sock: net.TCP_Socket, away: bool, loc := #caller_location) {
+		f, fok := protocol.read_ws_frame(sock, context.temp_allocator)
+		testing.expect(t, fok, "should receive presence.updated", loc = loc)
+		if !fok {
+			return
+		}
+		p := string(f.payload)
+		testing.expect(t, strings.contains(p, `"type":"presence.updated"`), p, loc = loc)
+		testing.expect(t, strings.contains(p, `"online":true`), p, loc = loc)
+		testing.expect(t, strings.contains(p, `"away":true` if away else `"away":false`), p, loc = loc)
+	}
+	away_ids :: proc(t: ^testing.T, port: int, path, token: string) -> []string {
+		Resp :: struct {
+			away_actor_ids: []string `json:"away_actor_ids"`,
+		}
+		code, b, ok := presence_http_call(port, "GET", path, token, "")
+		testing.expect(t, ok && code == 200)
+		r: Resp
+		_ = json.unmarshal(transmute([]byte)b, &r, allocator = context.temp_allocator)
+		return r.away_actor_ids
+	}
+
+	ws1 := presence_dial_ws(t, port, boot.token)
+	defer net.close(ws1)
+	ws2 := presence_dial_ws(t, port, boot.token)
+	for s in ([]net.TCP_Socket{ws1, ws2}) {
+		_ = net.set_option(s, .Receive_Timeout, 3 * time.Second)
+	}
+
+	// One of two connections idle: still active, and nobody is told anything.
+	send_state(t, ws1, "away")
+	time.sleep(100 * time.Millisecond)
+	testing.expect_value(t, len(away_ids(t, port, pres_path, boot.token)), 0)
+
+	// Both idle: away.
+	send_state(t, ws2, "away")
+	expect_presence(t, ws1, true)
+	expect_presence(t, ws2, true)
+	ids := away_ids(t, port, pres_path, boot.token)
+	testing.expect_value(t, len(ids), 1)
+	if len(ids) == 1 {
+		testing.expect_value(t, ids[0], boot.actor.id)
+	}
+
+	// Activity on either one: back.
+	send_state(t, ws2, "active")
+	expect_presence(t, ws1, false)
+	expect_presence(t, ws2, false)
+
+	// The active connection closes and the idle one remains: away again.
+	net.close(ws2)
+	expect_presence(t, ws1, true)
+
+	// Opening the app again counts as activity.
+	ws3 := presence_dial_ws(t, port, boot.token)
+	defer net.close(ws3)
+	_ = net.set_option(ws3, .Receive_Timeout, 3 * time.Second)
+	expect_presence(t, ws1, false)
+	testing.expect_value(t, len(away_ids(t, port, pres_path, boot.token)), 0)
+}

@@ -62,6 +62,67 @@ hub_is_actor_online :: proc(h: ^Hub, workspace_id, actor_id: string) -> bool {
 	return false
 }
 
+// An actor is away when every connection it has open reports "away" (no input for a
+// while). A new connection starts active. Callers hold h.mu.
+@(private)
+hub_actor_presence_locked :: proc(h: ^Hub, workspace_id, actor_id: string, skip_id: u64 = 0) -> (online, away: bool) {
+	away = true
+	for _, c in h.clients {
+		if c.closed || c.id == skip_id || c.workspace_id != workspace_id || c.actor_id != actor_id {
+			continue
+		}
+		online = true
+		if c.presence != "away" {
+			away = false
+		}
+	}
+	if !online {
+		away = false
+	}
+	return
+}
+
+// Records a connection's reported presence ("active" or "away") and tells the workspace
+// when that changes the actor's overall state.
+hub_set_client_presence :: proc(h: ^Hub, c: ^Ws_Client, state: string) {
+	if state != "active" && state != "away" {
+		return
+	}
+	stored := "away" if state == "away" else "online"
+	sync.mutex_lock(&h.mu)
+	if c.closed || c.presence == stored {
+		sync.mutex_unlock(&h.mu)
+		return
+	}
+	_, was_away := hub_actor_presence_locked(h, c.workspace_id, c.actor_id)
+	c.presence = stored
+	online, now_away := hub_actor_presence_locked(h, c.workspace_id, c.actor_id)
+	ws_id := strings.clone(c.workspace_id, context.temp_allocator)
+	aid := strings.clone(c.actor_id, context.temp_allocator)
+	sync.mutex_unlock(&h.mu)
+	if online && was_away != now_away {
+		hub_broadcast_presence(h, ws_id, aid, true, away = now_away)
+	}
+}
+
+// Actors whose every open connection reports "away".
+hub_away_actor_ids :: proc(h: ^Hub, workspace_id: string, allocator := context.temp_allocator) -> []string {
+	sync.mutex_lock(&h.mu)
+	defer sync.mutex_unlock(&h.mu)
+	seen := make(map[string]bool, 16, context.temp_allocator)
+	out := make([dynamic]string, 0, 4, allocator)
+	for _, c in h.clients {
+		if c.closed || c.workspace_id != workspace_id || c.actor_id == "" || c.actor_id in seen {
+			continue
+		}
+		seen[c.actor_id] = true
+		if _, away := hub_actor_presence_locked(h, workspace_id, c.actor_id); away {
+			append(&out, strings.clone(c.actor_id, allocator))
+		}
+	}
+	return out[:]
+}
+
 hub_online_actor_ids :: proc(h: ^Hub, workspace_id: string, allocator := context.temp_allocator) -> []string {
 	sync.mutex_lock(&h.mu)
 	defer sync.mutex_unlock(&h.mu)
@@ -79,16 +140,18 @@ hub_online_actor_ids :: proc(h: ^Hub, workspace_id: string, allocator := context
 	return out[:]
 }
 
-hub_broadcast_presence :: proc(h: ^Hub, workspace_id, actor_id: string, online: bool, exclude_client_id: u64 = 0) {
+hub_broadcast_presence :: proc(h: ^Hub, workspace_id, actor_id: string, online: bool, exclude_client_id: u64 = 0, away := false) {
 	Presence_Payload :: struct {
 		actor_id: string `json:"actor_id"`,
 		online:   bool   `json:"online"`,
+		away:     bool   `json:"away"`,
 	}
 	Presence_Ephemeral :: struct {
 		op:       string           `json:"op"`,
 		type:     string           `json:"type"`,
 		actor_id: string           `json:"actor_id"`,
 		online:   bool             `json:"online"`,
+		away:     bool             `json:"away"`,
 		payload:  Presence_Payload `json:"payload"`,
 		ts:       i64              `json:"ts"`,
 	}
@@ -98,7 +161,8 @@ hub_broadcast_presence :: proc(h: ^Hub, workspace_id, actor_id: string, online: 
 			type     = "presence.updated",
 			actor_id = actor_id,
 			online   = online,
-			payload  = Presence_Payload{actor_id = actor_id, online = online},
+			away     = away,
+			payload  = Presence_Payload{actor_id = actor_id, online = online, away = away},
 			ts       = protocol.now_unix(),
 		},
 		allocator = context.temp_allocator,
@@ -179,13 +243,7 @@ hub_register :: proc(h: ^Hub, sock: net.TCP_Socket, actor: protocol.Actor, sessi
 	c.channels = make(map[string]bool, 0, alloc)
 
 	sync.mutex_lock(&h.mu)
-	was_online := false
-	for _, existing in h.clients {
-		if !existing.closed && existing.workspace_id == actor.workspace_id && existing.actor_id == actor.id {
-			was_online = true
-			break
-		}
-	}
+	was_online, was_away := hub_actor_presence_locked(h, actor.workspace_id, actor.id)
 	c.id = h.next_id
 	h.next_id += 1
 	h.clients[c.id] = c
@@ -193,6 +251,10 @@ hub_register :: proc(h: ^Hub, sock: net.TCP_Socket, actor: protocol.Actor, sessi
 	sync.mutex_unlock(&h.mu)
 
 	if !was_online {
+		hub_broadcast_presence(h, actor.workspace_id, actor.id, true, exclude_client_id = client_id)
+	} else if was_away {
+		// A new connection starts active, so the actor is back. The new connection
+		// reads presence itself after its hello.
 		hub_broadcast_presence(h, actor.workspace_id, actor.id, true, exclude_client_id = client_id)
 	}
 	return c
@@ -212,19 +274,21 @@ hub_unregister :: proc(h: ^Hub, c: ^Ws_Client) {
 	if h.clients != nil {
 		delete_key(&h.clients, c.id)
 	}
-	still_online := false
-	for _, existing in h.clients {
-		if !existing.closed && existing.workspace_id == ws_id && existing.actor_id == aid {
-			still_online = true
-			break
-		}
-	}
+	still_online, now_away := hub_actor_presence_locked(h, ws_id, aid)
+	// c is already marked closed, so work out the state it leaves behind: the actor
+	// was away before only if this connection was away too.
+	was_away := now_away && c.presence == "away"
 	sync.mutex_unlock(&h.mu)
 
 	ws_client_release(c)
 
-	if !still_online && ws_id != "" && aid != "" {
-		hub_broadcast_presence(h, ws_id, aid, false)
+	if ws_id != "" && aid != "" {
+		if !still_online {
+			hub_broadcast_presence(h, ws_id, aid, false)
+		} else if now_away != was_away {
+			// The connection that closed was the last active one.
+			hub_broadcast_presence(h, ws_id, aid, true, away = now_away)
+		}
 	}
 }
 

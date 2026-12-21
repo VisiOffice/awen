@@ -39,6 +39,9 @@ WS_Client :: struct {
 	user_data:       rawptr,
 	on_frame:        WS_Frame_Callback,
 	on_status:       WS_Status_Callback,
+	// The person's last reported presence; sent again on every reconnect, since the
+	// server treats a new connection as active.
+	away:            bool,
 }
 
 ws_client_init :: proc(
@@ -131,6 +134,21 @@ ws_client_send_typing :: proc(ws: ^WS_Client, channel_id: string) {
 			append(&ws.outgoing_queue, strings.clone(string(b), ws.alloc))
 		}
 		sync.mutex_unlock(&ws.mu)
+	}
+}
+
+// Reports whether the person is using the app: away after a stretch without input,
+// active again on the next input. Sends only on a change.
+ws_client_set_away :: proc(ws: ^WS_Client, away: bool) {
+	sync.mutex_lock(&ws.mu)
+	defer sync.mutex_unlock(&ws.mu)
+	if ws.away == away {
+		return
+	}
+	ws.away = away
+	if ws.status == .Connected {
+		msg := `{"op":"presence","state":"away"}` if away else `{"op":"presence","state":"active"}`
+		append(&ws.outgoing_queue, strings.clone(msg, ws.alloc))
 	}
 }
 
@@ -324,6 +342,9 @@ ws_run_single_session :: proc(ws: ^WS_Client) -> bool {
 
 	// Re-subscribe to all tracked channels upon connect.
 	sync.mutex_lock(&ws.mu)
+	if ws.away {
+		append(&ws.outgoing_queue, strings.clone(`{"op":"presence","state":"away"}`, ws.alloc))
+	}
 	if len(ws.subscribed) > 0 {
 		Sub_Msg :: struct {
 			op:          string   `json:"op"`,

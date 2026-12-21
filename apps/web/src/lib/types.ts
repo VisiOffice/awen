@@ -497,6 +497,8 @@ export interface AgentCreateResponse {
 
 export interface PresenceResponse {
   online_actor_ids: string[];
+  /** Online people every one of whose windows is idle. */
+  away_actor_ids?: string[];
   paused_agent_ids?: string[];
 }
 
@@ -522,9 +524,10 @@ export type WsServerFrame =
       thread_root_id?: string;
       actor_id: string;
       online?: boolean;
+      away?: boolean;
       state?: AgentStatusState;
       detail?: string;
-      payload?: { actor_id: string; online: boolean } | AgentStatus;
+      payload?: { actor_id: string; online: boolean; away?: boolean } | AgentStatus;
       ts: number;
     }
   | { op: "pong"; ts: number };
