@@ -183,3 +183,19 @@ handle_sidebar_teammate_click :: proc(app: ^Desktop_App, id: dagda.Object_Id) ->
 	enqueue_job(app, {kind = .Create_DM, str1 = aid})
 	return true
 }
+
+// Whether someone other than you is typing in a channel right now. Caller holds
+// app.client_state.mu (state_active_typers takes the lock itself).
+channel_has_typers_locked :: proc(app: ^Desktop_App, channel_id: string, now: i64) -> bool {
+	list, ok := app.client_state.typing_by_channel[channel_id]
+	if !ok {
+		return false
+	}
+	me := app.client_state.me.id if app.client_state.has_me else ""
+	for e in list {
+		if e.expires_at > now && e.actor_id != me {
+			return true
+		}
+	}
+	return false
+}

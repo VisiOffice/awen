@@ -3,6 +3,7 @@ package main
 
 import "core:testing"
 
+import "awen:client"
 import "awen:protocol"
 
 @(test)
@@ -79,4 +80,25 @@ test_composer_highlights_known_mentions_only :: proc(t: ^testing.T) {
 		testing.expect_value(t, text[spans[0].start:spans[0].end], "@Antonio")
 		testing.expect_value(t, text[spans[1].start:spans[1].end], "@here")
 	}
+}
+
+@(test)
+test_channel_typers_ignore_me_and_expired :: proc(t: ^testing.T) {
+	app := new(Desktop_App)
+	defer free(app)
+	app.client_state.has_me = true
+	app.client_state.me.id = "me"
+	app.client_state.typing_by_channel = make(map[string][dynamic]client.Typing_Entry)
+	defer {
+		for _, l in app.client_state.typing_by_channel {delete(l)}
+		delete(app.client_state.typing_by_channel)
+	}
+	l := make([dynamic]client.Typing_Entry)
+	append(&l, client.Typing_Entry{actor_id = "me", expires_at = 200})
+	append(&l, client.Typing_Entry{actor_id = "fr", expires_at = 150})
+	app.client_state.typing_by_channel["dm1"] = l
+
+	testing.expect(t, channel_has_typers_locked(app, "dm1", 100))  // Freddy typing
+	testing.expect(t, !channel_has_typers_locked(app, "dm1", 160)) // Freddy expired; you don't count
+	testing.expect(t, !channel_has_typers_locked(app, "other", 100))
 }

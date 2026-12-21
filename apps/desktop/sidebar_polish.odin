@@ -385,7 +385,12 @@ build_refined_sidebar :: proc(
 		lbl := fit_sidebar_label(app.sidebar_ch_labels[slot][:], raw_lbl, 14, text_max_w, bold = use_bold)
 
 		// Consistent monochrome SVG icon or 1:1 DM circular avatar + presence dot (drawn BEFORE .Button).
-		if is_private {
+		if (is_group_dm || is_1on1_dm) && channel_has_typers_locked(app, ch.id, protocol.now_unix()) {
+			// Someone is typing in this DM: dots in place of the avatar, as Slack does.
+			add_label(app, c, ID_SIDEBAR_LOCK_BASE + dagda.Object_Id(slot), "sidebar.dm_typing", "•••", {side_x + 16, sy^ + 5, 24, 20}, {
+				box = .None, color = t.text_secondary, font_size = 13, align = .Center, valign = .Middle, inset = 0,
+			})
+		} else if is_private {
 			add_svg_icon(app, c, ID_SIDEBAR_LOCK_BASE + dagda.Object_Id(slot), "sidebar.lock", IMG_ICON_LOCK, {side_x + 20, sy^ + 9, 14, 14}, icon_col)
 		} else if is_group_dm {
 			add_svg_icon(app, c, ID_SIDEBAR_LOCK_BASE + dagda.Object_Id(slot), "sidebar.group_dm", IMG_ICON_USERS, {side_x + 19, sy^ + 9, 15, 15}, icon_col)

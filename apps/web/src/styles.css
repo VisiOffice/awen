@@ -1817,6 +1817,17 @@ button {
   animation: typingPulse 1.1s ease-in-out infinite;
 }
 
+/* In a sidebar DM row, in place of the avatar. */
+.typing-dots.sidebar-typing {
+  width: 20px;
+  height: 20px;
+  justify-content: center;
+}
+
+.typing-dots.sidebar-typing > span {
+  background: var(--text-secondary, #a1a1aa);
+}
+
 .typing-dots > span:nth-child(2) {
   animation-delay: 0.18s;
 }
