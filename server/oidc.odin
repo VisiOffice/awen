@@ -970,7 +970,11 @@ sync_visioffice_orgs :: proc(srv: ^Server, user: protocol.User) -> (min_session_
 		}
 	}
 
-	revoked_actors := store_sync_external_orgs(&srv.store, user, specs)
+	events := make([dynamic]protocol.Event, context.temp_allocator)
+	revoked_actors := store_sync_external_orgs(&srv.store, user, specs, events = &events)
+	for evt in events {
+		hub_broadcast_event(&srv.hub, evt)
+	}
 	if len(revoked_actors) > 0 {
 		hub_disconnect_actors(&srv.hub, revoked_actors)
 		agent_client_clear_actors(&srv.agent_clients, revoked_actors)

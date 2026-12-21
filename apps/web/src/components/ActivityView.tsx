@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { AtSign, Bell, Bot, Hash, Lock, Menu, MessageCircle, PanelLeft, RefreshCw, Smile } from "lucide-react";
 import type { ActivityItem, Actor, CustomEmoji } from "../lib/types";
+import { UNKNOWN_ACTOR_NAME } from "../lib/types";
 import { MarkdownBody, renderEmojiGlyph } from "./MarkdownBody";
 
 type ActivityFilter = "all" | "mention" | "reaction";
@@ -199,7 +200,7 @@ export function ActivityView({
                       </span>
                     )}
                     <span className="activity-summary-text">
-                      <strong>{triggerActor?.display_name ?? item.actor_id}</strong>
+                      <strong>{triggerActor?.display_name ?? UNKNOWN_ACTOR_NAME}</strong>
                       {isTriggerAgent && (
                         <span className="badge badge-agent" style={{ marginLeft: 5 }}>
                           <Bot size={10} /> Agent

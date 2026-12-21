@@ -206,7 +206,7 @@ snapshot_timeline :: proc(app: ^Desktop_App) -> (active_ch: protocol.Channel, ha
 			rid := stable_row_id_for_msg(m.id)
 			author := actor_names[m.author_id]
 			if author == "" {
-				author = m.author_id
+				author = client.UNKNOWN_ACTOR_NAME
 			}
 			rx_pills: [MAX_RX_PILLS_PER_MSG]Reaction_Pill_Data
 			rx_count := 0
@@ -780,7 +780,7 @@ build_right_panel :: proc(app: ^Desktop_App, c: ^Builder_Cursor, x, y, w, h: f32
 				idx := app.right_item_count
 				aname := actor_names[m.author_id]
 				if aname == "" {
-					aname = m.author_id
+					aname = client.UNKNOWN_ACTOR_NAME
 				}
 				ai_tag := "  [AI]" if actor_is_agent[m.author_id] else ""
 				appr_s := format_message_approval_suffix(m.approval, app.client_state.actors[:], name_mode, context.temp_allocator)

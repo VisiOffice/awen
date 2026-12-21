@@ -28,6 +28,7 @@ import type {
   Message,
   Reaction,
 } from "../lib/types";
+import { UNKNOWN_ACTOR_NAME } from "../lib/types";
 import { ActorAvatar } from "./Avatar";
 import { AgentDraftCard } from "./AgentDraftCard";
 import {
@@ -396,7 +397,7 @@ export function ThreadPanel({
           </div>
         ) : (
           <ActorAvatar
-            name={author?.display_name ?? msg.author_id}
+            name={author?.display_name ?? UNKNOWN_ACTOR_NAME}
             isAgent={isAgent}
             size="md"
             clickable={Boolean(isAgent && onInspectAgent)}
@@ -414,10 +415,10 @@ export function ThreadPanel({
                   className="message-author author-link"
                   onClick={() => onInspectAgent(msg.author_id)}
                 >
-                  {author?.display_name ?? msg.author_id}
+                  {author?.display_name ?? UNKNOWN_ACTOR_NAME}
                 </button>
               ) : (
-                <span className="message-author">{author?.display_name ?? msg.author_id}</span>
+                <span className="message-author">{author?.display_name ?? UNKNOWN_ACTOR_NAME}</span>
               )}
               {isAgent && (
                 <button

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { Bot, Check, Forward, Hash, Lock, MessageCircle, Paperclip, Search, Users, X } from "lucide-react";
 import type { AwenApi } from "../lib/api";
 import type { Actor, Channel, Message } from "../lib/types";
+import { UNKNOWN_ACTOR_NAME } from "../lib/types";
 
 export interface ForwardMessageModalProps {
   api: AwenApi;
@@ -31,7 +32,7 @@ function buildForwardedBody(
   sourceChannel: Channel | undefined,
   comment: string,
 ): string {
-  const authorName = author?.display_name ?? message.author_id;
+  const authorName = author?.display_name ?? UNKNOWN_ACTOR_NAME;
   const sourceLabel = channelDisplayName(sourceChannel);
   const quoteLines: string[] = [`> **${authorName}** · ${sourceLabel}`];
 
@@ -136,7 +137,7 @@ export function ForwardMessageModal({
   }
 
   const isAgent = author?.kind === "agent";
-  const authorName = author?.display_name ?? message.author_id;
+  const authorName = author?.display_name ?? UNKNOWN_ACTOR_NAME;
   const previewBody = (message.body ?? "").trim();
   const truncatedBody = previewBody.length > 260 ? `${previewBody.slice(0, 260).trimEnd()}…` : previewBody;
   const attachments = message.attachments ?? [];

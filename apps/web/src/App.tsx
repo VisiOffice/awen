@@ -144,6 +144,7 @@ import type {
   Workspace,
   WsServerFrame,
 } from "./lib/types";
+import { UNKNOWN_ACTOR_NAME } from "./lib/types";
 import { AwenSocket, type WsStatus } from "./lib/ws";
 import {
   SLASH_COMMANDS,
@@ -1544,6 +1545,26 @@ export function App() {
     [],
   );
 
+  // Fetch the people again when someone we don't know posts or comes online, for
+  // example because the event that added them was missed.
+  const actorsRefreshingRef = useRef(false);
+  const workspaceId = workspace?.id;
+  const refreshUnknownActor = useCallback(
+    (actorId?: string) => {
+      if (!actorId || actorsByIdRef.current[actorId]) return;
+      if (!api || !workspaceId || actorsRefreshingRef.current) return;
+      actorsRefreshingRef.current = true;
+      void api
+        .listActors(workspaceId)
+        .then((res) => setActors(res.actors ?? []))
+        .catch(() => {})
+        .finally(() => {
+          actorsRefreshingRef.current = false;
+        });
+    },
+    [api, workspaceId],
+  );
+
   const handleEvent = useCallback(
     (evt: AwenEvent) => {
       let payload: unknown = null;
@@ -1596,6 +1617,7 @@ export function App() {
 
         case "message.created": {
           const msg = payload as Message;
+          refreshUnknownActor(msg.author_id);
           if (msg.channel_id && msg.author_id) {
             clearAcceptedSuggestionsMatching(msg.channel_id, msg.author_id, msg.thread_root_id);
           }
@@ -1856,6 +1878,20 @@ export function App() {
           break;
         }
 
+        case "actor.updated": {
+          const actor = payload as Actor;
+          if (!actor?.id) break;
+          setActors((prev) =>
+            prev.some((a) => a.id === actor.id)
+              ? prev.map((a) => (a.id === actor.id ? { ...a, ...actor } : a))
+              : [...prev, actor],
+          );
+          setMe((prev) =>
+            prev && prev.id === actor.id ? { ...prev, display_name: actor.display_name } : prev,
+          );
+          break;
+        }
+
         case "actor.status_updated": {
           const p = payload as { actor_id?: string; status_text?: string; status_emoji?: string };
           if (!p?.actor_id) break;
@@ -2017,7 +2053,7 @@ export function App() {
         }
       }
     },
-    [api, clearAcceptedSuggestionsMatching, recordAcceptedSuggestion],
+    [api, clearAcceptedSuggestionsMatching, recordAcceptedSuggestion, refreshUnknownActor],
   );
 
   // A cookie session can end under us: sign-out in another app (Accounts sends
@@ -2088,6 +2124,7 @@ export function App() {
             const actorId = p?.actor_id ?? frame.actor_id;
             const online = p?.online ?? frame.online;
             if (actorId && typeof online === "boolean") {
+              if (online) refreshUnknownActor(actorId);
               setOnlineActorIds((prev) => {
                 const has = prev.has(actorId);
                 if (online && has) return prev;
@@ -2148,7 +2185,7 @@ export function App() {
       sock.close();
       socketRef.current = null;
     };
-  }, [session, workspace?.id, handleEvent, api]);
+  }, [session, workspace?.id, handleEvent, refreshUnknownActor, api]);
 
   const triggerMessageHighlight = useCallback((messageId: string) => {
     if (highlightTimerRef.current !== null) {
@@ -3660,7 +3697,7 @@ export function App() {
   const humans = actors.filter((a) => a.kind === "human");
   const agents = actors.filter((a) => a.kind === "agent");
   const typingNames = Object.keys(typingByChannel[activeChannelId] ?? {}).map(
-    (aid) => actorsById[aid]?.display_name ?? aid,
+    (aid) => actorsById[aid]?.display_name ?? UNKNOWN_ACTOR_NAME,
   );
   const activeChannelAllDrafts = draftsByChannel[activeChannelId] ?? [];
   const activeTimelineDrafts = activeChannelAllDrafts.filter(
@@ -5167,11 +5204,11 @@ export function App() {
                       </div>
                     ) : (
                       <ActorAvatar
-                        name={author?.display_name ?? msg.author_id}
+                        name={author?.display_name ?? UNKNOWN_ACTOR_NAME}
                         isAgent={isAgent}
                         size="lg"
                         clickable={isAgent}
-                        title={isAgent ? `Inspect ${author?.display_name ?? msg.author_id}` : undefined}
+                        title={isAgent ? `Inspect ${author?.display_name ?? UNKNOWN_ACTOR_NAME}` : undefined}
                         onClick={() => {
                           if (isAgent) setInspectingAgentId(msg.author_id);
                         }}
@@ -5223,10 +5260,10 @@ export function App() {
                               className="message-author author-link"
                               onClick={() => setInspectingAgentId(msg.author_id)}
                             >
-                              {author?.display_name ?? msg.author_id}
+                              {author?.display_name ?? UNKNOWN_ACTOR_NAME}
                             </button>
                           ) : (
-                            <span className="message-author">{author?.display_name ?? msg.author_id}</span>
+                            <span className="message-author">{author?.display_name ?? UNKNOWN_ACTOR_NAME}</span>
                           )}
                           {isAgent && (
                             <button

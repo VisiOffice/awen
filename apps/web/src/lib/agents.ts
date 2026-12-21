@@ -7,6 +7,7 @@ import type {
   AgentStatus,
   AgentStatusState,
 } from "./types";
+import { UNKNOWN_ACTOR_NAME } from "./types";
 
 export interface AgentToolOption {
   id: string;
@@ -311,7 +312,7 @@ export function formatSingleAgentStatus(
   actorsById: Record<string, Actor>,
 ): string {
   const actor = actorsById[status.actor_id];
-  const name = actor?.display_name ?? status.actor_id;
+  const name = actor?.display_name ?? UNKNOWN_ACTOR_NAME;
   const detail = status.detail?.trim();
   if (detail) {
     return `${name} is ${formatAgentStatusVerb(status.state)} — ${detail}`;
