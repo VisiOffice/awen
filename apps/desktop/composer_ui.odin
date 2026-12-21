@@ -13,8 +13,13 @@ package main
 import "core:fmt"
 import "core:math"
 import "core:strings"
+import "core:sync"
+import "core:slice"
 import "dagda:dagda"
 import "dagda:dagda/sdlhost"
+
+import "awen:client"
+import "awen:protocol"
 
 // Reserved Object_Id range: 4_500 .. 4_599 (STRICT ownership for #40).
 ID_COMP_FMT_DIV       :: dagda.Object_Id(4_500)
@@ -353,6 +358,7 @@ build_unified_composer :: proc(
 		text   = app.composer_text,
 		bounds = {card_x + 2, input_y, lay.field_w, lay.input_h},
 	})
+	add_composer_mention_highlights(app, c, ID_COMPOSER_FIELD, app.composer_text, app.composer_mention_spans[:])
 
 	// 4. Integrated bottom action toolbar.
 	bot_y := input_y + lay.input_h
@@ -454,5 +460,167 @@ build_unified_composer :: proc(
 	if tip_n^ < MAX_TOOLTIPS {
 		app.tooltips[tip_n^] = {id = ID_COMPOSER_SCHEDULE, text = "Schedule message for later"}
 		tip_n^ += 1
+	}
+}
+
+// Highlights each @mention in a message box as it's typed, the same way a sent
+// message shows it: an @handle of someone in the workspace, or @channel / @here /
+// @everyone. Only styles the text, so caret movement and deleting stay normal.
+add_composer_mention_highlights :: proc(app: ^Desktop_App, c: ^Builder_Cursor, field: dagda.Object_Id, text: string, spans: []dagda.Text_Style_Span) {
+	if len(text) == 0 || c.styled_n >= MAX_STYLED_TEXTS || strings.index_byte(text, '@') < 0 {
+		return
+	}
+	t := app.theme
+	n := 0
+	sync.mutex_lock(&app.client_state.mu)
+	defer sync.mutex_unlock(&app.client_state.mu)
+	p := 0
+	for p < len(text) && n < len(spans) {
+		at := strings.index_byte(text[p:], '@')
+		if at < 0 {
+			break
+		}
+		start := p + at
+		p = start + 1
+		if start > 0 && !(text[start - 1] == ' ' || text[start - 1] == '\n' || text[start - 1] == '(') {
+			continue
+		}
+		end := start + 1
+		for end < len(text) && is_ident_char(text[end]) {
+			end += 1
+		}
+		for end > start + 1 && (text[end - 1] == '.' || text[end - 1] == '-') {
+			end -= 1
+		}
+		handle := text[start + 1:end]
+		if handle == "" || !composer_mention_is_known(app, handle) {
+			continue
+		}
+		spans[n] = {start = start, end = end, style = {color = t.mention_fg, background = t.mention_bg}}
+		n += 1
+		p = end
+	}
+	if n > 0 {
+		app.styled_texts[c.styled_n] = {id = field, spans = spans[:n]}
+		c.styled_n += 1
+	}
+}
+
+// Caller holds app.client_state.mu.
+@(private = "file")
+composer_mention_is_known :: proc(app: ^Desktop_App, handle: string) -> bool {
+	switch strings.to_lower(handle, context.temp_allocator) {
+	case "channel", "here", "everyone":
+		return true
+	}
+	for a in app.client_state.actors {
+		if a.status != "revoked" && strings.equal_fold(a.handle, handle) {
+			return true
+		}
+	}
+	return false
+}
+
+// One row of the @mention list.
+Mention_Row :: struct {
+	is_person:  bool, // false for @channel / @here / @everyone
+	is_agent:   bool,
+	presence:   Presence,
+	handle_len: int, // bytes of the handle at the start of the label, drawn bold
+	initials:   [8]u8,
+	init_len:   int,
+	color:      dagda.Color,
+}
+
+ID_AC_AV_BASE   :: dagda.Object_Id(4_520) // 4_520 .. 4_527
+ID_AC_INIT_BASE :: dagda.Object_Id(4_528) // 4_528 .. 4_535
+ID_AC_DOT_BASE  :: dagda.Object_Id(4_536) // 4_536 .. 4_543
+
+// Fills the @mention list: everyone but you whose handle starts with, or name
+// contains, the query. Handle matches first, then people online, then people
+// before agents, then by name. @channel, @here and @everyone follow when they match.
+fill_mention_suggestions :: proc(app: ^Desktop_App, q: string) {
+	Cand :: struct {
+		a:      protocol.Actor,
+		prefix: bool,
+		online: bool,
+	}
+	sync.mutex_lock(&app.client_state.mu)
+	defer sync.mutex_unlock(&app.client_state.mu)
+	me_id := app.client_state.me.id if app.client_state.has_me else ""
+	cands := make([dynamic]Cand, 0, 16, context.temp_allocator)
+	for a in app.client_state.actors {
+		if a.status == "revoked" || a.id == me_id {
+			continue
+		}
+		lh := strings.to_lower(a.handle, context.temp_allocator)
+		ld := strings.to_lower(a.display_name, context.temp_allocator)
+		prefix := q == "" || strings.has_prefix(lh, q)
+		if prefix || strings.contains(ld, q) {
+			append(&cands, Cand{a, prefix, app.client_state.online_actor_ids[a.id]})
+		}
+	}
+	slice.sort_by(cands[:], proc(x, y: Cand) -> bool {
+		if x.prefix != y.prefix {return x.prefix}
+		if x.online != y.online {return x.online}
+		xa, ya := x.a.kind == "agent", y.a.kind == "agent"
+		if xa != ya {return !xa}
+		return strings.to_lower(x.a.display_name, context.temp_allocator) < strings.to_lower(y.a.display_name, context.temp_allocator)
+	})
+	for cd in cands {
+		if app.ac_count >= MAX_POPOVER_ITEMS {
+			break
+		}
+		a := cd.a
+		k := app.ac_count
+		if a.kind == "agent" {
+			paused_s := " [Paused]" if app.client_state.paused_agent_ids[a.id] else ""
+			role_line := ""
+			if prof, ok := app.client_state.agent_profiles_by_id[a.id]; ok {
+				role_line = client.get_agent_role_summary(prof.instructions, 38, context.temp_allocator)
+			}
+			if role_line != "" {
+				_ = fmt.bprintf(app.ac_labels[k][:], "%s  %s [AI]%s — %s", a.handle, a.display_name, paused_s, role_line)
+			} else {
+				_ = fmt.bprintf(app.ac_labels[k][:], "%s  %s [AI]%s", a.handle, a.display_name, paused_s)
+			}
+		} else if strings.equal_fold(a.display_name, a.handle) || a.display_name == "" {
+			_ = fmt.bprintf(app.ac_labels[k][:], "%s", a.handle)
+		} else {
+			_ = fmt.bprintf(app.ac_labels[k][:], "%s  %s", a.handle, a.display_name)
+		}
+		_ = fmt.bprintf(app.ac_inserts[k][:], "@%s ", a.handle)
+		name := a.display_name if a.display_name != "" else a.handle
+		row := &app.ac_people[k]
+		row.is_person = true
+		row.is_agent = a.kind == "agent"
+		row.presence = actor_presence_locked(app, a.id)
+		row.handle_len = min(len(a.handle), len(app.ac_labels[k]))
+		row.init_len = len(format_initials(row.initials[:], name))
+		row.color = avatar_color_for_name(name)
+		app.ac_count += 1
+	}
+	Special :: struct {
+		handle, what: string,
+	}
+	specials := [?]Special{
+		{"channel", "Notify everyone in this channel"},
+		{"here", "Notify everyone online in this channel"},
+		{"everyone", "Notify everyone in the workspace"},
+	}
+	if q != "" {
+		for sp in specials {
+			if app.ac_count >= MAX_POPOVER_ITEMS {
+				break
+			}
+			if strings.has_prefix(sp.handle, q) {
+				k := app.ac_count
+				_ = fmt.bprintf(app.ac_labels[k][:], "%s  %s", sp.handle, sp.what)
+				_ = fmt.bprintf(app.ac_inserts[k][:], "@%s ", sp.handle)
+				app.ac_people[k] = {handle_len = len(sp.handle), init_len = 1, color = app.theme.bg_card}
+				app.ac_people[k].initials[0] = '@'
+				app.ac_count += 1
+			}
+		}
 	}
 }

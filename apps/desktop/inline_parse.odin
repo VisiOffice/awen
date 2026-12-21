@@ -205,7 +205,7 @@ format_and_parse_message_body :: proc(
 						action_id   = aid,
 						role        = "msg.mention",
 						kind        = .Entity,
-						style       = {color = t.mention_fg, bold = true, background = t.mention_bg},
+						style       = {color = t.mention_fg, background = t.mention_bg},
 						hover_style = {underline = true, background = t.mention_bg},
 					}
 					link_count^ += 1
@@ -236,7 +236,7 @@ format_and_parse_message_body :: proc(
 					action_id   = aid,
 					role        = "msg.mention",
 					kind        = .Entity,
-					style       = {color = t.mention_fg, bold = true, background = t.mention_bg},
+					style       = {color = t.mention_fg, background = t.mention_bg},
 					hover_style = {underline = true, background = t.mention_bg},
 				}
 				link_count^ += 1
@@ -384,6 +384,7 @@ refresh_composer_autocomplete :: proc(app: ^Desktop_App) {
 	// #40 Unified Composer: clear previous frame's autocomplete label/insert buffers so shorter rows never show stale tail bytes.
 	app.ac_labels = {}
 	app.ac_inserts = {}
+	app.ac_people = {}
 	if !app.signed_in || !app.composer_focused || app.composer_anchor != app.composer_caret {
 		return
 	}
@@ -410,36 +411,7 @@ refresh_composer_autocomplete :: proc(app: ^Desktop_App) {
 			}
 		}
 	case .Mention:
-		sync.mutex_lock(&app.client_state.mu)
-		for a in app.client_state.actors {
-			if app.ac_count >= MAX_POPOVER_ITEMS {
-				break
-			}
-			if a.status == "revoked" {
-				continue
-			}
-			lh := strings.to_lower(a.handle, context.temp_allocator)
-			ld := strings.to_lower(a.display_name, context.temp_allocator)
-			if q == "" || strings.has_prefix(lh, q) || strings.contains(ld, q) {
-				if a.kind == "agent" {
-					paused_s := " [Paused]" if app.client_state.paused_agent_ids[a.id] else ""
-					role_line := ""
-					if prof, ok := app.client_state.agent_profiles_by_id[a.id]; ok {
-						role_line = client.get_agent_role_summary(prof.instructions, 38, context.temp_allocator)
-					}
-					if role_line != "" {
-						_ = fmt.bprintf(app.ac_labels[app.ac_count][:], "@%s  %s [AI]%s — %s", a.handle, a.display_name, paused_s, role_line)
-					} else {
-						_ = fmt.bprintf(app.ac_labels[app.ac_count][:], "@%s  %s [AI]%s", a.handle, a.display_name, paused_s)
-					}
-				} else {
-					_ = fmt.bprintf(app.ac_labels[app.ac_count][:], "@%s  %s", a.handle, a.display_name)
-				}
-				_ = fmt.bprintf(app.ac_inserts[app.ac_count][:], "@%s ", a.handle)
-				app.ac_count += 1
-			}
-		}
-		sync.mutex_unlock(&app.client_state.mu)
+		fill_mention_suggestions(app, q)
 	case .Channel:
 		sync.mutex_lock(&app.client_state.mu)
 		for ch in app.client_state.channels {
