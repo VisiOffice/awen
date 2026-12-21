@@ -997,7 +997,7 @@ fun WorkspaceScreen(vm: AwenViewModel, state: AwenUiState) {
     // Thread Sheet
     threadRoot?.let { root ->
         val cid = threadChannelId ?: root.channelId
-        val liveRoot = state.messages.firstOrNull { it.id == root.id } ?: root
+        val liveRoot = state.messagesByChannel[cid]?.firstOrNull { it.id == root.id } ?: root
         ThreadSheet(
             root = liveRoot,
             channelName = threadChannelName.ifBlank { state.activeChannel?.name ?: "channel" },
