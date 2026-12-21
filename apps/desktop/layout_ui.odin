@@ -1841,6 +1841,7 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 			inset: f32 = 10
 			if is_mention {
 				row := app.ac_people[k]
+				txt_id := ID_AC_TEXT_BASE + dagda.Object_Id(k)
 				inset = 42
 				av := dagda.Rect{row_pad + 10, ry + 6, 22, 22}
 				av_id := ID_AC_AV_BASE + dagda.Object_Id(k)
@@ -1867,12 +1868,21 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 						app.ac_spans[k][1] = {start = hl, end = len(lbl), style = {color = t.text_secondary}}
 						n_sp = 2
 					}
-					app.styled_texts[c.styled_n] = {id = pid, spans = app.ac_spans[k][:n_sp]}
+					app.styled_texts[c.styled_n] = {id = txt_id, spans = app.ac_spans[k][:n_sp]}
 					c.styled_n += 1
 				}
+				// The name is its own label beside the avatar: a label's inset doesn't
+				// apply to styled text, so the row label can't carry it.
+				add_label(app, &c, txt_id, "autocomplete.name", lbl, {row_pad + inset, ry, pop_w - 2 * row_pad - inset, row_h}, {
+					box = .None, color = t.text_primary, font_size = 13, align = .Left, valign = .Middle, inset = 0,
+				})
+				app.ac_content[n_content] = txt_id
+				n_content += 1
 			}
+			// The row itself: highlight and click target. For mentions its text is
+			// kept for accessibility but drawn invisibly, under the name label.
 			add_label(app, &c, pid, "autocomplete.option", lbl, {row_pad, ry, pop_w - 2 * row_pad, row_h}, {
-				box = .None, color = t.text_primary, font_size = 13, align = .Left, valign = .Middle, inset = inset,
+				box = .None, color = dagda.Color{0, 0, 0, 0} if is_mention else t.text_primary, font_size = 13, align = .Left, valign = .Middle, inset = inset,
 			})
 			app.ac_content[n_content] = pid
 			n_content += 1
