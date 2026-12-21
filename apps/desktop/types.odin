@@ -742,6 +742,7 @@ Desktop_App :: struct {
 	timeline_row_had_footer: map[dagda.Object_Id]bool,
 	last_notif_seq:     u64,
 	last_badge_count:   int,
+	notif_timer:        sdlhost.Timer_Id,
 	unread_below:         int,
 	last_msg_count:       int,
 	last_timeline_w:      f32,

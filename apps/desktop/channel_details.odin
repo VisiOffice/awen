@@ -507,7 +507,7 @@ build_channel_header_extras :: proc(
 	level := "all"
 	if has_active {
 		sync.mutex_lock(&app.client_state.mu)
-		level = normalize_notif_level(app.client_state.notif_level_by_channel[active_ch.id])
+		level = effective_channel_notif_level(app, app.client_state.notif_level_by_channel[active_ch.id])
 		sync.mutex_unlock(&app.client_state.mu)
 	}
 	notif_lbl := fmt.bprintf(app.ch_det.notif_hdr_btn_buf[:], "%s", notif_level_header_label(level))
@@ -555,7 +555,7 @@ build_channel_notif_popover :: proc(
 	}
 	t := app.theme
 	sync.mutex_lock(&app.client_state.mu)
-	level := normalize_notif_level(app.client_state.notif_level_by_channel[active_ch.id])
+	level := effective_channel_notif_level(app, app.client_state.notif_level_by_channel[active_ch.id])
 	sync.mutex_unlock(&app.client_state.mu)
 
 	is_dm := active_ch.kind == "dm" || active_ch.kind == "group_dm"
@@ -653,7 +653,7 @@ build_channel_details_panel :: proc(app: ^Desktop_App, c: ^Builder_Cursor, x, y,
 		active_ch.kind = strings.clone(active_ch.kind, context.temp_allocator)
 		active_ch.name = strings.clone(active_ch.name, context.temp_allocator)
 		active_ch.topic = strings.clone(active_ch.topic, context.temp_allocator)
-		notif_level = normalize_notif_level(app.client_state.notif_level_by_channel[active_ch.id])
+		notif_level = effective_channel_notif_level(app, app.client_state.notif_level_by_channel[active_ch.id])
 	}
 	actors_snap := make([dynamic]protocol.Actor, 0, len(app.client_state.actors), context.temp_allocator)
 	for a in app.client_state.actors {
