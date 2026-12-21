@@ -38,8 +38,14 @@ struct ChannelTimelineView: View {
         )
     }
 
+    private var visibleQueuedMessages: [QueuedOutgoingMessage] {
+        guard let cid = store.activeChannelId else { return [] }
+        return store.queuedMessages(in: cid, threadRootId: nil)
+    }
+
     private var hasTimelineContent: Bool {
         !store.activeMessages.isEmpty
+            || !visibleQueuedMessages.isEmpty
             || !visiblePendingDrafts.isEmpty
             || !visiblePendingSuggestions.isEmpty
             || !visibleAcceptedSuggestions.isEmpty
@@ -48,6 +54,8 @@ struct ChannelTimelineView: View {
     var body: some View {
         @Bindable var bindableStore = store
         VStack(spacing: 0) {
+            ConnectionStatusBannerView()
+
             if let notice = store.statusNotice {
                 HStack(spacing: 8) {
                     Text(notice)
@@ -96,21 +104,30 @@ struct ChannelTimelineView: View {
                             if store.hasMoreMessages {
                                 HStack {
                                     Spacer()
-                                    Button {
-                                        Task { await store.loadOlderMessages() }
-                                    } label: {
-                                        if store.isLoadingOlderMessages {
+                                    if store.isLoadingOlderMessages {
+                                        HStack(spacing: 8) {
                                             ProgressView()
                                                 .controlSize(.small)
-                                        } else {
+                                                .tint(AwenTheme.accent)
+                                            Text("Loading earlier messages…")
+                                                .font(.caption)
+                                                .foregroundStyle(AwenTheme.textMuted)
+                                        }
+                                        .padding(.vertical, 8)
+                                    } else {
+                                        Button {
+                                            Task { await store.loadOlderMessages() }
+                                        } label: {
                                             Label("Load older messages", systemImage: "arrow.up.circle")
                                                 .font(.caption.bold())
                                         }
+                                        .buttonStyle(.bordered)
+                                        .tint(AwenTheme.accent)
+                                        .controlSize(.small)
+                                        .onAppear {
+                                            Task { await store.loadOlderMessages() }
+                                        }
                                     }
-                                    .buttonStyle(.bordered)
-                                    .tint(AwenTheme.accent)
-                                    .controlSize(.small)
-                                    .disabled(store.isLoadingOlderMessages)
                                     Spacer()
                                 }
                                 .padding(.bottom, 10)
@@ -119,11 +136,13 @@ struct ChannelTimelineView: View {
                             }
 
                             let messages = store.activeMessages
+                            let unreadDividerId = store.activeChannelId.flatMap { store.unreadDividerMessageIDByChannel[$0] }
                             ForEach(Array(messages.enumerated()), id: \.element.id) { idx, msg in
                                 let prevMsg = idx > 0 ? messages[idx - 1] : nil
                                 let showDate = AwenTimelineHelpers.showDateDivider(for: msg, after: prevMsg)
+                                let showUnread = unreadDividerId == msg.id
                                 let isPinned = store.isMessagePinned(msg.id, in: msg.channelId)
-                                let isGrouped = !showDate && AwenTimelineHelpers.isGroupedContinuation(
+                                let isGrouped = !showDate && !showUnread && AwenTimelineHelpers.isGroupedContinuation(
                                     msg,
                                     after: prevMsg,
                                     isPinned: isPinned
@@ -135,9 +154,20 @@ struct ChannelTimelineView: View {
                                             label: AwenTimelineHelpers.formatDateDivider(msg.createdAt)
                                         )
                                     }
-                                    messageRow(msg, isGrouped: isGrouped, precededByDivider: showDate)
+                                    if showUnread {
+                                        TimelineUnreadDividerView()
+                                    }
+                                    messageRow(msg, isGrouped: isGrouped, precededByDivider: showDate || showUnread)
+                                        .swipeToReply {
+                                            store.openThreadRoot = msg
+                                        }
                                 }
                                 .id(msg.id)
+                            }
+
+                            ForEach(visibleQueuedMessages) { queued in
+                                QueuedMessageRowView(item: queued)
+                                    .id("queued-\(queued.id)")
                             }
 
                             ForEach(visiblePendingDrafts) { draft in

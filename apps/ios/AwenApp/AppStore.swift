@@ -1,6 +1,7 @@
 import AuthenticationServices
 import AwenKit
 import Foundation
+import Network
 import Observation
 import SwiftUI
 import UserNotifications
@@ -104,7 +105,54 @@ final class AppStore {
     var forwardingMessage: Message?
     var editingMessage: Message?
     var openThreadRoot: Message?
-    var composerDraft = ""
+
+    // Per-channel & per-thread drafts (#98)
+    var composerDraftsByChannel: [String: String] = WorkspaceCacheStore.loadChannelDrafts()
+    var threadDraftsByRoot: [String: String] = WorkspaceCacheStore.loadThreadDrafts()
+
+    /// Computed draft bound to the active channel so switching channels preserves unsent text.
+    var composerDraft: String {
+        get {
+            guard let cid = activeChannelId else { return "" }
+            return composerDraftsByChannel[cid] ?? ""
+        }
+        set {
+            guard let cid = activeChannelId else { return }
+            if newValue.isEmpty {
+                composerDraftsByChannel.removeValue(forKey: cid)
+            } else {
+                composerDraftsByChannel[cid] = newValue
+            }
+            WorkspaceCacheStore.saveChannelDrafts(composerDraftsByChannel)
+        }
+    }
+
+    func hasDraft(in channelId: String) -> Bool {
+        guard let text = composerDraftsByChannel[channelId] else { return false }
+        return !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    func threadDraft(for rootId: String) -> String {
+        threadDraftsByRoot[rootId] ?? ""
+    }
+
+    func setThreadDraft(_ text: String, for rootId: String) {
+        if text.isEmpty {
+            threadDraftsByRoot.removeValue(forKey: rootId)
+        } else {
+            threadDraftsByRoot[rootId] = text
+        }
+        WorkspaceCacheStore.saveThreadDrafts(threadDraftsByRoot)
+    }
+
+    // Unread divider message ID per channel (#98)
+    var unreadDividerMessageIDByChannel: [String: String] = [:]
+
+    // Offline cache, network reachability & outgoing send queue (#94)
+    var isNetworkReachable = true
+    var outgoingQueue: [QueuedOutgoingMessage] = WorkspaceCacheStore.loadOutgoingQueue()
+    @ObservationIgnored private var pathMonitor: NWPathMonitor?
+    @ObservationIgnored private var isFlushingQueue = false
 
     // Navigation & sheet state
     var showQuickSwitcher = false
@@ -437,13 +485,79 @@ final class AppStore {
     func bootIfNeeded() async {
         guard !hasBooted else { return }
         hasBooted = true
+        startNetworkMonitor()
         if let saved = KeychainStore.load(), let url = URL(string: saved.serverURL) {
             self.storedSession = saved
             self.serverURLString = saved.serverURL
             self.client = AwenClient(baseURL: url, token: saved.deviceToken, workspaceId: saved.activeWorkspaceId)
             self.isSignedIn = true
+            // Hydrate cached workspace & messages immediately for instant cold-start (#94)
+            hydrateFromCache(workspaceId: saved.activeWorkspaceId)
             await loadWorkspace(workspaceId: saved.activeWorkspaceId)
         }
+    }
+
+    private func startNetworkMonitor() {
+        guard pathMonitor == nil else { return }
+        let monitor = NWPathMonitor()
+        let queue = DispatchQueue(label: "app.visioffice.awen.netmon", qos: .utility)
+        monitor.pathUpdateHandler = { [weak self] path in
+            let reachable = path.status == .satisfied
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let wasOffline = !self.isNetworkReachable
+                self.isNetworkReachable = reachable
+                if reachable && wasOffline && self.isSignedIn {
+                    await self.flushOutgoingQueue()
+                    if let wsId = self.activeWorkspace?.id, self.wsStatus == .disconnected {
+                        await self.connectSocket(workspaceId: wsId, channelIds: self.channels.map(\.id))
+                    }
+                }
+            }
+        }
+        monitor.start(queue: queue)
+        pathMonitor = monitor
+    }
+
+    private func hydrateFromCache(workspaceId: String?) {
+        guard let snap = WorkspaceCacheStore.loadSnapshot(workspaceId: workspaceId) else { return }
+        if activeWorkspace == nil || activeWorkspace?.id == snap.workspace.id {
+            self.activeWorkspace = snap.workspace
+            if !snap.workspaces.isEmpty { self.workspaces = snap.workspaces }
+            if self.me == nil { self.me = snap.me }
+            if self.actors.isEmpty { self.actors = snap.actors }
+            if self.channels.isEmpty { self.channels = snap.channels }
+            if self.starredChannelIDs.isEmpty { self.starredChannelIDs = Set(snap.starredChannelIDs) }
+            if self.unreadByChannel.isEmpty { self.unreadByChannel = snap.unreadByChannel }
+            if self.customEmoji.isEmpty { self.customEmoji = snap.customEmoji }
+            if self.messagesByChannel.isEmpty {
+                self.messagesByChannel = snap.messagesByChannel
+                for (_, msgs) in snap.messagesByChannel {
+                    for m in msgs {
+                        if let rx = m.reactions { reactionsByMessage[m.id] = rx }
+                    }
+                }
+            }
+            if activeChannelId == nil,
+               let first = snap.channels.first(where: { $0.name == "general" }) ?? snap.channels.first {
+                activeChannelId = first.id
+            }
+        }
+    }
+
+    private func persistWorkspaceSnapshot() {
+        guard let ws = activeWorkspace, isSignedIn else { return }
+        WorkspaceCacheStore.saveSnapshot(
+            workspace: ws,
+            workspaces: workspaces,
+            me: me,
+            actors: actors,
+            channels: channels,
+            starredChannelIDs: starredChannelIDs,
+            unreadByChannel: unreadByChannel,
+            customEmoji: customEmoji,
+            messagesByChannel: messagesByChannel
+        )
     }
 
     func startOIDCSignIn() async {
@@ -584,6 +698,8 @@ final class AppStore {
         seenThreadReplyIds = []
         inspectedAgent = nil
         inspectedMember = nil
+        unreadDividerMessageIDByChannel = [:]
+        hydrateFromCache(workspaceId: workspace.id)
         await loadWorkspace(workspaceId: workspace.id)
     }
 
@@ -680,6 +796,8 @@ final class AppStore {
             }
 
             await connectSocket(workspaceId: wsId, channelIds: loadedChannels.map(\.id))
+            persistWorkspaceSnapshot()
+            await flushOutgoingQueue()
             requestPushNotifications()
             if let token = lastAPNsHexToken {
                 await registerAPNsToken(token)
@@ -699,6 +817,7 @@ final class AppStore {
             channelMembers = []
             channelFiles = []
         }
+        let previousUnread = unreadByChannel[channelId] ?? 0
         activeChannelId = channelId
         if navigate { showDetail() }
         highlightedMessageID = nil
@@ -717,6 +836,12 @@ final class AppStore {
             async let statusesReq = try? client.listChannelAgentStatuses(channelId: channelId)
             let (msgResp, jamRes, pins, drafts, suggestions, statuses) = try await (msgsReq, jamReq, pinsReq, draftsReq, suggestionsReq, statusesReq)
             messagesByChannel[channelId] = msgResp.messages
+            if previousUnread > 0, !msgResp.messages.isEmpty {
+                let firstUnreadIdx = max(0, msgResp.messages.count - previousUnread)
+                unreadDividerMessageIDByChannel[channelId] = msgResp.messages[firstUnreadIdx].id
+            } else if previousUnread == 0 {
+                unreadDividerMessageIDByChannel.removeValue(forKey: channelId)
+            }
             hasMoreByChannel[channelId] = msgResp.hasMore
             if activeChannelId == channelId {
                 hasMoreMessages = msgResp.hasMore
@@ -749,6 +874,7 @@ final class AppStore {
             if let lastSeq = msgResp.messages.last?.seq, lastSeq > 0 {
                 try? await client.markRead(channelId: channelId, lastReadSeq: lastSeq)
             }
+            persistWorkspaceSnapshot()
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -846,11 +972,112 @@ final class AppStore {
             if await handleSlashCommand(trimmed) { return }
         }
 
+        unreadDividerMessageIDByChannel.removeValue(forKey: channelId)
+
+        if !isNetworkReachable {
+            enqueueOutgoing(channelId: channelId, threadRootId: nil, alsoSendToChannel: false, body: trimmed, attachmentIds: attachmentIds, failed: false, error: nil)
+            return
+        }
+
         do {
             let created = try await client.postMessage(channelId: channelId, body: trimmed, attachmentIds: attachmentIds)
             appendMessage(created)
+            persistWorkspaceSnapshot()
         } catch {
-            errorMessage = error.localizedDescription
+            if error is URLError || !isNetworkReachable {
+                enqueueOutgoing(channelId: channelId, threadRootId: nil, alsoSendToChannel: false, body: trimmed, attachmentIds: attachmentIds, failed: isNetworkReachable, error: error.localizedDescription)
+            } else {
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    func queuedMessages(in channelId: String, threadRootId: String? = nil) -> [QueuedOutgoingMessage] {
+        outgoingQueue.filter { $0.channelId == channelId && $0.threadRootId == threadRootId }
+    }
+
+    private func enqueueOutgoing(
+        channelId: String,
+        threadRootId: String?,
+        alsoSendToChannel: Bool,
+        body: String,
+        attachmentIds: [String],
+        failed: Bool,
+        error: String?
+    ) {
+        let wsId = activeWorkspace?.id ?? storedSession?.activeWorkspaceId ?? ""
+        let item = QueuedOutgoingMessage(
+            id: UUID().uuidString,
+            workspaceId: wsId,
+            channelId: channelId,
+            threadRootId: threadRootId,
+            alsoSendToChannel: alsoSendToChannel,
+            body: body,
+            attachmentIds: attachmentIds,
+            createdAt: Int64(Date().timeIntervalSince1970),
+            isFailed: failed,
+            lastError: error
+        )
+        outgoingQueue.append(item)
+        WorkspaceCacheStore.saveOutgoingQueue(outgoingQueue)
+    }
+
+    func flushOutgoingQueue() async {
+        guard let client, isSignedIn, isNetworkReachable, !isFlushingQueue, !outgoingQueue.isEmpty else { return }
+        isFlushingQueue = true
+        defer { isFlushingQueue = false }
+
+        let snapshot = outgoingQueue
+        for item in snapshot where !item.isFailed {
+            await deliverQueuedMessage(item, client: client)
+        }
+    }
+
+    func retryQueuedMessage(_ id: String) async {
+        guard let client, let idx = outgoingQueue.firstIndex(where: { $0.id == id }) else { return }
+        outgoingQueue[idx].isFailed = false
+        outgoingQueue[idx].lastError = nil
+        let item = outgoingQueue[idx]
+        WorkspaceCacheStore.saveOutgoingQueue(outgoingQueue)
+        await deliverQueuedMessage(item, client: client)
+    }
+
+    func deleteQueuedMessage(_ id: String) {
+        outgoingQueue.removeAll { $0.id == id }
+        WorkspaceCacheStore.saveOutgoingQueue(outgoingQueue)
+    }
+
+    private func deliverQueuedMessage(_ item: QueuedOutgoingMessage, client: AwenClient) async {
+        do {
+            let created = try await client.postMessage(
+                channelId: item.channelId,
+                body: item.body,
+                threadRootId: item.threadRootId ?? "",
+                alsoSendToChannel: item.alsoSendToChannel,
+                attachmentIds: item.attachmentIds
+            )
+            outgoingQueue.removeAll { $0.id == item.id }
+            WorkspaceCacheStore.saveOutgoingQueue(outgoingQueue)
+            if let rootId = item.threadRootId, !rootId.isEmpty {
+                appendThreadReply(created, rootId: rootId)
+                if item.alsoSendToChannel {
+                    appendMessage(created)
+                }
+            } else {
+                appendMessage(created)
+            }
+            persistWorkspaceSnapshot()
+        } catch {
+            if let idx = outgoingQueue.firstIndex(where: { $0.id == item.id }) {
+                if error is URLError && !isNetworkReachable {
+                    outgoingQueue[idx].isFailed = false
+                    outgoingQueue[idx].lastError = nil
+                } else {
+                    outgoingQueue[idx].isFailed = true
+                    outgoingQueue[idx].lastError = error.localizedDescription
+                }
+                WorkspaceCacheStore.saveOutgoingQueue(outgoingQueue)
+            }
         }
     }
 
@@ -1430,6 +1657,18 @@ final class AppStore {
         attachmentIds: [String] = []
     ) async -> Message? {
         guard let client, let cid = channelId ?? activeChannelId else { return nil }
+        if !isNetworkReachable {
+            enqueueOutgoing(
+                channelId: cid,
+                threadRootId: rootId,
+                alsoSendToChannel: alsoSendToChannel,
+                body: body,
+                attachmentIds: attachmentIds,
+                failed: false,
+                error: nil
+            )
+            return nil
+        }
         do {
             let reply = try await client.postMessage(
                 channelId: cid,
@@ -1444,7 +1683,19 @@ final class AppStore {
             }
             return reply
         } catch {
-            errorMessage = error.localizedDescription
+            if error is URLError || !isNetworkReachable {
+                enqueueOutgoing(
+                    channelId: cid,
+                    threadRootId: rootId,
+                    alsoSendToChannel: alsoSendToChannel,
+                    body: body,
+                    attachmentIds: attachmentIds,
+                    failed: isNetworkReachable,
+                    error: error.localizedDescription
+                )
+            } else {
+                errorMessage = error.localizedDescription
+            }
             return nil
         }
     }
@@ -1984,7 +2235,11 @@ final class AppStore {
         forwardingMessage = nil
         editingMessage = nil
         openThreadRoot = nil
-        composerDraft = ""
+        composerDraftsByChannel = [:]
+        threadDraftsByRoot = [:]
+        unreadDividerMessageIDByChannel = [:]
+        outgoingQueue = []
+        WorkspaceCacheStore.clearAll()
     }
 
     func registerAPNsToken(_ hexToken: String) async {
@@ -2030,6 +2285,7 @@ final class AppStore {
 
     func handleEnterBackground() async {
         syncAppBadgeCount()
+        persistWorkspaceSnapshot()
         // Keep the socket alive while in a live Sync call; otherwise disconnect cleanly so
         // the server stops treating this iOS device as actively online and delivers APNs immediately.
         guard joinedJam == nil else { return }
@@ -2042,6 +2298,7 @@ final class AppStore {
         if wsStatus == .disconnected {
             await connectSocket(workspaceId: wsId, channelIds: channels.map(\.id))
         }
+        await flushOutgoingQueue()
         if let loadedChannels = try? await client.listChannels(workspaceId: wsId) {
             self.channels = loadedChannels.sorted { $0.name < $1.name }
             var unread: [String: Int] = [:]
@@ -2099,6 +2356,7 @@ final class AppStore {
             }
             if let wsId = frame.workspaceId ?? activeWorkspace?.id, let client {
                 Task {
+                    await flushOutgoingQueue()
                     if let res = try? await client.getPresence(workspaceId: wsId),
                        activeWorkspace?.id == wsId {
                         var next = Set(res.onlineActorIds)

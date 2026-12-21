@@ -24,7 +24,9 @@ struct PhoneHomeView: View {
     }
 
     var body: some View {
-        List {
+        VStack(spacing: 0) {
+            ConnectionStatusBannerView()
+            List {
             shortcutCards
                 .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 8, trailing: 0))
                 .listRowBackground(Color.clear)
@@ -73,9 +75,10 @@ struct PhoneHomeView: View {
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
-        .background(AwenTheme.bgMain.ignoresSafeArea())
         // List buttons otherwise take the accent color, making every row look like a link.
         .tint(AwenTheme.textPrimary)
+        }
+        .background(AwenTheme.bgMain.ignoresSafeArea())
         .navigationTitle(store.activeWorkspace?.name ?? "Awen")
         #if os(iOS)
         .toolbarBackground(AwenTheme.bgMain, for: .navigationBar)

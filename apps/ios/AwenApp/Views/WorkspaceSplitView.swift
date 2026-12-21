@@ -548,6 +548,13 @@ struct ChannelRow: View {
                         .foregroundStyle(AwenTheme.onlineGreen)
                 }
 
+                if store.hasDraft(in: ch.id) {
+                    Image(systemName: "pencil")
+                        .font(.caption2)
+                        .foregroundStyle(AwenTheme.accent)
+                        .accessibilityLabel("Unsent draft")
+                }
+
                 if unread > 0 {
                     CountBadge(count: unread, tint: notifLevel == .muted ? AwenTheme.textMuted : AwenTheme.accent)
                 }

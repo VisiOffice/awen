@@ -270,3 +270,206 @@ struct TimelineDateDividerView: View {
         .padding(.vertical, 8)
     }
 }
+
+// MARK: - Unread Divider ("New messages")
+
+struct TimelineUnreadDividerView: View {
+    var body: some View {
+        HStack(spacing: 8) {
+            Rectangle()
+                .fill(AwenTheme.brandOrange.opacity(0.75))
+                .frame(height: 1)
+            Text("New messages")
+                .font(.caption2.weight(.bold))
+                .foregroundStyle(AwenTheme.brandOrange)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(AwenTheme.brandOrange.opacity(0.14), in: Capsule())
+                .fixedSize()
+            Rectangle()
+                .fill(AwenTheme.brandOrange.opacity(0.75))
+                .frame(height: 1)
+        }
+        .padding(.vertical, 6)
+    }
+}
+
+// MARK: - Offline / Reconnecting Status Banner
+
+struct ConnectionStatusBannerView: View {
+    @Environment(AppStore.self) private var store
+
+    var body: some View {
+        if !store.isNetworkReachable {
+            HStack(spacing: 8) {
+                Image(systemName: "wifi.slash")
+                    .font(.caption.weight(.semibold))
+                Text("Offline — messages will send when reconnected")
+                    .font(.caption.weight(.medium))
+                Spacer()
+            }
+            .foregroundStyle(AwenTheme.amber)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 7)
+            .background(AwenTheme.amber.opacity(0.14))
+        } else if store.wsStatus == .connecting {
+            HStack(spacing: 8) {
+                ProgressView()
+                    .controlSize(.mini)
+                    .tint(AwenTheme.accentHover)
+                Text("Reconnecting…")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(AwenTheme.textSecondary)
+                Spacer()
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 6)
+            .background(AwenTheme.bgSurface)
+        }
+    }
+}
+
+// MARK: - Queued Outgoing Message Row (Offline Queue)
+
+struct QueuedMessageRowView: View {
+    @Environment(AppStore.self) private var store
+    let item: QueuedOutgoingMessage
+
+    var body: some View {
+        let meName = store.me?.displayName ?? "You"
+        HStack(alignment: .top, spacing: 10) {
+            ActorAvatarView(
+                name: meName,
+                avatarUrl: store.me?.avatarUrl,
+                isAgent: false,
+                size: 36,
+                showPresence: false
+            )
+            .opacity(0.65)
+
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(meName)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(AwenTheme.textPrimary.opacity(0.75))
+                    if item.isFailed {
+                        Label("Failed to send", systemImage: "exclamationmark.circle.fill")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(AwenTheme.danger)
+                    } else {
+                        Label("Sending when online…", systemImage: "clock")
+                            .font(.caption2)
+                            .foregroundStyle(AwenTheme.amber)
+                    }
+                }
+
+                if !item.body.isEmpty {
+                    Text(item.body)
+                        .font(.body)
+                        .foregroundStyle(AwenTheme.textPrimary.opacity(0.72))
+                }
+
+                if item.isFailed {
+                    HStack(spacing: 10) {
+                        Button("Retry") {
+                            Task { await store.retryQueuedMessage(item.id) }
+                        }
+                        .font(.caption.weight(.semibold))
+                        .buttonStyle(.bordered)
+                        .tint(AwenTheme.accent)
+                        .controlSize(.mini)
+
+                        Button("Delete", role: .destructive) {
+                            store.deleteQueuedMessage(item.id)
+                        }
+                        .font(.caption.weight(.semibold))
+                        .buttonStyle(.plain)
+                        .foregroundStyle(AwenTheme.danger)
+                    }
+                    .padding(.top, 2)
+                }
+            }
+        }
+        .padding(.horizontal, 6)
+        .padding(.top, 8)
+        .padding(.bottom, 2)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+// MARK: - Swipe Left to Reply in Thread (with haptic, zero conflict with iOS back-swipe)
+
+private struct SwipeToReplyModifier: ViewModifier {
+    let onReply: () -> Void
+
+    @State private var dragOffset: CGFloat = 0
+    @State private var didTriggerHaptic = false
+
+    private let triggerThreshold: CGFloat = 58
+    private let maxPull: CGFloat = 76
+
+    func body(content: Content) -> some View {
+        ZStack(alignment: .trailing) {
+            if dragOffset < -8 {
+                let progress = min(1, abs(dragOffset) / triggerThreshold)
+                Image(systemName: "arrowshape.turn.up.left.fill")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(progress >= 1 ? .white : AwenTheme.accentHover)
+                    .frame(width: 30, height: 30)
+                    .background(
+                        progress >= 1 ? AwenTheme.accent : AwenTheme.bgCard,
+                        in: Circle()
+                    )
+                    .overlay(Circle().strokeBorder(AwenTheme.borderStrong, lineWidth: 1))
+                    .scaleEffect(0.75 + 0.25 * progress)
+                    .opacity(Double(progress))
+                    .padding(.trailing, 8)
+            }
+
+            content
+                .offset(x: dragOffset)
+        }
+        .contentShape(Rectangle())
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 22, coordinateSpace: .local)
+                .onChanged { value in
+                    // Only engage on clearly horizontal leftward drags so vertical scrolling
+                    // and the iOS leading-edge back swipe remain completely untouched.
+                    let dx = value.translation.width
+                    let dy = value.translation.height
+                    guard dx < 0, abs(dx) > abs(dy) * 1.4 else {
+                        if dragOffset != 0 {
+                            withAnimation(.snappy(duration: 0.18)) { dragOffset = 0 }
+                        }
+                        return
+                    }
+                    let clamped = max(-maxPull, dx * 0.72)
+                    dragOffset = clamped
+                    if abs(clamped) >= triggerThreshold && !didTriggerHaptic {
+                        didTriggerHaptic = true
+                        #if os(iOS)
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        #endif
+                    } else if abs(clamped) < triggerThreshold {
+                        didTriggerHaptic = false
+                    }
+                }
+                .onEnded { _ in
+                    let shouldOpen = abs(dragOffset) >= triggerThreshold
+                    withAnimation(.snappy(duration: 0.22)) {
+                        dragOffset = 0
+                    }
+                    didTriggerHaptic = false
+                    if shouldOpen {
+                        onReply()
+                    }
+                }
+        )
+    }
+}
+
+extension View {
+    func swipeToReply(action: @escaping () -> Void) -> some View {
+        modifier(SwipeToReplyModifier(onReply: action))
+    }
+}

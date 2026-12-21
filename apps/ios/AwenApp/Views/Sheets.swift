@@ -6,7 +6,6 @@ struct ThreadSheetView: View {
     @Environment(\.dismiss) private var dismiss
     let root: Message
 
-    @State private var draft = ""
     @State private var alsoSendToChannel = false
     @State private var pendingAttachments: [Attachment] = []
     @State private var inspectedAgent: Actor?
@@ -19,6 +18,17 @@ struct ThreadSheetView: View {
 
     private var replies: [Message] {
         store.threadRepliesByRoot[root.id] ?? []
+    }
+
+    private var queuedReplies: [QueuedOutgoingMessage] {
+        store.queuedMessages(in: root.channelId, threadRootId: root.id)
+    }
+
+    private var threadDraftBinding: Binding<String> {
+        Binding(
+            get: { store.threadDraft(for: root.id) },
+            set: { store.setThreadDraft($0, for: root.id) }
+        )
     }
 
     private var pendingDrafts: [AgentDraft] {
@@ -120,6 +130,11 @@ struct ThreadSheetView: View {
                                 .padding(.top, 6)
                             }
                         }
+                        if !queuedReplies.isEmpty {
+                            ForEach(queuedReplies) { queued in
+                                QueuedMessageRowView(item: queued)
+                            }
+                        }
                     }
                     .padding(.horizontal, 14)
                     .padding(.vertical, 12)
@@ -129,7 +144,7 @@ struct ThreadSheetView: View {
 
                 PendingAttachmentsStripView(attachments: $pendingAttachments)
 
-                MentionAutocompleteBar(text: $draft)
+                MentionAutocompleteBar(text: threadDraftBinding)
 
                 VStack(alignment: .leading, spacing: 8) {
                     Toggle("Also send to \(channelDisplayName)", isOn: $alsoSendToChannel)
@@ -144,19 +159,20 @@ struct ThreadSheetView: View {
                         )
 
                         HStack(alignment: .bottom, spacing: 8) {
-                            TextField("Reply…", text: $draft, axis: .vertical)
+                            TextField("Reply…", text: threadDraftBinding, axis: .vertical)
                                 .lineLimit(1 ... 5)
                                 .foregroundStyle(AwenTheme.textPrimary)
                                 .padding(.vertical, 8)
                                 .padding(.leading, 12)
 
-                            let isEmpty = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && pendingAttachments.isEmpty
+                            let currentDraft = store.threadDraft(for: root.id)
+                            let isEmpty = currentDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && pendingAttachments.isEmpty
                             Button {
-                                let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+                                let text = currentDraft.trimmingCharacters(in: .whitespacesAndNewlines)
                                 let ids = pendingAttachments.map(\.id)
                                 guard !text.isEmpty || !ids.isEmpty else { return }
                                 let broadcast = alsoSendToChannel
-                                draft = ""
+                                store.setThreadDraft("", for: root.id)
                                 pendingAttachments = []
                                 alsoSendToChannel = false
                                 Task {
