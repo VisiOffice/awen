@@ -475,6 +475,110 @@ External_Org_Spec :: struct {
 	session_max_age:     i64,
 }
 
+// Finds or creates the user's actor and membership in an organisation's workspace,
+// and makes both active. Appends an "actor.updated" event when the actor changed.
+@(private)
+ensure_org_member_locked :: proc(
+	s: ^Store,
+	ws_id: string,
+	user: protocol.User,
+	org_role: string,
+	now: i64,
+	events: ^[dynamic]protocol.Event,
+) -> (
+	member_actor_id: string,
+) {
+	wk := fmt.tprintf("%s:%s", ws_id, user.id)
+	actor_id := ""
+	if existing_wm, has_wm := s.workspace_members[wk]; has_wm {
+		actor_id = existing_wm.actor_id
+		if act, aok := s.actors[actor_id]; aok {
+			prev_status, prev_name := act.status, act.display_name
+			act.status = "active"
+			if user.display_name != "" {
+				act.display_name = strings.clone(user.display_name)
+			}
+			s.actors[actor_id] = act
+			if s.pg != nil {
+				_ = pg_exec_checked(
+					s.pg,
+					"UPDATE actors SET status = 'active', display_name = $2 WHERE id = $1",
+					{actor_id, act.display_name},
+				)
+			}
+			if act.status != prev_status || act.display_name != prev_name {
+				evt := append_event_locked(s, ws_id, "", act.id, "actor.updated", act)
+				if events != nil {
+					append(events, evt)
+				}
+			}
+		}
+	} else {
+		base_handle := handle_from_email_or_name(user.email, user.display_name, user.subject)
+		handle := base_handle
+		suffix := 2
+		for {
+			collision := false
+			for _, a in s.actors {
+				if a.workspace_id == ws_id && a.handle == handle {
+					collision = true
+					break
+				}
+			}
+			if !collision {
+				break
+			}
+			handle = fmt.tprintf("%s%d", base_handle, suffix)
+			suffix += 1
+		}
+		act := protocol.Actor{
+			id           = protocol.new_id("act"),
+			workspace_id = strings.clone(ws_id),
+			user_id      = strings.clone(user.id),
+			kind         = "human",
+			handle       = strings.clone(handle),
+			display_name = strings.clone(user.display_name if user.display_name != "" else handle),
+			status       = "active",
+			created_at   = now,
+		}
+		s.actors[act.id] = act
+		actor_id = act.id
+		if s.pg != nil {
+			_ = pg_exec_checked(
+				s.pg,
+				"INSERT INTO actors (id, workspace_id, user_id, kind, handle, display_name, status, created_at) VALUES ($1, $2, $3, 'human', $4, $5, 'active', $6)",
+				{act.id, act.workspace_id, act.user_id, act.handle, act.display_name, fmt.tprintf("%d", now)},
+			)
+		}
+		evt := append_event_locked(s, ws_id, "", act.id, "actor.updated", act)
+		if events != nil {
+			append(events, evt)
+		}
+	}
+
+	role := org_role
+	if role != "owner" && role != "admin" && role != "member" {
+		role = "member"
+	}
+	wm := Workspace_Member{
+		workspace_id     = strings.clone(ws_id),
+		user_id          = strings.clone(user.id),
+		actor_id         = strings.clone(actor_id),
+		role             = strings.clone(role),
+		last_verified_at = now,
+		revoked_at       = 0,
+	}
+	s.workspace_members[fmt.aprintf("%s:%s", ws_id, user.id)] = wm
+	if s.pg != nil {
+		_ = pg_exec_checked(
+			s.pg,
+			"INSERT INTO workspace_members (workspace_id, user_id, actor_id, role, last_verified_at, revoked_at) VALUES ($1, $2, $3, $4, $5, NULL) ON CONFLICT (workspace_id, user_id) DO UPDATE SET role = EXCLUDED.role, last_verified_at = EXCLUDED.last_verified_at, revoked_at = NULL",
+			{wm.workspace_id, wm.user_id, wm.actor_id, wm.role, fmt.tprintf("%d", now)},
+		)
+	}
+	return actor_id
+}
+
 // Syncs a VisiOffice user's organisation memberships into Awen workspaces and actors.
 // When events is given, it receives an "actor.updated" event for each actor that
 // was added, reactivated or renamed, for the caller to broadcast.
@@ -574,95 +678,7 @@ store_sync_external_orgs :: proc(
 			}
 		}
 
-		// Find or create workspace actor for this user.
-		wk := fmt.tprintf("%s:%s", ws_id, user.id)
-		actor_id := ""
-		if existing_wm, has_wm := s.workspace_members[wk]; has_wm {
-			actor_id = existing_wm.actor_id
-			if act, aok := s.actors[actor_id]; aok {
-				prev_status, prev_name := act.status, act.display_name
-				act.status = "active"
-				if user.display_name != "" {
-					act.display_name = strings.clone(user.display_name)
-				}
-				s.actors[actor_id] = act
-				if s.pg != nil {
-					_ = pg_exec_checked(
-						s.pg,
-						"UPDATE actors SET status = 'active', display_name = $2 WHERE id = $1",
-						{actor_id, act.display_name},
-					)
-				}
-				if act.status != prev_status || act.display_name != prev_name {
-					evt := append_event_locked(s, ws_id, "", act.id, "actor.updated", act)
-					if events != nil {
-						append(events, evt)
-					}
-				}
-			}
-		} else {
-			base_handle := handle_from_email_or_name(user.email, user.display_name, user.subject)
-			handle := base_handle
-			suffix := 2
-			for {
-				collision := false
-				for _, a in s.actors {
-					if a.workspace_id == ws_id && a.handle == handle {
-						collision = true
-						break
-					}
-				}
-				if !collision {
-					break
-				}
-				handle = fmt.tprintf("%s%d", base_handle, suffix)
-				suffix += 1
-			}
-			act := protocol.Actor{
-				id           = protocol.new_id("act"),
-				workspace_id = strings.clone(ws_id),
-				user_id      = strings.clone(user.id),
-				kind         = "human",
-				handle       = strings.clone(handle),
-				display_name = strings.clone(user.display_name if user.display_name != "" else handle),
-				status       = "active",
-				created_at   = now,
-			}
-			s.actors[act.id] = act
-			actor_id = act.id
-			if s.pg != nil {
-				_ = pg_exec_checked(
-					s.pg,
-					"INSERT INTO actors (id, workspace_id, user_id, kind, handle, display_name, status, created_at) VALUES ($1, $2, $3, 'human', $4, $5, 'active', $6)",
-					{act.id, act.workspace_id, act.user_id, act.handle, act.display_name, fmt.tprintf("%d", now)},
-				)
-			}
-			evt := append_event_locked(s, ws_id, "", act.id, "actor.updated", act)
-			if events != nil {
-				append(events, evt)
-			}
-		}
-
-		role := org.role
-		if role != "owner" && role != "admin" && role != "member" {
-			role = "member"
-		}
-		wm := Workspace_Member{
-			workspace_id     = strings.clone(ws_id),
-			user_id          = strings.clone(user.id),
-			actor_id         = strings.clone(actor_id),
-			role             = strings.clone(role),
-			last_verified_at = now,
-			revoked_at       = 0,
-		}
-		s.workspace_members[fmt.aprintf("%s:%s", ws_id, user.id)] = wm
-		if s.pg != nil {
-			_ = pg_exec_checked(
-				s.pg,
-				"INSERT INTO workspace_members (workspace_id, user_id, actor_id, role, last_verified_at, revoked_at) VALUES ($1, $2, $3, $4, $5, NULL) ON CONFLICT (workspace_id, user_id) DO UPDATE SET role = EXCLUDED.role, last_verified_at = EXCLUDED.last_verified_at, revoked_at = NULL",
-				{wm.workspace_id, wm.user_id, wm.actor_id, wm.role, fmt.tprintf("%d", now)},
-			)
-		}
+		actor_id := ensure_org_member_locked(s, ws_id, user, org.role, now, events)
 
 		// Ensure default #general channel exists on brand new org workspace.
 		if is_new_ws {

@@ -73,6 +73,14 @@ main :: proc() {
 		}
 	}
 
+	// 0 turns the sync off.
+	org_members_sync_secs: i64 = DEFAULT_ORG_MEMBERS_SYNC_SECS
+	if s_str := env_or("AWEN_ORG_MEMBERS_SYNC_SECS", ""); s_str != "" {
+		if parsed, ok := strconv.parse_i64(s_str); ok && parsed >= 0 {
+			org_members_sync_secs = parsed
+		}
+	}
+
 	cfg := Config{
 		host                = env_or("AWEN_HOST", "127.0.0.1"),
 		port                = port,
@@ -84,6 +92,7 @@ main :: proc() {
 		visioffice_orgs     = env_bool("AWEN_VISIOFFICE_ORGS", false),
 		org_recheck_secs    = recheck_secs,
 		storage_report_secs = storage_report_secs,
+		org_members_sync_secs = org_members_sync_secs,
 		cookie_prefix      = env_or("AWEN_COOKIE_PREFIX", "awen"),
 		static_dir         = env_or("AWEN_STATIC_DIR", ""),
 		database_url       = env_or("AWEN_DATABASE_URL", ""),
