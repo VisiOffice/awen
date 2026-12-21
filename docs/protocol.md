@@ -88,6 +88,7 @@ WebSocket connections authenticate via `Authorization: Bearer <actor_token>` or 
 { "op": "subscribe", "channel_ids": ["ch_1", "ch_2"] }
 { "op": "unsubscribe", "channel_ids": ["ch_2"] }
 { "op": "typing", "channel_id": "ch_1" }
+{ "op": "typing", "channel_id": "ch_1", "thread_root_id": "msg_1", "label": "Visitor" }
 { "op": "agent.status", "channel_id": "ch_1", "thread_root_id": "msg_1", "state": "searching", "detail": "Searching messages for 'pricing'…" }
 { "op": "presence", "state": "away" }
 { "op": "presence", "state": "active" }
@@ -99,10 +100,18 @@ WebSocket connections authenticate via `Authorization: Bearer <actor_token>` or 
 { "op": "hello", "actor_id": "act_1", "workspace_id": "ws_1", "latest_seq": 42 }
 { "op": "event", "event": { "seq": 43, "id": "evt_43", "workspace_id": "ws_1", "channel_id": "ch_1", "actor_id": "act_2", "type": "message.created", "payload": { ... }, "created_at": 1734180001 } }
 { "op": "ephemeral", "type": "typing", "channel_id": "ch_1", "actor_id": "act_2", "ts": 1734180002 }
+{ "op": "ephemeral", "type": "typing", "channel_id": "ch_1", "thread_root_id": "msg_1", "actor_id": "agt_2", "label": "Visitor", "ts": 1734180002 }
 { "op": "ephemeral", "type": "agent.status", "channel_id": "ch_1", "thread_root_id": "msg_1", "actor_id": "agt_1", "state": "searching", "detail": "Searching messages for 'pricing'…", "payload": { "actor_id": "agt_1", "channel_id": "ch_1", "thread_root_id": "msg_1", "state": "searching", "detail": "Searching messages for 'pricing'…", "updated_at": 1734180002, "expires_at": 1734180062 }, "ts": 1734180002 }
 { "op": "ephemeral", "type": "presence.updated", "actor_id": "act_2", "online": true, "away": false, "payload": { "actor_id": "act_2", "online": true, "away": false }, "ts": 1734180003 }
 { "op": "pong", "ts": 1734180000 }
 ```
+
+### Typing
+- Send typing over WebSocket (`{"op":"typing", ...}`) or `POST /v1/channels/:id/typing` with an optional JSON body `{"thread_root_id": "...", "label": "..."}`. An empty body is channel-level typing, as before.
+- `thread_root_id` scopes the indicator to a thread. It must be a message in the same channel that has not been deleted; otherwise REST returns 404 and WebSocket replies with `{"op":"error", ...}`. Clients show thread typing only in that thread's pane, never in the channel.
+- `label` is honoured only for agent actors (others' labels are dropped). The server strips control characters and limits it to 64 characters. Bridges use it to show who is typing on the other side, e.g. `"Visitor"`; it is not a verified name.
+- Only members of a private channel or DM can send typing to it (404 otherwise), and typing for it is delivered only to its members.
+- Clients should not send typing while composing an internal note in an external thread.
 
 ### Presence
 - A person is **online** while any connection of theirs is open, and **away** when every one of those connections has reported `{"op":"presence","state":"away"}`. Clients send it after 10 minutes without input, and `"active"` on the next input. A new connection starts active, so a client that is still idle sends `"away"` again after reconnecting.

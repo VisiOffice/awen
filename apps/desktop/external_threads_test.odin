@@ -115,10 +115,11 @@ test_desktop_external_thread_ui_and_internal_note_mode :: proc(t: ^testing.T) {
 	_, has_stripe := ext_find_el(c1.elements, ID_EXT_NOTE_STRIPE_BASE)
 	testing.expect(t, has_stripe, "internal note reply should render with distinct accent stripe")
 
-	// 2. Typing "// " auto-switches into Internal note mode and strips prefix
+	// 2. Typing "// " auto-switches into Internal note mode; the prefix stays in the draft
+	// so a restored draft is still sent as a note.
 	testing.expect(t, on_text_commit(app, ID_THREAD_FIELD, "// Check invoice #9"))
 	testing.expect(t, app.ext_ui.thread_internal_mode, "// prefix should toggle internal note mode")
-	testing.expect_value(t, app.thread_text, "Check invoice #9")
+	testing.expect_value(t, app.thread_text, "// Check invoice #9")
 
 	// 3. Rebuild canvas in Internal note mode -> banner says internal note & broadcast toggle hidden
 	c2 := build_canvas(app)

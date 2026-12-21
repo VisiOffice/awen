@@ -441,8 +441,24 @@ store_send_draft :: proc(
 			resolver_actor_id         = resolver.id,
 			resolver_accounts_subject = resolver_sub,
 		)
-		tseq: i64 = draft_evt.seq if trig_created else 0
-		return Draft_Send_Result{draft = draft}, false, {}, draft_evt, tseq, ""
+		if !trig_created {
+			// The agent could not be handed the decision (for example its owner is no longer
+			// active), so nothing would ever move the draft out of `sending`. Mark it failed so
+			// a person can see that and discard it.
+			draft.state = "failed"
+			draft.delivery_error = "could not hand the draft to its agent"
+			s.agent_drafts[draft.id] = draft
+			if s.pg != nil {
+				_ = pg_exec_checked(
+					s.pg,
+					"UPDATE agent_drafts SET state = 'failed', delivery_error = $2 WHERE id = $1",
+					{draft.id, draft.delivery_error},
+				)
+			}
+			draft_evt = append_event_locked(s, ch.workspace_id, ch.id, resolver.id, "agent.draft_updated", draft)
+			return Draft_Send_Result{draft = draft}, false, {}, draft_evt, 0, ""
+		}
+		return Draft_Send_Result{draft = draft}, false, {}, draft_evt, draft_evt.seq, ""
 	}
 
 	// Standard "awen" delivery mode: post immediately as before.
@@ -500,12 +516,15 @@ store_discard_draft :: proc(
 		return {}, {}, 0, perm_err
 	}
 
+	now := protocol.now_unix()
 	was_pending := found.state == "pending"
-	if !was_pending && found.state != "failed" {
+	// A `sending` draft whose delivery has timed out can be discarded too, so a draft whose
+	// agent never reports back does not stay stuck.
+	sending_timed_out := found.state == "sending" && found.resolved_at > 0 && now - found.resolved_at >= EXTERNAL_DRAFT_SENDING_TIMEOUT_SECS
+	if !was_pending && found.state != "failed" && !sending_timed_out {
 		return {}, {}, 0, "conflict: draft already resolved"
 	}
 
-	now := protocol.now_unix()
 	found.state = "discarded"
 	found.resolved_by = strings.clone(resolver.id)
 	found.resolved_at = now

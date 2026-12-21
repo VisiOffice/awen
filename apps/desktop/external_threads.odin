@@ -159,14 +159,11 @@ resolve_thread_internal_send :: proc(
 	if !is_ext {
 		return trimmed, false
 	}
-	if internal_mode {
-		return trimmed, true
-	}
 	if strings.has_prefix(trimmed, "//") {
 		stripped := strings.trim_left_space(trimmed[2:])
 		return stripped, true
 	}
-	return trimmed, false
+	return trimmed, internal_mode
 }
 
 // Handles clicks on external thread mode toggle buttons and external URL links.

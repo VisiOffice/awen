@@ -1269,8 +1269,8 @@ on_text_commit :: proc(ud: rawptr, id: dagda.Object_Id, new_text: string) -> boo
 		if is_ext && !app.ext_ui.thread_internal_mode && strings.has_prefix(new_text, "// ") {
 			app.ext_ui.thread_internal_mode = true
 			app.thread_broadcast = false
-			effective_text = new_text[3:]
-			_ = sdlhost.request_text_selection(ID_THREAD_FIELD, len(effective_text), len(effective_text))
+			// The "// " stays in the draft (it is stripped at send time), so a draft restored
+			// after switching threads still goes out as a note, never to the customer.
 		}
 		app.thread_text = copy_into(app.thread_buf[:], effective_text)
 		// #34 Search, Schedule, Forward & Drafts: persist thread draft as user types

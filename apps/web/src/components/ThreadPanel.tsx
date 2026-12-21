@@ -308,7 +308,9 @@ export function ThreadPanel({
     if (isExternalThread && !internalMode && next.startsWith("// ")) {
       setInternalMode(true);
       setAlsoSend(false);
-      onDraftChange(root.id, next.slice(3));
+      // Keep the "// " in the draft (it is stripped at send time) so a draft restored after
+      // switching threads is still sent as a note, never to the customer.
+      onDraftChange(root.id, next);
       return;
     }
     onDraftChange(root.id, next);

@@ -496,6 +496,11 @@ store_provision_bridge_agent :: proc(
 				return {}, nil, false, 409, "handle is already in use by a hosted agent"
 			}
 		}
+		// Only adopt agents this endpoint created. Anything else belongs to someone, and
+		// adopting it would hand its channels and a fresh token to the caller.
+		if !actor_is_integration_bridge_locked(s, existing_actor.id) {
+			return {}, nil, false, 409, "handle is already in use by another agent"
+		}
 	}
 
 	now := protocol.now_unix()
@@ -542,7 +547,7 @@ store_provision_bridge_agent :: proc(
 
 		s.actors[agent.id] = agent
 		s.agent_profiles[agent.id] = profile
-		token = issue_token_locked(s, ws_id, agent.id, "integration-bridge")
+		token = issue_token_locked(s, ws_id, agent.id, INTEGRATION_BRIDGE_TOKEN_LABEL)
 		token_rotated = true
 		append(&evts, append_event_locked(s, ws_id, "", admin.id, "actor.updated", agent))
 		append(&evts, append_event_locked(s, ws_id, "", admin.id, "agent.profile_updated", agent_profile_clone(profile, context.temp_allocator)))
@@ -616,7 +621,7 @@ store_provision_bridge_agent :: proc(
 
 		if was_revoked || rotate_token {
 			revoke_actor_tokens_locked(s, agent.id)
-			token = issue_token_locked(s, ws_id, agent.id, "integration-bridge")
+			token = issue_token_locked(s, ws_id, agent.id, INTEGRATION_BRIDGE_TOKEN_LABEL)
 			token_rotated = true
 			if !was_revoked {
 				disconnect_existing = true
@@ -749,7 +754,7 @@ store_validate_bridge_revoke_target :: proc(
 		return {}, 403, "forbidden: cannot revoke non-agent actor via bridge endpoint"
 	}
 	prof, pok := agent_profile_get_locked(s, act.id, context.temp_allocator)
-	if !pok || prof.runtime != "external" {
+	if !pok || prof.runtime != "external" || !actor_is_integration_bridge_locked(s, act.id) {
 		return {}, 403, "forbidden: target agent is not an external bridge agent"
 	}
 	return act, 200, ""
@@ -860,4 +865,17 @@ handle_integrations_route :: proc(srv: ^Server, req: Http_Request, segs: []strin
 	resp := json_error(404, "not found")
 	resp.headers = no_store
 	return resp
+}
+
+INTEGRATION_BRIDGE_TOKEN_LABEL :: "integration-bridge"
+
+// Reports whether the agent was created by the bridge endpoint: it holds (or held) a token
+// with the bridge label. Revoked tokens are kept, so this survives a revoke.
+actor_is_integration_bridge_locked :: proc(s: ^Store, actor_id: string) -> bool {
+	for _, rec in s.tokens_by_hash {
+		if rec.actor_id == actor_id && rec.label == INTEGRATION_BRIDGE_TOKEN_LABEL {
+			return true
+		}
+	}
+	return false
 }

@@ -156,7 +156,15 @@ oidc_verify_rs256 :: proc(
 	sync.mutex_unlock(&m.mu)
 
 	if st == .Unknown_Kid {
-		// Refetch JWKS once on unknown kid (handles key rotation seamlessly).
+		// Refetch JWKS once on unknown kid (handles key rotation seamlessly), but at most
+		// once per JWKS_REFETCH_MIN_SECS so tokens with made-up kids can't force a fetch
+		// on every request.
+		sync.mutex_lock(&m.mu)
+		recently := m.last_jwks_fetch > 0 && protocol.now_unix() - m.last_jwks_fetch < JWKS_REFETCH_MIN_SECS
+		sync.mutex_unlock(&m.mu)
+		if recently {
+			return hdr, pay, false
+		}
 		if err := oidc_refresh_jwks(m); err == "" {
 			sync.mutex_lock(&m.mu)
 			hdr, pay, st = protocol.verify_rs256_jwt(raw_jwt, &m.jwks_keys, allocator)
@@ -165,6 +173,8 @@ oidc_verify_rs256 :: proc(
 	}
 	return hdr, pay, st == .OK
 }
+
+JWKS_REFETCH_MIN_SECS :: 30
 
 @(private)
 cookie_is_https :: proc(cfg: Config) -> bool {

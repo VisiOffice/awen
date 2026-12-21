@@ -152,7 +152,9 @@ struct ThreadSheetView: View {
                 if isExternalThread, !isInternalNote, next.hasPrefix("// ") {
                     isInternalNote = true
                     alsoSendToChannel = false
-                    store.setThreadDraft(String(next.dropFirst(3)), for: root.id)
+                    // Keep the "// " in the draft (stripped at send time) so a draft restored
+                    // after reopening the thread is still sent as a note.
+                    store.setThreadDraft(next, for: root.id)
                 } else {
                     store.setThreadDraft(next, for: root.id)
                     // Internal notes are never announced as typing.
@@ -342,7 +344,7 @@ struct ThreadSheetView: View {
                             Button {
                                 var text = currentDraft.trimmingCharacters(in: .whitespacesAndNewlines)
                                 var sendInternal = isExternalThread && isInternalNote
-                                if isExternalThread && !sendInternal && text.hasPrefix("//") {
+                                if isExternalThread && text.hasPrefix("//") {
                                     sendInternal = true
                                     text = text.dropFirst(2).trimmingCharacters(in: .whitespacesAndNewlines)
                                 }

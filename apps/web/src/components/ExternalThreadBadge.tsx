@@ -118,10 +118,7 @@ export function resolveInternalNoteSend(
   if (!isExternalThread) {
     return { body: trimmedBody, internal: false };
   }
-  if (internalMode) {
-    return { body: trimmedBody, internal: true };
-  }
-  if (trimmedBody.startsWith("//")) {
+  if (trimmedBody.startsWith("//") || internalMode) {
     return {
       body: trimmedBody.replace(/^\/\/\s*/, ""),
       internal: true,

@@ -639,6 +639,96 @@ test_external_drafts_failed_discard_void_budget_bypass_and_awen_compat :: proc(t
 }
 
 @(test)
+test_external_drafts_stale_decisions_and_stuck_sending :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	srv := new(Server)
+	defer free(srv)
+	err := server_init(
+		srv,
+		Config{
+			host               = "127.0.0.1",
+			port               = 0,
+			livekit_url        = "ws://localhost:7880",
+			livekit_api_key    = "awen_test_key",
+			livekit_api_secret = "awen_test_secret_32_bytes_minimum!!",
+		},
+	)
+	testing.expect_value(t, err, "")
+	server_start_async(srv)
+	defer server_stop(srv)
+	port := srv.bound_port
+
+	st, body, ok := test_http_call(port, "POST", "/v1/auth/bootstrap", "", `{"slug":"ext-stale-ws","workspace_name":"Ext Stale","handle":"ryan","display_name":"Ryan"}`)
+	testing.expect(t, ok && st == 201)
+	boot: Bootstrap_Result
+	testing.expect(t, json.unmarshal(transmute([]byte)body, &boot, allocator = context.temp_allocator) == nil)
+
+	st, body, ok = test_http_call(port, "POST", fmt.tprintf("/v1/workspaces/%s/agents", boot.workspace.id), boot.token, `{"handle":"bridge","display_name":"Bridge Agent"}`)
+	testing.expect(t, ok && st == 201)
+	ext_agent: Agent_Result
+	testing.expect(t, json.unmarshal(transmute([]byte)body, &ext_agent, allocator = context.temp_allocator) == nil)
+	st, _, ok = test_http_call(port, "PATCH", fmt.tprintf("/v1/agents/%s/profile", ext_agent.actor.id), boot.token, `{"runtime":"external","enabled":true}`)
+	testing.expect(t, ok && st == 200)
+	st, _, ok = test_http_call(port, "POST", fmt.tprintf("/v1/channels/%s/members", boot.channel.id), boot.token, fmt.tprintf(`{{"actor_id":"%s","role":"member"}}`, ext_agent.actor.id))
+	testing.expect(t, ok && st == 200)
+
+	// 1. A send decision whose draft was already reported sent is not redelivered after
+	//    its claim expires (the bridge crashed after delivering but before acking).
+	st, body, ok = test_http_call(port, "POST", "/v1/agents/me/drafts", ext_agent.token, fmt.tprintf(`{{"channel_id":"%s","body":"Hello customer","delivery_mode":"external","external_ref":"ref_once"}}`, boot.channel.id))
+	testing.expect(t, ok && st == 201)
+	d1: protocol.Agent_Draft
+	testing.expect(t, json.unmarshal(transmute([]byte)body, &d1, allocator = context.temp_allocator) == nil)
+	st, _, ok = test_http_call(port, "POST", fmt.tprintf("/v1/drafts/%s/send", d1.id), boot.token, `{}`)
+	testing.expect(t, ok && st == 200)
+	st, body, ok = test_http_call(port, "GET", "/v1/agents/me/triggers", ext_agent.token, "")
+	testing.expect(t, ok && st == 200)
+	deliv: protocol.Agent_Trigger_Delivery
+	testing.expect(t, json.unmarshal(transmute([]byte)body, &deliv, allocator = context.temp_allocator) == nil)
+	tr1, has_tr1 := deliv.trigger.?
+	testing.expect(t, has_tr1)
+	testing.expect_value(t, tr1.kind, "draft_resolved")
+	st, _, ok = test_http_call(port, "POST", fmt.tprintf("/v1/agents/me/drafts/%s/delivery", d1.id), ext_agent.token, `{"status":"sent"}`)
+	testing.expect(t, ok && st == 200)
+
+	sync.mutex_lock(&srv.store.mu)
+	agent_actor := srv.store.actors[ext_agent.actor.id]
+	sync.mutex_unlock(&srv.store.mu)
+	later := protocol.now_unix() + 3600
+	redeliv, found, cerr := store_claim_next_trigger(&srv.store, agent_actor, now_override = later)
+	testing.expect_value(t, cerr, "")
+	if tr_again, has_again := redeliv.trigger.?; found && has_again {
+		testing.expect(t, tr_again.id != tr1.id, "a send decision for an already-sent draft must not be redelivered")
+	}
+	sync.mutex_lock(&srv.store.mu)
+	testing.expect_value(t, srv.store.agent_triggers[tr1.id].state, "dropped")
+	sync.mutex_unlock(&srv.store.mu)
+
+	// 2. A draft stuck in `sending` past the timeout can be discarded by a person.
+	st, body, ok = test_http_call(port, "POST", "/v1/agents/me/drafts", ext_agent.token, fmt.tprintf(`{{"channel_id":"%s","body":"Never confirmed","delivery_mode":"external","external_ref":"ref_stuck"}}`, boot.channel.id))
+	testing.expect(t, ok && st == 201)
+	d2: protocol.Agent_Draft
+	testing.expect(t, json.unmarshal(transmute([]byte)body, &d2, allocator = context.temp_allocator) == nil)
+	st, _, ok = test_http_call(port, "POST", fmt.tprintf("/v1/drafts/%s/send", d2.id), boot.token, `{}`)
+	testing.expect(t, ok && st == 200)
+	st, _, ok = test_http_call(port, "POST", fmt.tprintf("/v1/drafts/%s/discard", d2.id), boot.token, `{}`)
+	testing.expect(t, ok)
+	testing.expect_value(t, st, 409) // still within the timeout
+
+	sync.mutex_lock(&srv.store.mu)
+	stuck := srv.store.agent_drafts[d2.id]
+	stuck.resolved_at -= EXTERNAL_DRAFT_SENDING_TIMEOUT_SECS + 1
+	srv.store.agent_drafts[d2.id] = stuck
+	sync.mutex_unlock(&srv.store.mu)
+	st, _, ok = test_http_call(port, "POST", fmt.tprintf("/v1/drafts/%s/discard", d2.id), boot.token, `{}`)
+	testing.expect(t, ok)
+	testing.expect_value(t, st, 200)
+	sync.mutex_lock(&srv.store.mu)
+	testing.expect_value(t, srv.store.agent_drafts[d2.id].state, "discarded")
+	sync.mutex_unlock(&srv.store.mu)
+}
+
+@(test)
 test_external_drafts_postgres_persistence :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
 

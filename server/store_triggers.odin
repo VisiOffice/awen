@@ -826,6 +826,22 @@ store_claim_next_trigger :: proc(
 			continue
 		}
 
+		// A draft decision is only worth delivering while the draft is still in the state it
+		// left: a send whose draft was already reported sent/failed (or discarded after a
+		// timeout), or a discard that was superseded, is dropped instead of redelivered.
+		if tr.kind == "draft_resolved" {
+			want := "sending" if tr.decision == "send" else "discarded"
+			d, dok := s.agent_drafts[tr.draft_id]
+			if tr.draft_id == "" || !dok || d.state != want {
+				tr.state = strings.clone("dropped")
+				s.agent_triggers[tid] = tr
+				if s.pg != nil {
+					_ = pg_exec_checked(s.pg, "UPDATE agent_triggers SET state = 'dropped' WHERE id = $1", {tr.id})
+				}
+				continue
+			}
+		}
+
 		// Re-verify channel_activity eligibility (non-archived channel, autonomy != on_request,
 		// and at least one live non-deleted message) before claiming.
 		eff_autonomy := agent_effective_autonomy_locked(s, actor.id, ch.id)

@@ -481,6 +481,20 @@ test_integrations_jwt_auth_and_org_isolation :: proc(t: ^testing.T) {
 	sync.mutex_unlock(&mock.mu)
 
 	rot_tok := sign_bridge_jwt(t, &rot_key, "acct-bridge-key-2", valid_payload)
+
+	// An unknown kid right after a fetch is refused without refetching, so made-up kids
+	// can't force a JWKS fetch on every request.
+	sync.mutex_lock(&srv.oidc.mu)
+	srv.oidc.last_jwks_fetch = protocol.now_unix()
+	sync.mutex_unlock(&srv.oidc.mu)
+	st, _, _, _, ok = raw_http_call(port, "GET", "/v1/integrations/channels", {integrations_bearer_header(rot_tok)}, "")
+	testing.expect(t, ok)
+	testing.expect_value(t, st, 401)
+
+	// Once the refetch interval has passed, the new kid triggers a refetch and succeeds.
+	sync.mutex_lock(&srv.oidc.mu)
+	srv.oidc.last_jwks_fetch = protocol.now_unix() - JWKS_REFETCH_MIN_SECS - 1
+	sync.mutex_unlock(&srv.oidc.mu)
 	st, _, _, _, ok = raw_http_call(port, "GET", "/v1/integrations/channels", {integrations_bearer_header(rot_tok)}, "")
 	testing.expect(t, ok)
 	testing.expect_value(t, st, 200)
@@ -548,6 +562,17 @@ test_integrations_channels_provisioning_rotation_revoke_and_audit :: proc(t: ^te
 		Agent_Profile_Patch{has_runtime = true, runtime = "hosted"},
 	)
 	testing.expect_value(t, h_err, "")
+
+	// Someone's own external agent (not created by the bridge): must not be adopted or revoked.
+	own_ext_agt, _, oe_err := store_create_agent_with_profile(
+		&srv.store,
+		member,
+		ws.id,
+		"members-bot",
+		"Member's Bot",
+		Agent_Profile_Patch{has_runtime = true, runtime = "external"},
+	)
+	testing.expect_value(t, oe_err, "")
 
 	now := protocol.now_unix()
 	admin_jwt := sign_bridge_jwt(
@@ -631,6 +656,16 @@ test_integrations_channels_provisioning_rotation_revoke_and_audit :: proc(t: ^te
 		"/v1/integrations/bridge",
 		{auth_hdr},
 		fmt.tprintf(`{{"handle":"hosted-helper","display_name":"Hijack","channel_ids":["%s"]}}`, ch_support.id),
+	)
+	testing.expect(t, ok)
+	testing.expect_value(t, st, 409)
+
+	st, _, _, _, ok = raw_http_call(
+		port,
+		"POST",
+		"/v1/integrations/bridge",
+		{auth_hdr},
+		fmt.tprintf(`{{"handle":"members-bot","display_name":"Hijack","channel_ids":["%s"],"rotate_token":true}}`, ch_support.id),
 	)
 	testing.expect(t, ok)
 	testing.expect_value(t, st, 409)
@@ -771,6 +806,10 @@ test_integrations_channels_provisioning_rotation_revoke_and_audit :: proc(t: ^te
 	testing.expect_value(t, st, 403)
 
 	st, _, _, _, ok = raw_http_call(port, "DELETE", fmt.tprintf("/v1/integrations/bridge/%s", hosted_agt.actor.id), {auth_hdr}, "")
+	testing.expect(t, ok)
+	testing.expect_value(t, st, 403)
+
+	st, _, _, _, ok = raw_http_call(port, "DELETE", fmt.tprintf("/v1/integrations/bridge/%s", own_ext_agt.actor.id), {auth_hdr}, "")
 	testing.expect(t, ok)
 	testing.expect_value(t, st, 403)
 
