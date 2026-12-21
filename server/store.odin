@@ -280,6 +280,25 @@ append_event_locked :: proc(
 }
 
 @(private)
+revoke_actor_tokens_locked :: proc(s: ^Store, actor_id: string) {
+	for h, rec in s.tokens_by_hash {
+		if rec.actor_id == actor_id && !rec.revoked {
+			updated := rec
+			updated.revoked = true
+			s.tokens_by_hash[h] = updated
+		}
+	}
+	if s.pg != nil {
+		now_str := fmt.tprintf("%d", protocol.now_unix())
+		_ = pg_exec_checked(
+			s.pg,
+			"UPDATE actor_tokens SET revoked_at = $2 WHERE actor_id = $1 AND revoked_at IS NULL",
+			{actor_id, now_str},
+		)
+	}
+}
+
+@(private)
 issue_token_locked :: proc(s: ^Store, workspace_id, actor_id, label: string) -> string {
 	raw := fmt.aprintf("awen_%s", protocol.random_hex(24, context.temp_allocator))
 	thash := protocol.hash_token(raw)
@@ -500,6 +519,16 @@ store_revoke_actor :: proc(
 				updated.status = "revoked"
 				s.actors[aid] = updated
 				append(&ids, aid)
+			}
+		}
+	}
+
+	for rid in ids {
+		for h, rec in s.tokens_by_hash {
+			if rec.actor_id == rid && !rec.revoked {
+				updated_rec := rec
+				updated_rec.revoked = true
+				s.tokens_by_hash[h] = updated_rec
 			}
 		}
 	}
