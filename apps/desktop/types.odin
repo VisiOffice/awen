@@ -460,6 +460,10 @@ Net_Job_Kind :: enum {
 	Sync_Workspace_Meta,
 	Upload_File,
 	Fetch_Image,
+	// Profile pictures (avatars.odin)
+	Fetch_Avatar,
+	Upload_Avatar,
+	Remove_Avatar,
 	Open_Attachment,
 	Sign_Out,
 	// #36 Admin Tabs & Custom Emoji
@@ -930,7 +934,9 @@ Desktop_App :: struct {
 	image_lru_clock:     u64,
 	next_image_id:       u64,
 	att_heights_dirty:   bool,
-	dagda_images:        [MAX_CACHED_IMAGES + NUM_UI_ICONS + 1]sdlhost.Image_Source,
+	// Trailing MAX_AVATAR_IMAGES slots hold profile pictures (avatars.odin).
+	dagda_images:        [MAX_CACHED_IMAGES + NUM_UI_ICONS + 1 + MAX_AVATAR_IMAGES]sdlhost.Image_Source,
+	avatars:             Avatar_State,
 	// #37 Native LiveKit Syncs
 	sync_session:        Sync_Session_State,
 	sync_ui:             Sync_UI_Buffers,

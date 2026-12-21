@@ -759,6 +759,9 @@ on_handle :: proc(ud: rawptr, id: dagda.Object_Id, action: dagda.Action) -> bool
 	}
 
 	// #33 Status & Reminders
+	if handle_avatar_click(app, id) {
+		return true
+	}
 	if handle_status_reminders_click(app, id) {
 		return true
 	}

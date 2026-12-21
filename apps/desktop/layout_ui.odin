@@ -1059,6 +1059,7 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 	}
 
 	att_sync_dagda_images(app)
+	avatar_frame_begin(app)
 
 	t := app.theme
 
@@ -1565,6 +1566,12 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 			avatar_btn_id := ID_MSG_HOVER_AVATAR_BASE + dagda.Object_Id(i)
 			init_s := format_initials(rb.initials_buf[:], strings.trim_prefix(item.author, "@"))
 			av_col := avatar_color_for_name(item.author)
+			// Profile picture under a transparent button that keeps the hover card / click behaviour.
+			if add_avatar_image(app, &c, ID_MSG_AVATAR_IMG_BASE + dagda.Object_Id(i), "message.avatar_photo", {av_x, av_y, 34, 34}, 17, avatar_url_for(app, item.msg.author_id)) {
+				append_scroll_child(app, &child_n, ID_MSG_AVATAR_IMG_BASE + dagda.Object_Id(i))
+				init_s = ""
+				av_col = {0, 0, 0, 0}
+			}
 			add_button(app, &c, avatar_btn_id, "message.avatar", init_s, {av_x, av_y, 34, 34}, {
 				fill          = av_col,
 				hover         = av_col,

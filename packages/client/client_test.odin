@@ -1315,3 +1315,23 @@ test_presence_away_frames :: proc(t: ^testing.T) {
 	state_apply_ws_frame(&st, `{"op":"ephemeral","type":"presence.updated","actor_id":"a2","online":true,"payload":{"actor_id":"a2","online":true},"ts":6}`)
 	testing.expect(t, !actor_is_away_locked(&st, "a2"))
 }
+
+@(test)
+test_actor_updated_carries_profile_picture :: proc(t: ^testing.T) {
+	st: Client_State
+	state_init(&st)
+	defer state_destroy(&st)
+	st.has_me = true
+	st.me = protocol.Actor{id = "act_me", workspace_id = "ws1", kind = "human", handle = "me", display_name = "Me"}
+	append(&st.actors, st.me)
+
+	state_apply_ws_frame(&st, `{"op":"event","event":{"seq":2,"id":"e2","workspace_id":"ws1","channel_id":"","actor_id":"act_me","type":"actor.updated","payload_json":"{\"id\":\"act_me\",\"workspace_id\":\"ws1\",\"kind\":\"human\",\"handle\":\"me\",\"display_name\":\"Me\",\"avatar_url\":\"/v1/workspaces/ws1/avatars/act_me/avt_1\",\"status\":\"active\"}","created_at":2}}`)
+	testing.expect_value(t, len(st.actors), 1)
+	testing.expect_value(t, st.actors[0].avatar_url, "/v1/workspaces/ws1/avatars/act_me/avt_1")
+	testing.expect_value(t, st.me.avatar_url, "/v1/workspaces/ws1/avatars/act_me/avt_1")
+
+	// Removing the picture clears it for me too.
+	state_apply_ws_frame(&st, `{"op":"event","event":{"seq":3,"id":"e3","workspace_id":"ws1","channel_id":"","actor_id":"act_me","type":"actor.updated","payload_json":"{\"id\":\"act_me\",\"workspace_id\":\"ws1\",\"kind\":\"human\",\"handle\":\"me\",\"display_name\":\"Me\",\"avatar_url\":\"\",\"status\":\"active\"}","created_at":3}}`)
+	testing.expect_value(t, st.me.avatar_url, "")
+	testing.expect_value(t, st.actors[0].avatar_url, "")
+}
