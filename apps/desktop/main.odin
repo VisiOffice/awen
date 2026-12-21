@@ -2039,10 +2039,11 @@ main :: proc() {
 	}
 
 	handle_storage: sdlhost.Rebuild_Handle
+	win_w, win_h := initial_window_size()
 	host_app := sdlhost.App{
 		title                    = "Awen",
-		width                    = i32(DEFAULT_WIN_W),
-		height                   = i32(DEFAULT_WIN_H),
+		width                    = win_w,
+		height                   = win_h,
 		user_data                = app,
 		canvas                   = build_canvas,
 		handle                   = on_handle,
