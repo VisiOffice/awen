@@ -328,6 +328,17 @@ fun AgentDraftCard(
                                 },
                         )
                         AgentAIBadge()
+                        if (draft.internal) {
+                            Text(
+                                text = "Internal note",
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = AwenAmber,
+                                modifier = Modifier
+                                    .background(AwenAmber.copy(alpha = 0.24f), CircleShape)
+                                    .padding(horizontal = 6.dp, vertical = 1.5.dp),
+                            )
+                        }
                         when {
                             draft.isSending -> {
                                 Row(

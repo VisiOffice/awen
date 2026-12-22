@@ -1190,6 +1190,7 @@ handle_channels_route :: proc(srv: ^Server, req: Http_Request, actor: protocol.A
 				b.proactive || request_has_proactive_header(req),
 				b.external_thread,
 				b.internal,
+				via_hosted_runtime,
 			)
 			if serr != "" {
 				status := 400
@@ -1471,7 +1472,7 @@ handle_messages_route :: proc(srv: ^Server, req: Http_Request, actor: protocol.A
 			}
 			ext_val = ev
 		}
-		msg, evt, serr := store_edit_message(&srv.store, actor, msg_id, b.body, has_body, has_ext, ext_val, srv.cfg.s3)
+		msg, evt, serr := store_edit_message(&srv.store, actor, msg_id, b.body, has_body, has_ext, ext_val, srv.cfg.s3, via_hosted_runtime)
 		if serr != "" {
 			status := 400
 			if strings.has_prefix(serr, "forbidden") {

@@ -743,7 +743,7 @@ test_external_drafts_postgres_persistence :: proc(t: ^testing.T) {
 	_ = pq.exec_sql(conn, "DROP SCHEMA public CASCADE; CREATE SCHEMA public;")
 
 	ws_id, ch_id, agent_id, human_token, agent_token: string
-	draft_sending_id, draft_failed_id, draft_voided_id: string
+	draft_sending_id, draft_failed_id, draft_voided_id, draft_internal_id: string
 
 	{
 		srv := new(Server)
@@ -784,8 +784,27 @@ test_external_drafts_postgres_persistence :: proc(t: ^testing.T) {
 		st, _, ok = test_http_call(port, "POST", fmt.tprintf("/v1/channels/%s/members", ch_id), human_token, fmt.tprintf(`{{"actor_id":"%s","role":"member"}}`, agent_id))
 		testing.expect(t, ok && st == 200)
 
-		// Sending draft (edited)
-		st, body, ok = test_http_call(port, "POST", "/v1/agents/me/drafts", agent_token, fmt.tprintf(`{{"channel_id":"%s","body":"Original","delivery_mode":"external","external_ref":"pg_ref_1"}}`, ch_id))
+		// Sending draft (edited, reply in an external thread)
+		st, _, ok = test_http_call(port, "PATCH", fmt.tprintf("/v1/agents/%s/profile", agent_id), human_token, `{"allowed_tools":["external_threads"]}`)
+		testing.expect(t, ok && st == 200)
+		st, body, ok = test_http_call(
+			port,
+			"POST",
+			fmt.tprintf("/v1/channels/%s/messages", ch_id),
+			agent_token,
+			`{"body":"PG visitor chat","external_thread":{"app":"visicomms","channel":"chat","label":"Website chat","state":"waiting"}}`,
+		)
+		testing.expect(t, ok && st == 201)
+		pg_ext_root: protocol.Message
+		testing.expect(t, json.unmarshal(transmute([]byte)body, &pg_ext_root, allocator = context.temp_allocator) == nil)
+
+		st, body, ok = test_http_call(
+			port,
+			"POST",
+			"/v1/agents/me/drafts",
+			agent_token,
+			fmt.tprintf(`{{"channel_id":"%s","thread_root_id":"%s","body":"Original","delivery_mode":"external","external_ref":"pg_ref_1"}}`, ch_id, pg_ext_root.id),
+		)
 		testing.expect(t, ok && st == 201)
 		d1: protocol.Agent_Draft
 		testing.expect(t, json.unmarshal(transmute([]byte)body, &d1, allocator = context.temp_allocator) == nil)
@@ -812,6 +831,13 @@ test_external_drafts_postgres_persistence :: proc(t: ^testing.T) {
 		draft_voided_id = strings.clone(d3.id)
 		st, _, ok = test_http_call(port, "POST", fmt.tprintf("/v1/agents/me/drafts/%s/void", draft_voided_id), agent_token, `{"reason":"superseded"}`)
 		testing.expect(t, ok && st == 200)
+
+		// Pending internal-note draft (Awen delivery) on the external thread
+		st, body, ok = test_http_call(port, "POST", "/v1/agents/me/drafts", agent_token, fmt.tprintf(`{{"channel_id":"%s","thread_root_id":"%s","body":"PG internal note","internal":true}}`, ch_id, pg_ext_root.id))
+		testing.expect(t, ok && st == 201)
+		d4: protocol.Agent_Draft
+		testing.expect(t, json.unmarshal(transmute([]byte)body, &d4, allocator = context.temp_allocator) == nil)
+		draft_internal_id = strings.clone(d4.id)
 	}
 
 	// Restart server from Postgres and verify full hydration of drafts & draft_resolved triggers
@@ -839,6 +865,7 @@ test_external_drafts_postgres_persistence :: proc(t: ^testing.T) {
 		testing.expect_value(t, d_send.delivery_mode, "external")
 		testing.expect_value(t, d_send.external_ref, "pg_ref_1")
 		testing.expect_value(t, d_send.edited, true)
+		testing.expect_value(t, d_send.internal, false)
 		testing.expect_value(t, d_send.body, "Edited PG body")
 
 		d_fail := srv2.store.agent_drafts[draft_failed_id]
@@ -848,6 +875,11 @@ test_external_drafts_postgres_persistence :: proc(t: ^testing.T) {
 		d_void := srv2.store.agent_drafts[draft_voided_id]
 		testing.expect_value(t, d_void.state, "voided")
 		testing.expect_value(t, d_void.void_reason, "superseded")
+
+		d_int := srv2.store.agent_drafts[draft_internal_id]
+		testing.expect_value(t, d_int.state, "pending")
+		testing.expect_value(t, d_int.internal, true)
+		testing.expect_value(t, d_int.delivery_mode, "awen")
 
 		// Claim the hydrated draft_resolved trigger
 		st, body, ok := test_http_call(port2, "GET", "/v1/agents/me/triggers", agent_token, "")
@@ -864,4 +896,130 @@ test_external_drafts_postgres_persistence :: proc(t: ^testing.T) {
 		ed, has_ed := tr.edited.?
 		testing.expect(t, has_ed && ed)
 	}
+}
+
+@(test)
+test_internal_note_agent_drafts :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	srv := new(Server)
+	defer free(srv)
+	testing.expect_value(t, server_init(srv, Config{host = "127.0.0.1", port = 0}), "")
+	server_start_async(srv)
+	defer server_stop(srv)
+	p := srv.bound_port
+
+	st, body, ok := test_http_call(p, "POST", "/v1/auth/bootstrap", "", `{"slug":"int-drf","workspace_name":"Int Drafts","handle":"ryan","display_name":"Ryan"}`)
+	testing.expect(t, ok && st == 201)
+	boot: Bootstrap_Result
+	testing.expect(t, json.unmarshal(transmute([]byte)body, &boot, allocator = context.temp_allocator) == nil)
+
+	// Spawn external bridge agent and a hosted helper agent, both members of #general
+	st, body, ok = test_http_call(
+		p,
+		"POST",
+		fmt.tprintf("/v1/workspaces/%s/agents", boot.workspace.id),
+		boot.token,
+		`{"handle":"visicomms","display_name":"VisiComms","runtime":"external","allowed_tools":["external_threads"]}`,
+	)
+	testing.expect(t, ok && st == 201)
+	bridge: Agent_Result
+	testing.expect(t, json.unmarshal(transmute([]byte)body, &bridge, allocator = context.temp_allocator) == nil)
+
+	st, body, ok = test_http_call(
+		p,
+		"POST",
+		fmt.tprintf("/v1/workspaces/%s/agents", boot.workspace.id),
+		boot.token,
+		`{"handle":"billing","display_name":"Billing Helper","runtime":"hosted"}`,
+	)
+	testing.expect(t, ok && st == 201)
+	hosted: Agent_Result
+	testing.expect(t, json.unmarshal(transmute([]byte)body, &hosted, allocator = context.temp_allocator) == nil)
+
+	for aid in ([]string{bridge.actor.id, hosted.actor.id}) {
+		st, _, ok = test_http_call(p, "POST", fmt.tprintf("/v1/channels/%s/members", boot.channel.id), boot.token, fmt.tprintf(`{{"actor_id":"%s","role":"member"}}`, aid))
+		testing.expect(t, ok && st == 200)
+	}
+
+	msg_path := fmt.tprintf("/v1/channels/%s/messages", boot.channel.id)
+	// Normal (non-external) root message
+	st, body, ok = test_http_call(p, "POST", msg_path, boot.token, `{"body":"Normal team thread"}`)
+	testing.expect(t, ok && st == 201)
+	normal_root: protocol.Message
+	testing.expect(t, json.unmarshal(transmute([]byte)body, &normal_root, allocator = context.temp_allocator) == nil)
+
+	// External customer root message created by bridge
+	st, body, ok = test_http_call(
+		p,
+		"POST",
+		msg_path,
+		bridge.token,
+		`{"body":"Visitor: invoice question","external_thread":{"app":"visicomms","channel":"chat","label":"Website chat","state":"waiting"}}`,
+	)
+	testing.expect(t, ok && st == 201)
+	ext_root: protocol.Message
+	testing.expect(t, json.unmarshal(transmute([]byte)body, &ext_root, allocator = context.temp_allocator) == nil)
+
+	// 1. Validation failures: internal draft on top-level message or non-external thread -> 400
+	st, _, ok = test_http_call(p, "POST", "/v1/agents/me/drafts", hosted.token, fmt.tprintf(`{{"channel_id":"%s","body":"Top-level internal","internal":true}}`, boot.channel.id))
+	testing.expect(t, ok)
+	testing.expect_value(t, st, 400)
+
+	st, _, ok = test_http_call(p, "POST", "/v1/agents/me/drafts", hosted.token, fmt.tprintf(`{{"channel_id":"%s","thread_root_id":"%s","body":"Not external","internal":true}}`, boot.channel.id, normal_root.id))
+	testing.expect(t, ok)
+	testing.expect_value(t, st, 400)
+
+	// 2. Hosted agent creates an internal-note draft (`delivery_mode: "awen"`) in the external thread.
+	st, body, ok = test_http_call(
+		p,
+		"POST",
+		"/v1/agents/me/drafts",
+		hosted.token,
+		fmt.tprintf(`{{"channel_id":"%s","thread_root_id":"%s","body":"Account has $450 balance due","internal":true}}`, boot.channel.id, ext_root.id),
+	)
+	testing.expect(t, ok && st == 201)
+	awen_note_draft: protocol.Agent_Draft
+	testing.expect(t, json.unmarshal(transmute([]byte)body, &awen_note_draft, allocator = context.temp_allocator) == nil)
+	testing.expect_value(t, awen_note_draft.internal, true)
+
+	// Approving the draft posts a message with internal: true (so bridge never forwards to visitor).
+	st, body, ok = test_http_call(p, "POST", fmt.tprintf("/v1/drafts/%s/send", awen_note_draft.id), boot.token, `{}`)
+	testing.expect(t, ok && st == 200)
+	awen_send: Draft_Send_Result
+	testing.expect(t, json.unmarshal(transmute([]byte)body, &awen_send, allocator = context.temp_allocator) == nil)
+	testing.expect_value(t, awen_send.draft.internal, true)
+	testing.expect_value(t, awen_send.message.internal, true)
+	testing.expect_value(t, awen_send.message.thread_root_id, ext_root.id)
+
+	// 3. An internal note never leaves Awen: external delivery is rejected for internal drafts.
+	st, _, ok = test_http_call(
+		p,
+		"POST",
+		"/v1/agents/me/drafts",
+		bridge.token,
+		fmt.tprintf(`{{"channel_id":"%s","thread_root_id":"%s","body":"VIP customer flag","delivery_mode":"external","external_ref":"prop_note_1","internal":true}}`, boot.channel.id, ext_root.id),
+	)
+	testing.expect(t, ok && st == 400)
+
+	// The bridge can still draft an internal note with Awen delivery; approving posts it in Awen.
+	st, body, ok = test_http_call(
+		p,
+		"POST",
+		"/v1/agents/me/drafts",
+		bridge.token,
+		fmt.tprintf(`{{"channel_id":"%s","thread_root_id":"%s","body":"VIP customer flag","internal":true}}`, boot.channel.id, ext_root.id),
+	)
+	testing.expect(t, ok && st == 201)
+	bridge_note_draft: protocol.Agent_Draft
+	testing.expect(t, json.unmarshal(transmute([]byte)body, &bridge_note_draft, allocator = context.temp_allocator) == nil)
+	testing.expect_value(t, bridge_note_draft.internal, true)
+	testing.expect_value(t, bridge_note_draft.delivery_mode, "awen")
+
+	st, body, ok = test_http_call(p, "POST", fmt.tprintf("/v1/drafts/%s/send", bridge_note_draft.id), boot.token, `{}`)
+	testing.expect(t, ok && st == 200)
+	bridge_send: Draft_Send_Result
+	testing.expect(t, json.unmarshal(transmute([]byte)body, &bridge_send, allocator = context.temp_allocator) == nil)
+	testing.expect_value(t, bridge_send.message.internal, true)
+	testing.expect_value(t, bridge_send.draft.internal, true)
 }

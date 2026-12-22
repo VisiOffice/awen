@@ -67,10 +67,11 @@ Server :: struct {
 	storage_thr:    ^thread.Thread,
 	org_members_thr: ^thread.Thread,
 	schedule_thr:   ^thread.Thread,
-	agent_statuses: Agent_Status_Tracker,
-	trigger_notifier: Trigger_Notifier,
-	agent_clients:    Agent_Client_Tracker,
-	write_tokens:     Write_Token_Cache,
+	agent_statuses:        Agent_Status_Tracker,
+	trigger_notifier:      Trigger_Notifier,
+	agent_clients:         Agent_Client_Tracker,
+	write_tokens:          Write_Token_Cache,
+	integration_org_sync:  Integration_Org_Sync_Throttle,
 }
 
 Http_Request :: struct {
@@ -160,6 +161,7 @@ server_init :: proc(srv: ^Server, cfg: Config) -> string {
 	agent_status_tracker_init(&srv.agent_statuses, srv.cfg.agent_status_ttl_secs)
 	agent_client_tracker_init(&srv.agent_clients)
 	write_token_cache_init(&srv.write_tokens)
+	integration_org_sync_throttle_init(&srv.integration_org_sync)
 
 	addr, aok := net.parse_ip4_address(srv.cfg.host)
 	if !aok {
@@ -168,6 +170,7 @@ server_init :: proc(srv: ^Server, cfg: Config) -> string {
 	ep := net.Endpoint{address = addr, port = srv.cfg.port}
 	sock, lerr := net.listen_tcp(ep)
 	if lerr != nil {
+		integration_org_sync_throttle_destroy(&srv.integration_org_sync)
 		write_token_cache_destroy(&srv.write_tokens)
 		agent_client_tracker_destroy(&srv.agent_clients)
 		agent_status_tracker_destroy(&srv.agent_statuses)
@@ -189,6 +192,7 @@ server_init :: proc(srv: ^Server, cfg: Config) -> string {
 
 	if oerr := oidc_init(&srv.oidc, srv.cfg); oerr != "" {
 		net.close(srv.listen_sock)
+		integration_org_sync_throttle_destroy(&srv.integration_org_sync)
 		write_token_cache_destroy(&srv.write_tokens)
 		agent_client_tracker_destroy(&srv.agent_clients)
 		agent_status_tracker_destroy(&srv.agent_statuses)
@@ -201,6 +205,7 @@ server_init :: proc(srv: ^Server, cfg: Config) -> string {
 	if aerr := apns_signer_init_from_config(&srv.apns_signer, srv.cfg.push); aerr != "" {
 		oidc_destroy(&srv.oidc)
 		net.close(srv.listen_sock)
+		integration_org_sync_throttle_destroy(&srv.integration_org_sync)
 		write_token_cache_destroy(&srv.write_tokens)
 		agent_client_tracker_destroy(&srv.agent_clients)
 		agent_status_tracker_destroy(&srv.agent_statuses)
@@ -263,6 +268,7 @@ server_stop :: proc(srv: ^Server) {
 	}
 	apns_signer_destroy(&srv.apns_signer)
 	oidc_destroy(&srv.oidc)
+	integration_org_sync_throttle_destroy(&srv.integration_org_sync)
 	write_token_cache_destroy(&srv.write_tokens)
 	agent_client_tracker_destroy(&srv.agent_clients)
 	agent_status_tracker_destroy(&srv.agent_statuses)

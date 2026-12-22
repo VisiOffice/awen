@@ -162,6 +162,7 @@ export interface AgentDraft {
   state: AgentDraftState;
   delivery_mode?: "awen" | "external";
   external_ref?: string;
+  internal?: boolean;
   edited?: boolean;
   delivery_error?: string;
   void_reason?: string;

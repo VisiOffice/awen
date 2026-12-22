@@ -842,6 +842,7 @@ clone_agent_draft :: proc(d: protocol.Agent_Draft, allocator := context.allocato
 		state             = clone_non_empty(d.state, allocator),
 		delivery_mode     = clone_non_empty(d.delivery_mode, allocator),
 		external_ref      = clone_non_empty(d.external_ref, allocator),
+		internal          = d.internal,
 		edited            = d.edited,
 		delivery_error    = clone_non_empty(d.delivery_error, allocator),
 		void_reason       = clone_non_empty(d.void_reason, allocator),

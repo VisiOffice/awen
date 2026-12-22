@@ -416,6 +416,7 @@ data class AgentDraft(
     val state: String = "pending", // "pending" | "sending" | "sent" | "edited_sent" | "discarded" | "failed" | "voided"
     @SerialName("delivery_mode") val deliveryMode: String = "awen", // "awen" | "external"
     @SerialName("external_ref") val externalRef: String? = null,
+    val internal: Boolean = false,
     val edited: Boolean = false,
     @SerialName("delivery_error") val deliveryError: String? = null,
     @SerialName("void_reason") val voidReason: String? = null,

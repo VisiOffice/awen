@@ -5,6 +5,7 @@ import {
   Check,
   FileEdit,
   Loader2,
+  Lock,
   MessageSquare,
   Pencil,
   Send,
@@ -63,6 +64,7 @@ export function AgentDraftCard({
   const isPending = draft.state === "pending";
   const isSending = draft.state === "sending";
   const isFailed = draft.state === "failed";
+  const isInternal = Boolean(draft.internal);
   const sendingTimedOut =
     Boolean(draft.sending_timed_out) ||
     (isSending && Boolean(draft.resolved_at) && nowSec - (draft.resolved_at ?? 0) >= SENDING_TIMEOUT_SECS);
@@ -112,11 +114,13 @@ export function AgentDraftCard({
   }
 
   const displayName = agent?.display_name ?? draft.agent_actor_id;
-  const cardClass = isFailed
-    ? "draft-card draft-card-failed"
-    : isSending
-      ? "draft-card draft-card-sending"
-      : "draft-card";
+  const cardClass = [
+    "draft-card",
+    isFailed ? "draft-card-failed" : isSending ? "draft-card-sending" : "",
+    isInternal ? "draft-card-internal" : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
 
   return (
     <div className={cardClass} data-draft-id={draft.id} data-draft-state={draft.state}>
@@ -142,6 +146,11 @@ export function AgentDraftCard({
           <span className="badge badge-agent">
             <Bot size={10} /> AI
           </span>
+          {isInternal && (
+            <span className="draft-pill draft-pill-internal">
+              <Lock size={10} /> Internal note
+            </span>
+          )}
           {isSending ? (
             <span className="draft-pill draft-pill-sending">
               <Loader2 size={10} className="draft-spin" /> Sending…
@@ -152,7 +161,7 @@ export function AgentDraftCard({
             </span>
           ) : (
             <span className="draft-pill">
-              <FileEdit size={10} /> Draft · Pending approval
+              <FileEdit size={10} /> {isInternal ? "Pending approval · not sent to visitor" : "Draft · Pending approval"}
             </span>
           )}
           {showThreadLink && draft.thread_root_id && onOpenThread && (

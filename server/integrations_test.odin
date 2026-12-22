@@ -285,13 +285,56 @@ test_integrations_jwt_auth_and_org_isolation :: proc(t: ^testing.T) {
 		&mock.priv_key,
 		mock.kid,
 		fmt.tprintf(
-			`{{"iss":"%s","sub":"sub-admin-a","aud":"awen","scope":"bridge:manage","organisation_id":"org-a","nbf":%d,"exp":%d}}`,
+			`{{"iss":"%s","sub":"sub-admin-a","aud":"awen","scope":"bridge:manage","organisation_id":"org-a","iat":%d,"nbf":%d,"exp":%d}}`,
 			mock.issuer_url,
+			now,
 			now + 120,
 			now + 300,
 		),
 	)
 	st, _, _, _, ok = raw_http_call(port, "GET", "/v1/integrations/channels", {integrations_bearer_header(future_nbf)}, "")
+	testing.expect(t, ok)
+	testing.expect_value(t, st, 401)
+
+	// 5b. Tighten typ allowlist: JWT (ID token), empty typ, and logout+jwt -> 401; application/at+jwt -> 200
+	for bad_typ in ([]string{"JWT", "", "logout+jwt", "application/logout+jwt"}) {
+		bad_typ_tok := sign_bridge_jwt(t, &mock.priv_key, mock.kid, valid_payload, typ = bad_typ)
+		st, _, _, _, ok = raw_http_call(port, "GET", "/v1/integrations/channels", {integrations_bearer_header(bad_typ_tok)}, "")
+		testing.expect(t, ok)
+		testing.expect_value(t, st, 401)
+	}
+	app_at_tok := sign_bridge_jwt(t, &mock.priv_key, mock.kid, valid_payload, typ = "application/at+jwt")
+	st, _, _, _, ok = raw_http_call(port, "GET", "/v1/integrations/channels", {integrations_bearer_header(app_at_tok)}, "")
+	testing.expect(t, ok)
+	testing.expect_value(t, st, 200)
+
+	// 5c. Tighten lifetime & iat checks: missing iat, exp <= iat, and lifetime > MAX_INTEGRATION_TOKEN_LIFETIME_SECS -> 401
+	missing_iat_tok := sign_bridge_jwt(
+		t,
+		&mock.priv_key,
+		mock.kid,
+		fmt.tprintf(
+			`{{"iss":"%s","sub":"sub-admin-a","aud":"awen","scope":"bridge:manage","organisation_id":"org-a","exp":%d}}`,
+			mock.issuer_url,
+			now + 300,
+		),
+	)
+	st, _, _, _, ok = raw_http_call(port, "GET", "/v1/integrations/channels", {integrations_bearer_header(missing_iat_tok)}, "")
+	testing.expect(t, ok)
+	testing.expect_value(t, st, 401)
+
+	long_lived_tok := sign_bridge_jwt(
+		t,
+		&mock.priv_key,
+		mock.kid,
+		fmt.tprintf(
+			`{{"iss":"%s","sub":"sub-admin-a","aud":"awen","scope":"bridge:manage","organisation_id":"org-a","iat":%d,"exp":%d}}`,
+			mock.issuer_url,
+			now,
+			now + MAX_INTEGRATION_TOKEN_LIFETIME_SECS + 120,
+		),
+	)
+	st, _, _, _, ok = raw_http_call(port, "GET", "/v1/integrations/channels", {integrations_bearer_header(long_lived_tok)}, "")
 	testing.expect(t, ok)
 	testing.expect_value(t, st, 401)
 
@@ -318,7 +361,8 @@ test_integrations_jwt_auth_and_org_isolation :: proc(t: ^testing.T) {
 		&mock.priv_key,
 		mock.kid,
 		fmt.tprintf(
-			`{{"iss":"https://evil.example","sub":"sub-admin-a","aud":"awen","scope":"bridge:manage","organisation_id":"org-a","exp":%d}}`,
+			`{{"iss":"https://evil.example","sub":"sub-admin-a","aud":"awen","scope":"bridge:manage","organisation_id":"org-a","iat":%d,"exp":%d}}`,
+			now,
 			now + 300,
 		),
 	)
@@ -332,8 +376,9 @@ test_integrations_jwt_auth_and_org_isolation :: proc(t: ^testing.T) {
 		&mock.priv_key,
 		mock.kid,
 		fmt.tprintf(
-			`{{"iss":"%s","sub":"sub-admin-a","aud":["write","comms"],"scope":"bridge:manage","organisation_id":"org-a","exp":%d}}`,
+			`{{"iss":"%s","sub":"sub-admin-a","aud":["write","comms"],"scope":"bridge:manage","organisation_id":"org-a","iat":%d,"exp":%d}}`,
 			mock.issuer_url,
+			now,
 			now + 300,
 		),
 	)
@@ -347,8 +392,9 @@ test_integrations_jwt_auth_and_org_isolation :: proc(t: ^testing.T) {
 		&mock.priv_key,
 		mock.kid,
 		fmt.tprintf(
-			`{{"iss":"%s","sub":"sub-admin-a","aud":"awen","scope":"openid bridge:manage_extra","organisation_id":"org-a","exp":%d}}`,
+			`{{"iss":"%s","sub":"sub-admin-a","aud":"awen","scope":"openid bridge:manage_extra","organisation_id":"org-a","iat":%d,"exp":%d}}`,
 			mock.issuer_url,
+			now,
 			now + 300,
 		),
 	)
@@ -362,8 +408,9 @@ test_integrations_jwt_auth_and_org_isolation :: proc(t: ^testing.T) {
 		&mock.priv_key,
 		mock.kid,
 		fmt.tprintf(
-			`{{"iss":"%s","sub":"sub-admin-a","aud":["comms","awen"],"scope":["openid","bridge:manage"],"organisation_id":"org-a","exp":%d}}`,
+			`{{"iss":"%s","sub":"sub-admin-a","aud":["comms","awen"],"scope":["openid","bridge:manage"],"organisation_id":"org-a","iat":%d,"exp":%d}}`,
 			mock.issuer_url,
+			now,
 			now + 300,
 		),
 	)
@@ -377,8 +424,9 @@ test_integrations_jwt_auth_and_org_isolation :: proc(t: ^testing.T) {
 		&mock.priv_key,
 		mock.kid,
 		fmt.tprintf(
-			`{{"iss":"%s","sub":"sub-admin-a","aud":"awen","scope":"bridge:manage","organisation_id":"org-does-not-exist","exp":%d}}`,
+			`{{"iss":"%s","sub":"sub-admin-a","aud":"awen","scope":"bridge:manage","organisation_id":"org-does-not-exist","iat":%d,"exp":%d}}`,
 			mock.issuer_url,
+			now,
 			now + 300,
 		),
 	)
@@ -392,8 +440,9 @@ test_integrations_jwt_auth_and_org_isolation :: proc(t: ^testing.T) {
 		&mock.priv_key,
 		mock.kid,
 		fmt.tprintf(
-			`{{"iss":"%s","sub":"sub-member-a","aud":"awen","scope":"bridge:manage","organisation_id":"org-a","exp":%d}}`,
+			`{{"iss":"%s","sub":"sub-member-a","aud":"awen","scope":"bridge:manage","organisation_id":"org-a","iat":%d,"exp":%d}}`,
 			mock.issuer_url,
+			now,
 			now + 300,
 		),
 	)
@@ -408,8 +457,9 @@ test_integrations_jwt_auth_and_org_isolation :: proc(t: ^testing.T) {
 		&mock.priv_key,
 		mock.kid,
 		fmt.tprintf(
-			`{{"iss":"%s","sub":"sub-admin-b","aud":"awen","scope":"bridge:manage","organisation_id":"org-b","exp":%d}}`,
+			`{{"iss":"%s","sub":"sub-admin-b","aud":"awen","scope":"bridge:manage","organisation_id":"org-b","iat":%d,"exp":%d}}`,
 			mock.issuer_url,
+			now,
 			now + 300,
 		),
 	)
@@ -1003,7 +1053,8 @@ test_integrations_presync_fresh_org_admin_lookup :: proc(t: ^testing.T) {
 	testing.expect(t, ok)
 	testing.expect_value(t, st, 403)
 
-	// 4. Stranger not in Accounts org members list is rejected with 403 even after one-shot sync.
+	// 4. Stranger not in Accounts org members list is rejected with 403, and repeated misses
+	//    within INTEGRATION_ORG_SYNC_COOLDOWN_SECS are throttled (no extra outbound Accounts fetch).
 	stranger_jwt := sign_bridge_jwt(
 		t,
 		&mock.priv_key,
@@ -1015,13 +1066,32 @@ test_integrations_presync_fresh_org_admin_lookup :: proc(t: ^testing.T) {
 			now + 300,
 		),
 	)
-	st, _, _, _, ok = raw_http_call(
+	for _ in 0 ..< 3 {
+		st, _, _, _, ok = raw_http_call(
+			port,
+			"GET",
+			"/v1/integrations/channels",
+			{integrations_bearer_header(stranger_jwt)},
+			"",
+		)
+		testing.expect(t, ok)
+		testing.expect_value(t, st, 403)
+	}
+	sync.mutex_lock(&mock.mu)
+	fetches_after_stranger := mock.members_fetch_count
+	sync.mutex_unlock(&mock.mu)
+	testing.expect_value(t, fetches_after_stranger, 1)
+
+	// 5. Provisioned integration-bridge agent is allowed to attach external_thread metadata
+	//    even without explicitly listing "external_threads" in allowed_tools.
+	st, _, _, body, ok = raw_http_call(
 		port,
-		"GET",
-		"/v1/integrations/channels",
-		{integrations_bearer_header(stranger_jwt)},
-		"",
+		"POST",
+		fmt.tprintf("/v1/channels/%s/messages", general_id),
+		{integrations_bearer_header(prov.token)},
+		`{"body":"Live visitor chat","external_thread":{"app":"visicomms","channel":"chat","label":"Website chat","state":"waiting"}}`,
 	)
 	testing.expect(t, ok)
-	testing.expect_value(t, st, 403)
+	testing.expect_value(t, st, 201)
+	testing.expect(t, strings.contains(body, `"external_thread"`))
 }

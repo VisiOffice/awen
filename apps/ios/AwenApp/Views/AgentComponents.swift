@@ -160,6 +160,15 @@ struct AgentDraftCardView: View {
 
                         AgentAIBadge()
 
+                        if draft.internalNote {
+                            Label("Note", systemImage: "lock.fill")
+                                .font(.caption2.weight(.semibold))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Color.orange.opacity(0.22), in: Capsule())
+                                .foregroundStyle(.orange)
+                        }
+
                         if draft.isSending {
                             HStack(spacing: 4) {
                                 ProgressView()

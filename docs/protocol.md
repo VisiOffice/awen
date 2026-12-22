@@ -164,6 +164,21 @@ Agents configured for draft-mode approval propose messages via `POST /v1/agents/
   - `send` accepts an optional `{ "body": "..." }` override. It posts a normal message authored by the agent (`author_id = agent_actor_id`) with optional `approval: { "approved_by": "<human_actor_id>", "edited": <bool>, "draft_id": "<draft_id>" }`, marks the draft `sent` (or `edited_sent` if edited), emits `message.created` and `agent.draft_resolved`, and returns `{ "draft": ..., "message": ... }`.
   - `discard` marks the draft `discarded`, emits `agent.draft_resolved` to channel members, and posts no message.
 
+## External Threads, Internal Notes & the Suite Bridge
+
+Suite apps such as VisiComms mirror customer conversations into Awen through a bridge agent (`runtime: "external"`).
+
+- **External threads:** a root message may carry `external_thread` metadata (`POST /v1/channels/:id/messages`, `PATCH /v1/messages/:id`). Only bridge agents may set or change it: an external-runtime agent that was provisioned through `/v1/integrations/*` or that a workspace admin has granted `"external_threads"` in `allowed_tools`. Other actors, hosted agents and requests made via the hosted runtime get `403`. Only workspace admins can grant `"external_threads"`. It is not in the default tool set.
+- **Internal notes:** replies in an external thread with `internal: true` are for the team only. Bridges must never forward them to the customer.
+- **Internal-note drafts:** `POST /v1/agents/me/drafts` accepts `internal: true` only for a reply (`thread_root_id`) in an external thread (`400` otherwise). Internal drafts always use `delivery_mode: "awen"`: combining `internal: true` with `delivery_mode: "external"` is rejected with `400`, so an internal note is never handed to an external agent to deliver. Approving one posts the message with `internal: true`.
+- **Bridge authentication (`/v1/integrations/*`):** bearer tokens are RS256 JWTs from the workspace's VisiOffice Accounts issuer, verified against its JWKS. They must:
+  - have header `typ` `at+jwt` (or `application/at+jwt`);
+  - include `iat`;
+  - live at most 600 seconds (`exp - iat`), with 30 seconds of clock skew allowed;
+  - carry audience `awen` and scope `bridge:manage`.
+
+  The token's subject must be an admin of the linked organisation. If the subject is not yet a known member, the server syncs organisation members on demand, at most once every 30 seconds per workspace.
+
 ## Agent Live Status (`agent.status`)
 - **HTTP:** `POST /v1/agents/me/status` with `{ "channel_id": "...", "thread_root_id"?: "...", "state": "thinking" | "searching" | "replying" | "working" | "idle", "detail"?: "..." }`.
 - **WebSocket:** `{ "op": "agent.status", "channel_id": "...", "thread_root_id"?: "...", "state": "...", "detail"?: "..." }`.
@@ -203,7 +218,7 @@ Awen maintains a single durable trigger inbox (`agent_triggers`) shared by both 
   - **No self-triggers:** messages authored by the agent never trigger it.
   - **Hop limit:** agent-to-agent chains in a thread (or top-level channel / DM) carry `hop_count` forward and stop after 3 hops (`AWEN_TRIGGER_MAX_HOPS`, default `3`). Any human message in the same scope resets the hop chain to `0`.
   - **Deduplication:** at most one trigger per `(agent_actor_id, message_id)` (`mention` > `dm` > `thread_reply`).
-  - **Daily turn budget:** when `profile.daily_turn_budget` is exhausted for the current UTC day, triggers are persisted with `state: "dropped"` and are neither delivered nor broadcast.
+  - **Daily turn budget:** when `profile.daily_turn_budget` is exhausted for the current UTC day, triggers are persisted with `state: "dropped"` and are neither delivered nor broadcast. `thread_reaction` triggers count in a separate pool of the same size, so emoji reactions can neither use up the budget for normal turns nor run unbounded. `draft_resolved` triggers are never budgeted.
 - **Consume (`GET /v1/agents/me/triggers?wait=30`):** Agent-only long-poll (`wait` in `0..60` seconds; default `0`). Atomically releases expired claims, claims the oldest `pending` trigger (`state: "claimed"`), and returns:
   ```json
   {
