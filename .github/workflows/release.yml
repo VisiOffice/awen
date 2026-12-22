@@ -745,3 +745,85 @@ jobs:
             ```bash
             sha256sum -c SHA256SUMS.txt --ignore-missing
             ```
+
+  publish-aur:
+    name: Publish AUR Package (awen-desktop-bin)
+    needs: publish-release
+    # Real releases only. The "aur" environment holds the AUR key and accepts
+    # v* tags alone, so a run started by hand from a branch skips this job.
+    if: github.ref_type == 'tag' && !contains(github.ref_name, '-')
+    runs-on: ubuntu-24.04
+    environment: aur
+    container: archlinux:base-devel
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    env:
+      PKG: awen-desktop-bin
+      VER: ${{ github.ref_name }}
+    steps:
+      - name: Install git, OpenSSH and the package's dependencies
+        run: pacman -Syu --noconfirm --needed git openssh libglvnd hicolor-icon-theme
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set the version and checksum, then build
+        run: |
+          set -euo pipefail
+          ver="${VER#v}"
+          tarball="awen-desktop-${ver}-linux-x86_64.tar.gz"
+          sum="$(curl -fsSL "https://github.com/VisiOffice/awen/releases/download/v${ver}/SHA256SUMS.txt" \
+            | awk -v f="$tarball" '$2 == f { print $1 }')"
+          if [[ ! "$sum" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "No checksum for ${tarball} in the v${ver} release" >&2
+            exit 1
+          fi
+
+          # makepkg refuses to run as root.
+          useradd -m builder
+          work=/home/builder/pkg
+          install -d -o builder -g builder "$work"
+          install -o builder -g builder -m644 "packaging/aur/${PKG}/PKGBUILD" "$work/PKGBUILD"
+          sed -i \
+            -e "s/^pkgver=.*/pkgver=${ver}/" \
+            -e "s/^pkgrel=.*/pkgrel=1/" \
+            -e "s/^sha256sums=.*/sha256sums=('${sum}')/" \
+            "$work/PKGBUILD"
+
+          # Downloads the tarball, checks it against the checksum and packages it.
+          su builder -c "cd '$work' && makepkg -f && makepkg --printsrcinfo > .SRCINFO"
+          grep -E '^\s*(pkgver|sha256sums) = ' "$work/.SRCINFO"
+
+      - name: Push to the AUR
+        env:
+          AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${AUR_SSH_PRIVATE_KEY:-}" ]]; then
+            echo "AUR_SSH_PRIVATE_KEY not configured — skipping the AUR push."
+            exit 0
+          fi
+          ssh_dir="${RUNNER_TEMP}/aur-ssh"
+          install -d -m700 "$ssh_dir"
+          printf '%s\n' "$AUR_SSH_PRIVATE_KEY" > "$ssh_dir/key"
+          chmod 600 "$ssh_dir/key"
+          # Pinned host key (SHA256:RFzBCUItH9LZS0cKB5UE6ceAYhBD5C8GeOBip8Z11+4).
+          echo 'aur.archlinux.org ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEuBKrPzbawxA/k2g6NcyV5jmqwJ2s+zpgZGZ7tpLIcN' \
+            > "$ssh_dir/known_hosts"
+          export GIT_SSH_COMMAND="ssh -i ${ssh_dir}/key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${ssh_dir}/known_hosts"
+
+          git clone "ssh://aur@aur.archlinux.org/${PKG}.git" "${RUNNER_TEMP}/aur"
+          cp /home/builder/pkg/PKGBUILD /home/builder/pkg/.SRCINFO "${RUNNER_TEMP}/aur/"
+          cd "${RUNNER_TEMP}/aur"
+          git add PKGBUILD .SRCINFO
+          if git diff --cached --quiet; then
+            echo "The AUR already has ${VER}."
+            exit 0
+          fi
+          git -c user.name='github-actions[bot]' \
+              -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+              commit -m "Update to ${VER#v}"
+          git push origin HEAD:master
+          rm -f "$ssh_dir/key"
