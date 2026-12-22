@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Chat app memory, CPU and disk usage on Linux — Awen</title>
+  <meta name="description" content="Compare memory and idle CPU use before sign-in on Linux and see how much disk space eight chat apps need.">
+  <link rel="stylesheet" href="./home.css">
+  <link rel="stylesheet" href="./compare.css">
+</head>
+<body class="comparison">
+<header>
+  <div class="wrap bar">
+    <a href="./" class="brand"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" stroke="none" d="M0 22 9 3Q12-2 15 3L24 22H19L12 7 5 22ZM8 22 12 13 16 22Z"/></svg>Awen</a>
+    <a href="https://chat.visioffice.app" class="button small">Open Awen →</a>
+  </div>
+</header>
+<main class="wrap">
+  <a class="back" href="./#benchmarks">← Back to Awen</a>
+  <div class="kicker">Desktop apps · Linux</div>
+  <h1>How much memory does <span>chat use?</span></h1>
+  <p>Awen used <strong>61% less RAM</strong> than Slack on the sign-in screen. On the same Linux laptop, that left about <strong>230 MB</strong> more memory available for other apps.</p>
+
+  <section class="panel chart" aria-labelledby="memory-heading">
+    <h2 id="memory-heading">RAM on the welcome screen</h2>
+      <div>Awen <b>147 MB</b><span style="--size:31.82%"></span></div>
+      <div>Slack <b>377 MB</b><span style="--size:81.60%"></span></div>
+      <div>Zulip <b>422 MB</b><span style="--size:91.34%"></span></div>
+      <div>Mattermost <b>462 MB</b><span style="--size:100.00%"></span></div>
+    <small>Linux desktop apps · Three fresh launches each · December 16, 2026</small>
+  </section>
+
+  <section>
+    <h2>Why does that matter?</h2>
+    <p>Think of switching from a video call to a spreadsheet with a dozen browser tabs open. When RAM runs low, your computer may need to move data to disk and back. That’s one reason switching apps can feel slow.</p>
+    <p>A chat app that uses less RAM leaves more for the other apps you keep open. We measured memory at startup. We haven’t tested how quickly apps switch or how much RAM a live call uses.</p>
+    <div class="sample">
+      <h2>With a conversation open</h2>
+      <p>Awen used about <strong>154 MB</strong> with a sample channel showing eight text messages. This was a separate offline test with no live updates, images or calls. Awen’s desktop app is still in development.</p>
+    </div>
+    <details>
+      <summary>How we measured RAM</summary>
+      <p>We opened each app on its own with a fresh profile and stopped at the first screen. Each row lists three launches in MB. The chart shows the middle result for each app.</p>
+      <table>
+        <thead><tr><th>App</th><th>Run 1</th><th>Run 2</th><th>Run 3</th></tr></thead>
+        <tbody><tr><th scope="row">Awen</th><td>169</td><td>147</td><td>146</td></tr>
+<tr><th scope="row">Slack</th><td>388</td><td>370</td><td>377</td></tr>
+<tr><th scope="row">Zulip</th><td>417</td><td>422</td><td>423</td></tr>
+<tr><th scope="row">Mattermost</th><td>462</td><td>473</td><td>447</td></tr>
+</tbody>
+      </table>
+      <p>We sampled the app and its child processes once a second from 8 to 12 seconds after launch. We used the median of those five readings. Linux proportional set size (PSS) counts only each process’s share of shared memory. One MB equals one million bytes.</p>
+      <p>We used one x86-64 Linux machine with a virtual 1440 × 900 Wayland display and software rendering. Hardware acceleration, operating system, app version and workspace activity can change the results.</p>
+      <p>For the separate Awen channel test, we loaded fictional messages into a development build with the connection callback disabled. We used the same sampling method. Only apps with a verified welcome screen appear in the RAM chart.</p>
+      <p><a href="./linux-memory.csv" download>Download the individual readings (CSV)</a></p>
+    </details>
+  </section>
+
+  <section class="cpu" aria-labelledby="cpu-heading">
+    <h2 id="cpu-heading">When chat is sitting idle</h2>
+    <p>Even when you’re not typing, apps can keep your processor busy. Both apps used less than 1% of one CPU core on average while waiting for sign-in.</p>
+    <div class="panel chart">
+      <strong>Average idle CPU use · Linux</strong>
+      <div>Awen <b>0.24%</b><span style="--size:24%"></span></div>
+      <div>Slack <b>0.35%</b><span style="--size:35%"></span></div>
+      <small>Full scale is 1% of one core. Each app ran for 15 minutes across three tests.</small>
+    </div>
+    <details>
+      <summary>How we measured CPU use</summary>
+      <p>On December 16, 2026, we opened each app three times on the same ThinkPad running Linux. We used fresh profiles on a virtual display, waited 28 seconds, then sampled the app and its child processes every five seconds for five minutes.</p>
+      <p>We averaged all 180 intervals per app. Other workloads varied, and an existing Slack session stayed open throughout. The readings below cover only the test windows and their processes.</p>
+      <p>These results describe the sign-in screens. They don’t establish how much CPU a live workspace uses or whether either app extends battery life.</p>
+      <a href="./linux-cpu.csv" download>Download CPU readings (CSV)</a>
+    </details>
+  </section>
+
+  <section class="storage">
+    <h2>What about disk space?</h2>
+    <p>RAM is temporary working space. Storage is the space your files occupy on disk. Awen’s Linux app files took up about 9 MB.</p>
+    <details>
+      <summary>Compare storage for eight apps</summary>
+      <div class="chart">
+      <div>Awen <b>9 MB</b><span style="--size:1.75%"></span></div>
+      <div>Buzz <b>258 MB</b><span style="--size:51.03%"></span></div>
+      <div>Discord <b>281 MB</b><span style="--size:55.64%"></span></div>
+      <div>Zulip <b>300 MB</b><span style="--size:59.34%"></span></div>
+      <div>Mattermost <b>304 MB</b><span style="--size:60.26%"></span></div>
+      <div>Slack <b>309 MB</b><span style="--size:61.25%"></span></div>
+      <div>Rocket.Chat <b>441 MB</b><span style="--size:87.39%"></span></div>
+      <div>Element <b>505 MB</b><span style="--size:100%"></span></div>
+      </div>
+      <p>We counted the unpacked Linux app files, including bundled resources. We excluded separately installed libraries, user data and later downloads. Discord’s figure covers the base app without optional modules.</p>
+    </details>
+    <details>
+      <summary>App versions and sources</summary>
+      <ul>
+        <li><a href="https://github.com/VisiOffice/awen/tree/main/apps/desktop">Awen desktop build instructions</a></li>
+        <li><a href="https://github.com/block/buzz-app/releases/tag/v1.0.19">Buzz 1.0.19</a></li>
+        <li><a href="https://stable.dl2.discordapp.net/distro/app/stable/linux/x64/1.0.175/full.distro">Discord 1.0.175 (base app download)</a></li>
+        <li><a href="https://github.com/zulip/zulip-desktop/releases/tag/v5.14.3">Zulip 5.14.3</a></li>
+        <li><a href="https://github.com/mattermost/desktop/releases/tag/v6.4.3">Mattermost 6.4.3</a></li>
+        <li><a href="https://downloads.slack-edge.com/desktop-releases/linux/x64/4.53.304/slack-desktop-4.53.304-amd64.deb">Slack 4.53.304 (download)</a></li>
+        <li><a href="https://github.com/RocketChat/Rocket.Chat.Electron/releases/tag/4.20.0">Rocket.Chat 4.20.0</a></li>
+        <li><a href="https://packages.element.io/debian/pool/main/e/element-desktop/element-desktop_1.12.37_amd64.deb">Element 1.12.37 (download)</a></li>
+      </ul>
+    </details>
+  </section>
+  <a class="button secondary" href="./download.html">See available apps →</a>
+</main>
+<footer class="wrap">© 2026 RegAtlas, LLC · AGPL-3.0 <a href="./">Home</a><a href="./privacy.html">Privacy</a><a href="https://github.com/VisiOffice/awen">GitHub ↗</a></footer>
+</body>
+</html>
