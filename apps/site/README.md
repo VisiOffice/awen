@@ -40,3 +40,7 @@ all descendants at one-second intervals from seconds 8–12. Convert KiB to deci
 MB and round to one decimal place. Report the median of three per-launch medians,
 rounded to the nearest MB. Each RAM bar is relative to the largest value in its chart.
 Keep the offline sample separate from the pre-sign-in comparison.
+
+## Download links
+
+No page names a release. The HTML links to the latest release page on GitHub and shows no version or file size. `download-detect.js` asks GitHub for the latest release when a page loads and, if that works, swaps in direct download links with the version and sizes. Nothing here needs changing at release time.
