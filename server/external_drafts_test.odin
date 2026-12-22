@@ -743,7 +743,7 @@ test_external_drafts_postgres_persistence :: proc(t: ^testing.T) {
 	_ = pq.exec_sql(conn, "DROP SCHEMA public CASCADE; CREATE SCHEMA public;")
 
 	ws_id, ch_id, agent_id, human_token, agent_token: string
-	draft_sending_id, draft_failed_id, draft_voided_id: string
+	draft_sending_id, draft_failed_id, draft_voided_id, draft_internal_id: string
 
 	{
 		srv := new(Server)
@@ -784,7 +784,7 @@ test_external_drafts_postgres_persistence :: proc(t: ^testing.T) {
 		st, _, ok = test_http_call(port, "POST", fmt.tprintf("/v1/channels/%s/members", ch_id), human_token, fmt.tprintf(`{{"actor_id":"%s","role":"member"}}`, agent_id))
 		testing.expect(t, ok && st == 200)
 
-		// Sending draft (edited, internal note on external thread)
+		// Sending draft (edited, reply in an external thread)
 		st, _, ok = test_http_call(port, "PATCH", fmt.tprintf("/v1/agents/%s/profile", agent_id), human_token, `{"allowed_tools":["external_threads"]}`)
 		testing.expect(t, ok && st == 200)
 		st, body, ok = test_http_call(
@@ -803,7 +803,7 @@ test_external_drafts_postgres_persistence :: proc(t: ^testing.T) {
 			"POST",
 			"/v1/agents/me/drafts",
 			agent_token,
-			fmt.tprintf(`{{"channel_id":"%s","thread_root_id":"%s","body":"Original","delivery_mode":"external","external_ref":"pg_ref_1","internal":true}}`, ch_id, pg_ext_root.id),
+			fmt.tprintf(`{{"channel_id":"%s","thread_root_id":"%s","body":"Original","delivery_mode":"external","external_ref":"pg_ref_1"}}`, ch_id, pg_ext_root.id),
 		)
 		testing.expect(t, ok && st == 201)
 		d1: protocol.Agent_Draft
@@ -831,6 +831,13 @@ test_external_drafts_postgres_persistence :: proc(t: ^testing.T) {
 		draft_voided_id = strings.clone(d3.id)
 		st, _, ok = test_http_call(port, "POST", fmt.tprintf("/v1/agents/me/drafts/%s/void", draft_voided_id), agent_token, `{"reason":"superseded"}`)
 		testing.expect(t, ok && st == 200)
+
+		// Pending internal-note draft (Awen delivery) on the external thread
+		st, body, ok = test_http_call(port, "POST", "/v1/agents/me/drafts", agent_token, fmt.tprintf(`{{"channel_id":"%s","thread_root_id":"%s","body":"PG internal note","internal":true}}`, ch_id, pg_ext_root.id))
+		testing.expect(t, ok && st == 201)
+		d4: protocol.Agent_Draft
+		testing.expect(t, json.unmarshal(transmute([]byte)body, &d4, allocator = context.temp_allocator) == nil)
+		draft_internal_id = strings.clone(d4.id)
 	}
 
 	// Restart server from Postgres and verify full hydration of drafts & draft_resolved triggers
@@ -858,7 +865,7 @@ test_external_drafts_postgres_persistence :: proc(t: ^testing.T) {
 		testing.expect_value(t, d_send.delivery_mode, "external")
 		testing.expect_value(t, d_send.external_ref, "pg_ref_1")
 		testing.expect_value(t, d_send.edited, true)
-		testing.expect_value(t, d_send.internal, true)
+		testing.expect_value(t, d_send.internal, false)
 		testing.expect_value(t, d_send.body, "Edited PG body")
 
 		d_fail := srv2.store.agent_drafts[draft_failed_id]
@@ -868,6 +875,11 @@ test_external_drafts_postgres_persistence :: proc(t: ^testing.T) {
 		d_void := srv2.store.agent_drafts[draft_voided_id]
 		testing.expect_value(t, d_void.state, "voided")
 		testing.expect_value(t, d_void.void_reason, "superseded")
+
+		d_int := srv2.store.agent_drafts[draft_internal_id]
+		testing.expect_value(t, d_int.state, "pending")
+		testing.expect_value(t, d_int.internal, true)
+		testing.expect_value(t, d_int.delivery_mode, "awen")
 
 		// Claim the hydrated draft_resolved trigger
 		st, body, ok := test_http_call(port2, "GET", "/v1/agents/me/triggers", agent_token, "")
@@ -980,50 +992,34 @@ test_internal_note_agent_drafts :: proc(t: ^testing.T) {
 	testing.expect_value(t, awen_send.message.internal, true)
 	testing.expect_value(t, awen_send.message.thread_root_id, ext_root.id)
 
-	// 3. External bridge creates an internal-note draft (`delivery_mode: "external"`).
-	st, body, ok = test_http_call(
+	// 3. An internal note never leaves Awen: external delivery is rejected for internal drafts.
+	st, _, ok = test_http_call(
 		p,
 		"POST",
 		"/v1/agents/me/drafts",
 		bridge.token,
 		fmt.tprintf(`{{"channel_id":"%s","thread_root_id":"%s","body":"VIP customer flag","delivery_mode":"external","external_ref":"prop_note_1","internal":true}}`, boot.channel.id, ext_root.id),
 	)
+	testing.expect(t, ok && st == 400)
+
+	// The bridge can still draft an internal note with Awen delivery; approving posts it in Awen.
+	st, body, ok = test_http_call(
+		p,
+		"POST",
+		"/v1/agents/me/drafts",
+		bridge.token,
+		fmt.tprintf(`{{"channel_id":"%s","thread_root_id":"%s","body":"VIP customer flag","internal":true}}`, boot.channel.id, ext_root.id),
+	)
 	testing.expect(t, ok && st == 201)
-	ext_note_draft: protocol.Agent_Draft
-	testing.expect(t, json.unmarshal(transmute([]byte)body, &ext_note_draft, allocator = context.temp_allocator) == nil)
-	testing.expect_value(t, ext_note_draft.internal, true)
+	bridge_note_draft: protocol.Agent_Draft
+	testing.expect(t, json.unmarshal(transmute([]byte)body, &bridge_note_draft, allocator = context.temp_allocator) == nil)
+	testing.expect_value(t, bridge_note_draft.internal, true)
+	testing.expect_value(t, bridge_note_draft.delivery_mode, "awen")
 
-	// Approving moves to `sending` and enqueues `draft_resolved` carrying context.draft.internal == true.
-	st, _, ok = test_http_call(p, "POST", fmt.tprintf("/v1/drafts/%s/send", ext_note_draft.id), boot.token, `{}`)
+	st, body, ok = test_http_call(p, "POST", fmt.tprintf("/v1/drafts/%s/send", bridge_note_draft.id), boot.token, `{}`)
 	testing.expect(t, ok && st == 200)
-
-	// Drain any earlier thread_reply trigger from the hosted agent's note to reach draft_resolved.
-	found_draft_trig := false
-	for _ in 0 ..< 4 {
-		tst, tbody, tok := test_http_call(p, "GET", "/v1/agents/me/triggers?wait=0", bridge.token, "")
-		testing.expect(t, tok && tst == 200)
-		deliv: protocol.Agent_Trigger_Delivery
-		testing.expect(t, json.unmarshal(transmute([]byte)tbody, &deliv, allocator = context.temp_allocator) == nil)
-		tr, has_tr := deliv.trigger.?
-		if !has_tr {
-			break
-		}
-		if tr.kind == "draft_resolved" && tr.draft_id == ext_note_draft.id {
-			found_draft_trig = true
-			ctx, has_ctx := deliv.ctx.?
-			testing.expect(t, has_ctx)
-			ctx_d, has_d := ctx.draft.?
-			testing.expect(t, has_d && ctx_d.internal)
-		}
-		_, _, _ = test_http_call(p, "POST", fmt.tprintf("/v1/agents/me/triggers/%s/ack", tr.id), bridge.token, `{"result":"done"}`)
-	}
-	testing.expect(t, found_draft_trig, "expected draft_resolved trigger with internal=true")
-
-	// Confirming delivery posts the final Awen message with internal: true.
-	st, body, ok = test_http_call(p, "POST", fmt.tprintf("/v1/agents/me/drafts/%s/delivery", ext_note_draft.id), bridge.token, `{"status":"sent"}`)
-	testing.expect(t, ok && st == 200)
-	ext_deliv_res: Draft_Send_Result
-	testing.expect(t, json.unmarshal(transmute([]byte)body, &ext_deliv_res, allocator = context.temp_allocator) == nil)
-	testing.expect_value(t, ext_deliv_res.message.internal, true)
-	testing.expect_value(t, ext_deliv_res.draft.internal, true)
+	bridge_send: Draft_Send_Result
+	testing.expect(t, json.unmarshal(transmute([]byte)body, &bridge_send, allocator = context.temp_allocator) == nil)
+	testing.expect_value(t, bridge_send.message.internal, true)
+	testing.expect_value(t, bridge_send.draft.internal, true)
 }

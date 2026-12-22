@@ -215,6 +215,10 @@ store_create_draft :: proc(
 	}
 
 	clean_root := strings.trim_space(thread_root_id)
+	// An internal note never leaves Awen, so it is never handed to an external agent to deliver.
+	if internal && clean_mode == "external" {
+		return {}, {}, "internal notes cannot use external delivery_mode"
+	}
 	if internal && clean_root == "" {
 		return {}, {}, "internal notes are only allowed on external thread replies"
 	}

@@ -80,9 +80,18 @@ trigger_reaction_dedup_key :: proc(
 	)
 }
 
+// Which daily_turn_budget pool a trigger kind draws from. Reactions get their own pool of the
+// same size, so emoji toggling can neither starve normal turns nor run unbounded agent turns.
+// `draft_resolved` is never budgeted: a human's Send/Discard must always reach the agent.
 @(private)
-trigger_counts_toward_budget :: proc(kind: string) -> bool {
-	return kind != "draft_resolved" && kind != "thread_reaction"
+trigger_budget_pool :: proc(kind: string) -> string {
+	switch kind {
+	case "draft_resolved":
+		return ""
+	case "thread_reaction":
+		return "reaction"
+	}
+	return "turn"
 }
 
 @(private)
@@ -386,12 +395,11 @@ enqueue_agent_trigger_locked :: proc(
 	}
 
 	// 7. Per-agent daily_turn_budget: over-budget triggers are recorded as "dropped".
-	//    Exempt `draft_resolved` (so human approvals are never stranded in `sending`) and
-	//    `thread_reaction` (so teammates toggling emoji never exhaust the agent's daily budget
-	//    or stop it from answering messages for the rest of the day).
+	//    `draft_resolved` is exempt (human approvals are never stranded in `sending`), and
+	//    `thread_reaction` is counted in its own pool of the same size (see trigger_budget_pool).
 	now := now_override if now_override > 0 else protocol.now_unix()
 	state := "pending"
-	if trigger_counts_toward_budget(kind) {
+	if pool := trigger_budget_pool(kind); pool != "" {
 		if budget, has_budget := prof.daily_turn_budget.?; has_budget {
 			day_start := trigger_utc_day_start(now)
 			used_today := 0
@@ -399,7 +407,7 @@ enqueue_agent_trigger_locked :: proc(
 				if existing.agent_actor_id == agent.id &&
 				   existing.created_at >= day_start &&
 				   existing.state != "dropped" &&
-				   trigger_counts_toward_budget(existing.kind) {
+				   trigger_budget_pool(existing.kind) == pool {
 					used_today += 1
 				}
 			}

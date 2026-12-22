@@ -533,8 +533,8 @@ test_thread_reaction_triggers_dedup_guardrails_budget_and_long_poll :: proc(t: ^
 	st, _ = trigger_ack(t, p, ext_ag.token, tr_rem.id, "done")
 	testing.expect_value(t, st, 200)
 
-	// 4. thread_reaction triggers are exempt from daily_turn_budget AND do not consume budget
-	//    for subsequent normal turns (so teammates toggling emoji cannot silence the agent).
+	// 4. thread_reaction triggers draw from their own daily pool (same size as daily_turn_budget):
+	//    they are capped, but never consume the budget for normal turns.
 	budget_ag := visicomms_spawn_agent(t, p, ws_id, alice_tok, "budgetext", "Budget Ext", "external")
 	st, _, ok = test_http_call(
 		p,
@@ -565,17 +565,21 @@ test_thread_reaction_triggers_dedup_guardrails_budget_and_long_poll :: proc(t: ^
 		testing.expect(t, ok && st == 201)
 	}
 
-	// All 3 reaction triggers are delivered even though daily_turn_budget == 1.
-	for i in 0 ..< 3 {
+	// Only 1 of the 3 reaction triggers is delivered: the reaction pool is capped at 1 too.
+	{
 		pst, d := trigger_poll(t, p, budget_ag.token, 0)
 		testing.expect_value(t, pst, 200)
 		tr, has := d.trigger.?
-		testing.expectf(t, has && tr.kind == "thread_reaction", "expected reaction trigger %d", i)
+		testing.expect(t, has && tr.kind == "thread_reaction", "expected the first reaction trigger")
 		ast, _ := trigger_ack(t, p, budget_ag.token, tr.id, "done")
 		testing.expect_value(t, ast, 200)
+		pst2, d2 := trigger_poll(t, p, budget_ag.token, 0)
+		testing.expect_value(t, pst2, 200)
+		_, has2 := d2.trigger.?
+		testing.expect(t, !has2, "reactions past the daily pool must be dropped")
 	}
 
-	// After 3 reaction triggers, the agent's budgeted mention turn (budget=1) must STILL fire,
+	// After the reaction pool is used up, the agent's budgeted mention turn (budget=1) must STILL fire,
 	// while a 2nd mention turn IS dropped by daily_turn_budget=1.
 	_ = post_msg(t, p, gen_ch.id, alice_tok, "Hey @budgetext first question", "")
 	_ = post_msg(t, p, gen_ch.id, alice_tok, "Hey @budgetext second question", "")
@@ -592,7 +596,7 @@ test_thread_reaction_triggers_dedup_guardrails_budget_and_long_poll :: proc(t: ^
 	_, has_m2 := m2_del.trigger.?
 	testing.expect(t, !has_m2, "2nd mention must still be dropped by daily_turn_budget=1")
 
-	// Confirm zero thread_reaction triggers were dropped and exactly 1 mention trigger was dropped.
+	// Confirm 2 thread_reaction triggers and exactly 1 mention trigger were dropped.
 	rx_dropped := 0
 	mention_dropped := 0
 	{
@@ -609,7 +613,7 @@ test_thread_reaction_triggers_dedup_guardrails_budget_and_long_poll :: proc(t: ^
 			}
 		}
 	}
-	testing.expect_value(t, rx_dropped, 0)
+	testing.expect_value(t, rx_dropped, 2)
 	testing.expect_value(t, mention_dropped, 1)
 }
 
