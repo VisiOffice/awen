@@ -31,6 +31,7 @@ MIGRATION_0021_SQL :: #load("../schema/migrations/0021_agent_team_memory.sql", s
 MIGRATION_0022_SQL :: #load("../schema/migrations/0022_thread_reaction_triggers.sql", string)
 MIGRATION_0023_SQL :: #load("../schema/migrations/0023_external_threads.sql", string)
 MIGRATION_0024_SQL :: #load("../schema/migrations/0024_external_agent_drafts.sql", string)
+MIGRATION_0025_SQL :: #load("../schema/migrations/0025_internal_agent_drafts.sql", string)
 
 pg_run_migrations :: proc(conn: ^pq.PGconn) -> string {
 	if err := pq.exec_sql(conn, INITIAL_MIGRATION_SQL); err != "" {
@@ -102,7 +103,10 @@ pg_run_migrations :: proc(conn: ^pq.PGconn) -> string {
 	if err := pq.exec_sql(conn, MIGRATION_0023_SQL); err != "" {
 		return err
 	}
-	return pq.exec_sql(conn, MIGRATION_0024_SQL)
+	if err := pq.exec_sql(conn, MIGRATION_0024_SQL); err != "" {
+		return err
+	}
+	return pq.exec_sql(conn, MIGRATION_0025_SQL)
 }
 
 pg_exec_checked :: proc(conn: ^pq.PGconn, sql: string, params: []pq.Param) -> string {
@@ -841,7 +845,7 @@ store_hydrate_from_pg :: proc(s: ^Store) -> string {
 	{
 		res, ok := pq.exec_params(
 			s.pg,
-			"SELECT id, workspace_id, channel_id, thread_root_id, agent_actor_id, body, state, resolved_by, resolved_at, message_id, created_at, delivery_mode, external_ref, edited, delivery_error, void_reason FROM agent_drafts",
+			"SELECT id, workspace_id, channel_id, thread_root_id, agent_actor_id, body, state, resolved_by, resolved_at, message_id, created_at, delivery_mode, external_ref, edited, delivery_error, void_reason, internal FROM agent_drafts",
 			nil,
 		)
 		if res == nil || !ok {
@@ -871,6 +875,7 @@ store_hydrate_from_pg :: proc(s: ^Store) -> string {
 				edited         = pq.cell_bool(res, i, 13),
 				delivery_error = pq.cell_string(res, i, 14),
 				void_reason    = pq.cell_string(res, i, 15),
+				internal       = pq.cell_bool(res, i, 16),
 			}
 			s.agent_drafts[d.id] = d
 		}

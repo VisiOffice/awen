@@ -24,8 +24,50 @@ import "awen:protocol"
 INTEGRATION_BRIDGE_AUDIENCE :: "awen"
 INTEGRATION_BRIDGE_SCOPE :: "bridge:manage"
 INTEGRATION_TOKEN_SKEW_SECS :: i64(30)
+MAX_INTEGRATION_TOKEN_LIFETIME_SECS :: i64(600)
+INTEGRATION_ORG_SYNC_COOLDOWN_SECS :: i64(30)
 MAX_BRIDGE_HANDLE_BYTES :: 64
 MAX_BRIDGE_DISPLAY_NAME_BYTES :: 128
+
+// Per-workspace cooldown for on-miss org-member syncs so repeated requests with unknown `sub`
+// claims cannot trigger an outbound Accounts fetch on every request.
+Integration_Org_Sync_Throttle :: struct {
+	mu:              sync.Mutex,
+	last_sync_by_ws: map[string]i64,
+}
+
+integration_org_sync_throttle_init :: proc(t: ^Integration_Org_Sync_Throttle) {
+	t.last_sync_by_ws = make(map[string]i64)
+}
+
+integration_org_sync_throttle_destroy :: proc(t: ^Integration_Org_Sync_Throttle) {
+	sync.mutex_lock(&t.mu)
+	defer sync.mutex_unlock(&t.mu)
+	for k in t.last_sync_by_ws {
+		delete(k)
+	}
+	delete(t.last_sync_by_ws)
+	t.last_sync_by_ws = nil
+}
+
+// Atomically checks whether `ws_id` is past the cooldown and claims the sync slot.
+@(private)
+integration_org_sync_try_claim :: proc(t: ^Integration_Org_Sync_Throttle, ws_id: string, now: i64) -> bool {
+	sync.mutex_lock(&t.mu)
+	defer sync.mutex_unlock(&t.mu)
+	if t.last_sync_by_ws == nil {
+		t.last_sync_by_ws = make(map[string]i64)
+	}
+	if last, ok := t.last_sync_by_ws[ws_id]; ok {
+		if now - last < INTEGRATION_ORG_SYNC_COOLDOWN_SECS {
+			return false
+		}
+		t.last_sync_by_ws[ws_id] = now
+		return true
+	}
+	t.last_sync_by_ws[strings.clone(ws_id)] = now
+	return true
+}
 
 Integration_Auth_Context :: struct {
 	workspace:       protocol.Workspace,
@@ -237,8 +279,10 @@ authenticate_integration_request :: proc(srv: ^Server, req: Http_Request) -> Int
 		return Integration_Auth_Context{ok = false, err_status = 401, err_msg = "invalid bearer token"}
 	}
 
-	typ_lower := strings.to_lower(hdr.typ, context.temp_allocator)
-	if typ_lower == "logout+jwt" || typ_lower == "application/logout+jwt" {
+	// Strictly require RFC 9068 access token header type (`at+jwt` / `application/at+jwt`)
+	// so OIDC ID tokens (`JWT`), logout tokens (`logout+jwt`), or untyped JWTs cannot be replayed.
+	typ_lower := strings.to_lower(strings.trim_space(hdr.typ), context.temp_allocator)
+	if typ_lower != "at+jwt" && typ_lower != "application/at+jwt" {
 		return Integration_Auth_Context{ok = false, err_status = 401, err_msg = "invalid token type"}
 	}
 
@@ -262,17 +306,23 @@ authenticate_integration_request :: proc(srv: ^Server, req: Http_Request) -> Int
 		return Integration_Auth_Context{ok = false, err_status = 401, err_msg = "token expired"}
 	}
 
+	iat, iat_ok := claim_i64(claims, "iat")
+	if !iat_ok {
+		return Integration_Auth_Context{ok = false, err_status = 401, err_msg = "token iat claim is required"}
+	}
+	if iat > now + INTEGRATION_TOKEN_SKEW_SECS {
+		return Integration_Auth_Context{ok = false, err_status = 401, err_msg = "token issued in the future"}
+	}
+	if exp <= iat ||
+	   exp - iat > MAX_INTEGRATION_TOKEN_LIFETIME_SECS ||
+	   exp - now > MAX_INTEGRATION_TOKEN_LIFETIME_SECS + INTEGRATION_TOKEN_SKEW_SECS {
+		return Integration_Auth_Context{ok = false, err_status = 401, err_msg = "token lifetime exceeds maximum"}
+	}
+
 	if _, has_nbf := claims["nbf"]; has_nbf {
 		nbf, nbf_ok := claim_i64(claims, "nbf")
 		if !nbf_ok || nbf > now + INTEGRATION_TOKEN_SKEW_SECS {
 			return Integration_Auth_Context{ok = false, err_status = 401, err_msg = "token not yet valid"}
-		}
-	}
-
-	if _, has_iat := claims["iat"]; has_iat {
-		iat, iat_ok := claim_i64(claims, "iat")
-		if !iat_ok || iat > now + INTEGRATION_TOKEN_SKEW_SECS {
-			return Integration_Auth_Context{ok = false, err_status = 401, err_msg = "token issued in the future"}
 		}
 	}
 
@@ -313,12 +363,14 @@ authenticate_integration_request :: proc(srv: ^Server, req: Http_Request) -> Int
 
 	actor, member_found, is_admin := store_resolve_org_admin_by_sub(&srv.store, srv.cfg, ws.id, iss, sub)
 	// Pre-sync fallback: if the org admin has not yet been synced into workspace_members
-	// (e.g. clicked Connect Awen before the 5-minute org_members sync ran), run a one-shot
-	// org member sync when OIDC client credentials are configured before failing with 403.
+	// (e.g. clicked Connect Awen before the 5-minute org_members sync ran), run a throttled
+	// one-shot org member sync (at most once per INTEGRATION_ORG_SYNC_COOLDOWN_SECS per workspace)
+	// when OIDC client credentials are configured before failing with 403.
 	if !member_found &&
 		srv.cfg.oidc_issuer != "" &&
 		srv.cfg.oidc_client_id != "" &&
-		srv.cfg.oidc_client_secret != "" {
+		srv.cfg.oidc_client_secret != "" &&
+		integration_org_sync_try_claim(&srv.integration_org_sync, ws.id, now) {
 		_ = sync_org_members(srv, ws)
 		actor, member_found, is_admin = store_resolve_org_admin_by_sub(&srv.store, srv.cfg, ws.id, iss, sub)
 	}

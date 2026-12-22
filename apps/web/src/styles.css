@@ -6429,6 +6429,16 @@ button {
   background: linear-gradient(135deg, rgba(239, 68, 68, 0.09), rgba(124, 108, 255, 0.04));
 }
 
+.draft-card-internal {
+  background: linear-gradient(135deg, rgba(245, 158, 11, 0.12), rgba(245, 158, 11, 0.04));
+}
+
+.draft-pill-internal {
+  background: rgba(245, 158, 11, 0.22);
+  color: #fde68a;
+  border-color: rgba(245, 158, 11, 0.48);
+}
+
 .draft-pill-sending {
   background: rgba(56, 189, 248, 0.15);
   color: #7dd3fc;

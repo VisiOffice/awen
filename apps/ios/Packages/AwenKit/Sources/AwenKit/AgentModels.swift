@@ -491,6 +491,7 @@ public struct AgentDraft: Codable, Identifiable, Hashable, Sendable {
     public let state: String // "pending" | "sending" | "sent" | "edited_sent" | "discarded" | "failed" | "voided"
     public let deliveryMode: String // "awen" | "external"
     public let externalRef: String?
+    public let internalNote: Bool
     public let edited: Bool
     public let deliveryError: String?
     public let voidReason: String?
@@ -526,6 +527,7 @@ public struct AgentDraft: Codable, Identifiable, Hashable, Sendable {
         state: String = "pending",
         deliveryMode: String = "awen",
         externalRef: String? = nil,
+        internalNote: Bool = false,
         edited: Bool = false,
         deliveryError: String? = nil,
         voidReason: String? = nil,
@@ -544,6 +546,7 @@ public struct AgentDraft: Codable, Identifiable, Hashable, Sendable {
         self.state = state
         self.deliveryMode = deliveryMode.isEmpty ? "awen" : deliveryMode
         self.externalRef = (externalRef?.isEmpty == false) ? externalRef : nil
+        self.internalNote = internalNote
         self.edited = edited
         self.deliveryError = (deliveryError?.isEmpty == false) ? deliveryError : nil
         self.voidReason = (voidReason?.isEmpty == false) ? voidReason : nil
@@ -568,6 +571,7 @@ public struct AgentDraft: Codable, Identifiable, Hashable, Sendable {
         self.deliveryMode = (rawMode?.isEmpty == false) ? rawMode! : "awen"
         let rawExtRef = try container.decodeIfPresent(String.self, forKey: .externalRef)
         self.externalRef = (rawExtRef?.isEmpty == false) ? rawExtRef : nil
+        self.internalNote = try container.decodeIfPresent(Bool.self, forKey: .internalNote) ?? false
         self.edited = try container.decodeIfPresent(Bool.self, forKey: .edited) ?? false
         let rawDeliveryErr = try container.decodeIfPresent(String.self, forKey: .deliveryError)
         self.deliveryError = (rawDeliveryErr?.isEmpty == false) ? rawDeliveryErr : nil
@@ -590,6 +594,7 @@ public struct AgentDraft: Codable, Identifiable, Hashable, Sendable {
         case agentActorId = "agent_actor_id"
         case deliveryMode = "delivery_mode"
         case externalRef = "external_ref"
+        case internalNote = "internal"
         case deliveryError = "delivery_error"
         case voidReason = "void_reason"
         case sendingTimedOut = "sending_timed_out"

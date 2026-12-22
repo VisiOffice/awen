@@ -896,6 +896,44 @@ hydrate_agent_profiles_from_pg :: proc(s: ^Store) -> string {
 }
 
 // Spawns an agent actor and creates its 1:1 agent_profiles record (with optional overrides).
+EXTERNAL_THREADS_TOOL_NAME :: "external_threads"
+
+@(private)
+patch_explicitly_grants_tool :: proc(patch: Agent_Profile_Patch, tool_name: string) -> bool {
+	if !patch.has_allowed_tools {
+		return false
+	}
+	tools, has_tools := patch.allowed_tools.?
+	if !has_tools {
+		return false
+	}
+	for t in tools {
+		if t == tool_name {
+			return true
+		}
+	}
+	return false
+}
+
+// Reports whether `actor` is allowed to attach or update `external_thread` metadata on a root
+// message. Strictly restricted to external-runtime bridge agents: either provisioned via the
+// suite-app bridge endpoint (`integration-bridge` token) or explicitly granted the admin-only
+// `external_threads` capability in `profile.allowed_tools`. Caller holds `s.mu`.
+actor_can_manage_external_thread_locked :: proc(
+	s: ^Store,
+	actor: protocol.Actor,
+	via_hosted_runtime := false,
+) -> bool {
+	if actor.kind != "agent" || via_hosted_runtime {
+		return false
+	}
+	prof, pok := agent_profile_get_locked(s, actor.id, context.temp_allocator)
+	if !pok || prof.runtime != "external" {
+		return false
+	}
+	return actor_is_integration_bridge_locked(s, actor.id) || agent_tool_allowed(prof, EXTERNAL_THREADS_TOOL_NAME)
+}
+
 store_create_agent_with_profile :: proc(
 	s: ^Store,
 	owner: protocol.Actor,
@@ -927,6 +965,11 @@ store_create_agent_with_profile :: proc(
 			if !actor_is_workspace_admin_locked(s, owner) {
 				return {}, {}, "forbidden: workspace admin required to set accounts_agent_id"
 			}
+		}
+	}
+	if patch_explicitly_grants_tool(clean_patch, EXTERNAL_THREADS_TOOL_NAME) {
+		if !actor_is_workspace_admin_locked(s, owner) {
+			return {}, {}, "forbidden: workspace admin required to grant external_threads"
 		}
 	}
 	if handle == "" {
@@ -1047,6 +1090,11 @@ store_update_agent_profile :: proc(
 
 	now := protocol.now_unix()
 	current, _ := agent_profile_get_locked(s, target.id, context.temp_allocator)
+	if !is_admin &&
+	   patch_explicitly_grants_tool(clean_patch, EXTERNAL_THREADS_TOOL_NAME) &&
+	   !agent_tool_allowed(current, EXTERNAL_THREADS_TOOL_NAME) {
+		return {}, {}, "forbidden: workspace admin required to grant external_threads"
+	}
 	updated := apply_agent_profile_patch(current, clean_patch, now, context.allocator)
 
 	if s.pg != nil {

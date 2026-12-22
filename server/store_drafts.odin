@@ -111,6 +111,7 @@ post_approved_draft_message_locked :: proc(
 		created_at     = now,
 		approval       = approval,
 		proactive      = proactive_draft_locked(s, draft.id),
+		internal       = draft.internal,
 	}
 	s.messages[msg.id] = msg
 	append(&s.message_order, msg.id)
@@ -118,7 +119,7 @@ post_approved_draft_message_locked :: proc(
 	if s.pg != nil {
 		_ = pg_exec_checked(
 			s.pg,
-			"INSERT INTO messages (id, seq, workspace_id, channel_id, thread_root_id, also_send_to_channel, author_id, body, client_nonce, created_at, approved_by, approval_edited, approval_draft_id) VALUES ($1, $2, $3, $4, $5, false, $6, $7, NULL, $8, $9, $10, $11)",
+			"INSERT INTO messages (id, seq, workspace_id, channel_id, thread_root_id, also_send_to_channel, author_id, body, client_nonce, created_at, approved_by, approval_edited, approval_draft_id, internal) VALUES ($1, $2, $3, $4, $5, false, $6, $7, NULL, $8, $9, $10, $11, $12)",
 			{
 				msg.id,
 				fmt.tprintf("%d", msg.seq),
@@ -131,6 +132,7 @@ post_approved_draft_message_locked :: proc(
 				pq.opt_str(approval.approved_by),
 				"true" if approval.edited else "false",
 				approval.draft_id,
+				"true" if msg.internal else "false",
 			},
 		)
 		if draft.thread_root_id != "" {
@@ -158,6 +160,7 @@ store_create_draft :: proc(
 	delivery_mode := "awen",
 	external_ref := "",
 	via_hosted_runtime := false,
+	internal := false,
 ) -> (
 	draft: protocol.Agent_Draft,
 	evt: protocol.Event,
@@ -212,10 +215,18 @@ store_create_draft :: proc(
 	}
 
 	clean_root := strings.trim_space(thread_root_id)
+	if internal && clean_root == "" {
+		return {}, {}, "internal notes are only allowed on external thread replies"
+	}
 	if clean_root != "" {
 		root, rok := s.messages[clean_root]
 		if !rok || root.channel_id != ch.id || root.deleted_at != 0 {
 			return {}, {}, "thread_root_id not found in channel"
+		}
+		if internal {
+			if _, is_ext := root.external_thread.?; !is_ext {
+				return {}, {}, "internal notes are only allowed on external threads"
+			}
 		}
 	}
 
@@ -235,6 +246,7 @@ store_create_draft :: proc(
 		state          = "pending",
 		delivery_mode  = strings.clone(clean_mode),
 		external_ref   = strings.clone(clean_ext_ref),
+		internal       = internal,
 		edited         = false,
 		delivery_error = "",
 		void_reason    = "",
@@ -251,8 +263,8 @@ store_create_draft :: proc(
 			`INSERT INTO agent_drafts (
 				id, workspace_id, channel_id, thread_root_id, agent_actor_id, body, state,
 				resolved_by, resolved_at, message_id, created_at,
-				delivery_mode, external_ref, edited, delivery_error, void_reason
-			) VALUES ($1, $2, $3, $4, $5, $6, 'pending', NULL, 0, NULL, $7, $8, $9, false, '', '')`,
+				delivery_mode, external_ref, edited, delivery_error, void_reason, internal
+			) VALUES ($1, $2, $3, $4, $5, $6, 'pending', NULL, 0, NULL, $7, $8, $9, false, '', '', $10)`,
 			{
 				draft.id,
 				draft.workspace_id,
@@ -263,6 +275,7 @@ store_create_draft :: proc(
 				fmt.tprintf("%d", draft.created_at),
 				draft.delivery_mode,
 				draft.external_ref,
+				"true" if draft.internal else "false",
 			},
 		)
 	}
@@ -388,6 +401,13 @@ store_send_draft :: proc(
 		if !rok || root.channel_id != ch.id || root.deleted_at != 0 {
 			return {}, false, {}, {}, 0, "thread_root_id not found in channel"
 		}
+		if draft.internal {
+			if _, is_ext := root.external_thread.?; !is_ext {
+				return {}, false, {}, {}, 0, "internal notes are only allowed on external threads"
+			}
+		}
+	} else if draft.internal {
+		return {}, false, {}, {}, 0, "internal notes are only allowed on external thread replies"
 	}
 
 	now := protocol.now_unix()
@@ -830,6 +850,7 @@ handle_agent_drafts_route :: proc(srv: ^Server, req: Http_Request, actor: protoc
 			proactive:      bool   `json:"proactive"`,
 			delivery_mode:  string `json:"delivery_mode"`,
 			external_ref:   string `json:"external_ref"`,
+			internal:       bool   `json:"internal"`,
 		}
 		b: Body
 		if err := json.unmarshal(transmute([]byte)req.body, &b, allocator = context.temp_allocator); err != nil {
@@ -845,6 +866,7 @@ handle_agent_drafts_route :: proc(srv: ^Server, req: Http_Request, actor: protoc
 			b.delivery_mode,
 			b.external_ref,
 			via_hosted_runtime,
+			b.internal,
 		)
 		if serr != "" {
 			return json_error(draft_error_status(serr), serr)

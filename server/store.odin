@@ -1110,6 +1110,7 @@ store_post_message :: proc(
 	explicit_proactive := false,
 	external_thread: Maybe(protocol.External_Thread) = nil,
 	internal := false,
+	via_hosted_runtime := false,
 ) -> (
 	msg: protocol.Message,
 	evt: protocol.Event,
@@ -1139,8 +1140,8 @@ store_post_message :: proc(
 
 	clean_ext: Maybe(protocol.External_Thread) = nil
 	if raw_ext, has_ext := external_thread.?; has_ext {
-		if actor.kind != "agent" {
-			return {}, {}, false, "forbidden: only agent actors can attach external_thread"
+		if !actor_can_manage_external_thread_locked(s, actor, via_hosted_runtime) {
+			return {}, {}, false, "forbidden: only bridge agents can attach external_thread"
 		}
 		if thread_root_id != "" {
 			return {}, {}, false, "external_thread is only allowed on root messages"
@@ -1542,6 +1543,7 @@ store_edit_message :: proc(
 	has_external_thread := false,
 	external_thread := protocol.External_Thread{},
 	s3_cfg := protocol.S3_Config{},
+	via_hosted_runtime := false,
 	allocator := context.temp_allocator,
 ) -> (
 	msg: protocol.Message,
@@ -1565,8 +1567,8 @@ store_edit_message :: proc(
 
 	validated_ext: protocol.External_Thread
 	if has_external_thread {
-		if actor.kind != "agent" {
-			return {}, {}, "forbidden: only agent actors can update external_thread"
+		if !actor_can_manage_external_thread_locked(s, actor, via_hosted_runtime) {
+			return {}, {}, "forbidden: only bridge agents can update external_thread"
 		}
 		if m.thread_root_id != "" {
 			return {}, {}, "external_thread is only allowed on root messages"

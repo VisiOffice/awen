@@ -81,6 +81,11 @@ trigger_reaction_dedup_key :: proc(
 }
 
 @(private)
+trigger_counts_toward_budget :: proc(kind: string) -> bool {
+	return kind != "draft_resolved" && kind != "thread_reaction"
+}
+
+@(private)
 trigger_utc_day_start :: proc(ts: i64) -> i64 {
 	if ts <= 0 {
 		return 0
@@ -381,16 +386,20 @@ enqueue_agent_trigger_locked :: proc(
 	}
 
 	// 7. Per-agent daily_turn_budget: over-budget triggers are recorded as "dropped".
-	//    Bypass daily_turn_budget for `draft_resolved` so a human tapping Send/Discard on an
-	//    external draft is never silently dropped and stranded in `sending`.
+	//    Exempt `draft_resolved` (so human approvals are never stranded in `sending`) and
+	//    `thread_reaction` (so teammates toggling emoji never exhaust the agent's daily budget
+	//    or stop it from answering messages for the rest of the day).
 	now := now_override if now_override > 0 else protocol.now_unix()
 	state := "pending"
-	if kind != "draft_resolved" {
+	if trigger_counts_toward_budget(kind) {
 		if budget, has_budget := prof.daily_turn_budget.?; has_budget {
 			day_start := trigger_utc_day_start(now)
 			used_today := 0
 			for _, existing in s.agent_triggers {
-				if existing.agent_actor_id == agent.id && existing.created_at >= day_start && existing.state != "dropped" {
+				if existing.agent_actor_id == agent.id &&
+				   existing.created_at >= day_start &&
+				   existing.state != "dropped" &&
+				   trigger_counts_toward_budget(existing.kind) {
 					used_today += 1
 				}
 			}

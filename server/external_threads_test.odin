@@ -43,7 +43,7 @@ test_external_threads_and_internal_notes_api :: proc(t: ^testing.T) {
 		"POST",
 		fmt.tprintf("/v1/workspaces/%s/agents", boot.workspace.id),
 		boot.token,
-		`{"handle":"bridge","display_name":"Chat Bridge"}`,
+		`{"handle":"bridge","display_name":"Chat Bridge","runtime":"external","allowed_tools":["external_threads","read_messages","post_message"]}`,
 	)
 	testing.expect(t, ok)
 	testing.expect_value(t, st, 201)
@@ -55,12 +55,25 @@ test_external_threads_and_internal_notes_api :: proc(t: ^testing.T) {
 		"POST",
 		fmt.tprintf("/v1/workspaces/%s/agents", boot.workspace.id),
 		boot.token,
-		`{"handle":"helper","display_name":"Helper Agent"}`,
+		`{"handle":"helper","display_name":"Helper Agent","runtime":"hosted"}`,
 	)
 	testing.expect(t, ok)
 	testing.expect_value(t, st, 201)
 	other_agent: Agent_Result
 	testing.expect(t, json.unmarshal(transmute([]byte)body, &other_agent, allocator = context.temp_allocator) == nil)
+
+	// Regular external agent (not a bridge and without external_threads capability)
+	st, body, ok = test_http_call(
+		port,
+		"POST",
+		fmt.tprintf("/v1/workspaces/%s/agents", boot.workspace.id),
+		boot.token,
+		`{"handle":"coder","display_name":"Coder Agent","runtime":"external"}`,
+	)
+	testing.expect(t, ok)
+	testing.expect_value(t, st, 201)
+	plain_ext_agent: Agent_Result
+	testing.expect(t, json.unmarshal(transmute([]byte)body, &plain_ext_agent, allocator = context.temp_allocator) == nil)
 
 	// Add bridge agent as explicit channel member so it receives thread_reply triggers
 	st, _, ok = test_http_call(
@@ -107,13 +120,49 @@ test_external_threads_and_internal_notes_api :: proc(t: ^testing.T) {
 	msg_path := fmt.tprintf("/v1/channels/%s/messages", boot.channel.id)
 
 	// 2. Validation failures on create
-	// 2a. Human cannot attach external_thread (403)
+	// 2a. Human, hosted agent, and non-bridge external agent cannot attach external_thread (403)
 	st, _, ok = test_http_call(
 		port,
 		"POST",
 		msg_path,
 		boot.token,
 		`{"body":"Visitor hi","external_thread":{"app":"chat","channel":"web","label":"Chat visitor","state":"waiting"}}`,
+	)
+	testing.expect(t, ok)
+	testing.expect_value(t, st, 403)
+
+	st, _, ok = test_http_call(
+		port,
+		"POST",
+		msg_path,
+		other_agent.token,
+		`{"body":"Spoofed visitor hi","external_thread":{"app":"chat","channel":"web","label":"Chat visitor","state":"waiting"}}`,
+	)
+	testing.expect(t, ok)
+	testing.expect_value(t, st, 403)
+
+	st, _, ok = test_http_call(
+		port,
+		"POST",
+		msg_path,
+		plain_ext_agent.token,
+		`{"body":"Spoofed external agent hi","external_thread":{"app":"chat","channel":"web","label":"Chat visitor","state":"waiting"}}`,
+	)
+	testing.expect(t, ok)
+	testing.expect_value(t, st, 403)
+
+	// Non-bridge external agent also cannot PATCH external_thread onto its own root message (403)
+	st, body, ok = test_http_call(port, "POST", msg_path, plain_ext_agent.token, `{"body":"Normal external agent root"}`)
+	testing.expect(t, ok && st == 201)
+	plain_ext_root: protocol.Message
+	testing.expect(t, json.unmarshal(transmute([]byte)body, &plain_ext_root, allocator = context.temp_allocator) == nil)
+	_, _ = protocol.read_ws_frame(ws_sock, context.temp_allocator)
+	st, _, ok = test_http_call(
+		port,
+		"PATCH",
+		fmt.tprintf("/v1/messages/%s", plain_ext_root.id),
+		plain_ext_agent.token,
+		`{"external_thread":{"app":"chat","channel":"web","label":"Spoofed","state":"waiting"}}`,
 	)
 	testing.expect(t, ok)
 	testing.expect_value(t, st, 403)
@@ -482,7 +531,7 @@ test_external_threads_postgres_parity :: proc(t: ^testing.T) {
 			"POST",
 			fmt.tprintf("/v1/workspaces/%s/agents", boot.workspace.id),
 			boot.token,
-			`{"handle":"bridge","display_name":"Chat Bridge"}`,
+			`{"handle":"bridge","display_name":"Chat Bridge","runtime":"external","allowed_tools":["external_threads"]}`,
 		)
 		testing.expect(t, ok)
 		testing.expect_value(t, st, 201)

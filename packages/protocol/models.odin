@@ -225,6 +225,7 @@ Agent_Draft :: struct {
 	state:             string `json:"state"`, // "pending" | "sending" | "sent" | "edited_sent" | "discarded" | "failed" | "voided"
 	delivery_mode:     string `json:"delivery_mode,omitempty"`, // "awen" | "external"
 	external_ref:      string `json:"external_ref,omitempty"`,
+	internal:          bool   `json:"internal,omitempty"`,
 	edited:            bool   `json:"edited,omitempty"`,
 	delivery_error:    string `json:"delivery_error,omitempty"`,
 	void_reason:       string `json:"void_reason,omitempty"`,

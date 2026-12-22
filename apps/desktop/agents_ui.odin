@@ -689,16 +689,17 @@ build_channel_agent_cards :: proc(
 		card_border := draft_border
 		badge_color := t.amber_star
 		badge_lbl := ""
+		kind_lbl := "Internal note" if d.internal else "Draft"
 		if is_sending {
 			card_border = t.amber_star if sending_timed_out else t.accent
 			badge_color = t.amber_star if sending_timed_out else t.accent_hover
-			badge_lbl = fmt.bprintf(ds.badge_buf[:], "%s", "AI · Draft · Sending… (delayed)" if sending_timed_out else "AI · Draft · Sending…")
+			badge_lbl = fmt.bprintf(ds.badge_buf[:], "AI · %s · %s", kind_lbl, "Sending… (delayed)" if sending_timed_out else "Sending…")
 		} else if is_failed {
 			card_border = t.danger
 			badge_color = t.danger
-			badge_lbl = fmt.bprintf(ds.badge_buf[:], "AI · Draft · Delivery failed")
+			badge_lbl = fmt.bprintf(ds.badge_buf[:], "AI · %s · Delivery failed", kind_lbl)
 		} else {
-			badge_lbl = fmt.bprintf(ds.badge_buf[:], "AI · Draft · Pending approval")
+			badge_lbl = fmt.bprintf(ds.badge_buf[:], "AI · %s · Pending approval", kind_lbl)
 		}
 
 		// Background & accent stripe first.

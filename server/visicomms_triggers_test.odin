@@ -533,7 +533,8 @@ test_thread_reaction_triggers_dedup_guardrails_budget_and_long_poll :: proc(t: ^
 	st, _ = trigger_ack(t, p, ext_ag.token, tr_rem.id, "done")
 	testing.expect_value(t, st, 200)
 
-	// 4. daily_turn_budget enforcement on thread_reaction triggers.
+	// 4. thread_reaction triggers are exempt from daily_turn_budget AND do not consume budget
+	//    for subsequent normal turns (so teammates toggling emoji cannot silence the agent).
 	budget_ag := visicomms_spawn_agent(t, p, ws_id, alice_tok, "budgetext", "Budget Ext", "external")
 	st, _, ok = test_http_call(
 		p,
@@ -548,7 +549,7 @@ test_thread_reaction_triggers_dedup_guardrails_budget_and_long_poll :: proc(t: ^
 		"PATCH",
 		fmt.tprintf("/v1/agents/%s/profile", budget_ag.actor.id),
 		alice_tok,
-		`{"daily_turn_budget":2}`,
+		`{"daily_turn_budget":1}`,
 	)
 	testing.expect(t, ok && st == 200)
 
@@ -564,8 +565,8 @@ test_thread_reaction_triggers_dedup_guardrails_budget_and_long_poll :: proc(t: ^
 		testing.expect(t, ok && st == 201)
 	}
 
-	// First 2 are delivered; 3rd is dropped due to daily_turn_budget = 2.
-	for i in 0 ..< 2 {
+	// All 3 reaction triggers are delivered even though daily_turn_budget == 1.
+	for i in 0 ..< 3 {
 		pst, d := trigger_poll(t, p, budget_ag.token, 0)
 		testing.expect_value(t, pst, 200)
 		tr, has := d.trigger.?
@@ -573,24 +574,43 @@ test_thread_reaction_triggers_dedup_guardrails_budget_and_long_poll :: proc(t: ^
 		ast, _ := trigger_ack(t, p, budget_ag.token, tr.id, "done")
 		testing.expect_value(t, ast, 200)
 	}
-	over_del: protocol.Agent_Trigger_Delivery
-	st, over_del = trigger_poll(t, p, budget_ag.token, 0)
-	testing.expect_value(t, st, 200)
-	_, has_over := over_del.trigger.?
-	testing.expect(t, !has_over, "3rd reaction trigger must be dropped when daily_turn_budget=2")
 
-	// Confirm the dropped row exists in store with state == "dropped".
-	dropped_count := 0
+	// After 3 reaction triggers, the agent's budgeted mention turn (budget=1) must STILL fire,
+	// while a 2nd mention turn IS dropped by daily_turn_budget=1.
+	_ = post_msg(t, p, gen_ch.id, alice_tok, "Hey @budgetext first question", "")
+	_ = post_msg(t, p, gen_ch.id, alice_tok, "Hey @budgetext second question", "")
+
+	m1_st, m1_del := trigger_poll(t, p, budget_ag.token, 0)
+	testing.expect_value(t, m1_st, 200)
+	m1_tr, has_m1 := m1_del.trigger.?
+	testing.expect(t, has_m1 && m1_tr.kind == "mention", "reactions must not consume daily_turn_budget for mentions")
+	ast, _ := trigger_ack(t, p, budget_ag.token, m1_tr.id, "done")
+	testing.expect_value(t, ast, 200)
+
+	m2_st, m2_del := trigger_poll(t, p, budget_ag.token, 0)
+	testing.expect_value(t, m2_st, 200)
+	_, has_m2 := m2_del.trigger.?
+	testing.expect(t, !has_m2, "2nd mention must still be dropped by daily_turn_budget=1")
+
+	// Confirm zero thread_reaction triggers were dropped and exactly 1 mention trigger was dropped.
+	rx_dropped := 0
+	mention_dropped := 0
 	{
 		sync.mutex_lock(&srv.store.mu)
 		defer sync.mutex_unlock(&srv.store.mu)
 		for _, tr in srv.store.agent_triggers {
-			if tr.agent_actor_id == budget_ag.actor.id && tr.kind == "thread_reaction" && tr.state == "dropped" {
-				dropped_count += 1
+			if tr.agent_actor_id != budget_ag.actor.id || tr.state != "dropped" {
+				continue
+			}
+			if tr.kind == "thread_reaction" {
+				rx_dropped += 1
+			} else if tr.kind == "mention" {
+				mention_dropped += 1
 			}
 		}
 	}
-	testing.expect_value(t, dropped_count, 1)
+	testing.expect_value(t, rx_dropped, 0)
+	testing.expect_value(t, mention_dropped, 1)
 }
 
 @(test)
