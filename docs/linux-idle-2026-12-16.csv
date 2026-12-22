@@ -1,0 +1,7 @@
+app,screen,trial,seconds,cpu_ms,percent_one_core,voluntary_switches_per_second,gpu_engine_ms
+Awen,sign-in,1,20.004,40,0.2,21.7,
+Awen,sign-in,2,20.003,40,0.2,21.75,
+Slack,sign-in,1,20.327,980,4.82,32.47,0.0
+Slack,sign-in,2,20.02,510,2.55,32.57,0.0
+Awen,offline sample,1,20.01,50,0.25,19.99,
+Awen,offline sample,2,20.004,80,0.4,20.15,

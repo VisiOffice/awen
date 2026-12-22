@@ -8,19 +8,38 @@
       name="description"
       content="Get Awen on the web, iOS, Android, native desktop (macOS, Linux, Windows), and the CLI / MCP agent binary."
     />
+    <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
     <link rel="stylesheet" href="./styles.css" />
+    <style>
+      #recommended-download {
+        margin-bottom: 24px;
+        padding: 24px 28px;
+        border-radius: 16px;
+        border: 1px solid rgba(137, 128, 255, 0.38);
+        background: linear-gradient(135deg, rgba(137, 128, 255, 0.14), rgba(249, 104, 56, 0.08));
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 18px;
+      }
+      #recommended-download[hidden] {
+        display: none;
+      }
+    </style>
+    <script defer src="./download-detect.js"></script>
   </head>
   <body>
     <header class="nav">
       <div class="container nav-inner">
         <a href="./index.html" class="brand">
-          <span class="brand-mark">A</span>
+          <img src="./favicon.svg" alt="Awen" width="32" height="32" style="border-radius: 8px; display: block" />
           <span class="brand-name">Awen</span>
           <span class="brand-tag">OSS</span>
         </a>
         <nav class="nav-links">
           <a href="./index.html#features">Features</a>
-          <a href="./index.html#benchmarks">Footprint</a>
+          <a href="./compare.html">Compare apps</a>
           <a href="./docs/self-hosting.html">Self-Host</a>
           <a href="./docs/agents.html">AI Agents</a>
           <a href="./download.html" class="active">Download</a>
@@ -42,6 +61,18 @@
     </section>
 
     <main class="container">
+      <section id="recommended-download" hidden>
+        <div>
+          <span class="status-badge live" data-rec-badge>Recommended for your device</span>
+          <h2 data-rec-title style="margin: 10px 0 6px; font-size: 22px">Download Awen Desktop</h2>
+          <p data-rec-meta style="margin: 0; color: var(--text-secondary, #a1a6bd); font-size: 14px"></p>
+        </div>
+        <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 10px">
+          <a href="#" class="btn btn-primary" data-rec-primary>Download</a>
+          <a href="#" class="btn" data-rec-secondary>Other format</a>
+        </div>
+      </section>
+
       <div class="download-grid">
         <article class="download-card">
           <div class="download-card-head">
@@ -77,16 +108,43 @@
 
         <article class="download-card">
           <div class="download-card-head">
-            <h2>Native Desktop (macOS, Linux, Windows)</h2>
-            <span class="status-badge beta">In Development</span>
+            <h2>Native Desktop (Windows, Linux, macOS)</h2>
+            <span class="status-badge live" data-awen-release-badge>v0.6.2 Available</span>
           </div>
           <p>
-            GPU-rendered native desktop app (~5–10&nbsp;MB install, ~25–50&nbsp;MiB idle RAM) with system notifications,
-            OS keychain login, tray icon, and zero bundled Chromium.
+            GPU-rendered native desktop app built in Odin on Dagda — system notifications, OS keychain login, tray icon,
+            signed auto-updates, and zero bundled Chromium.
           </p>
-          <div class="download-card-actions">
-            <a href="https://github.com/VisiOffice/awen" target="_blank" rel="noreferrer" class="btn btn-sm">
-              Follow Progress on GitHub ↗
+          <div class="download-card-actions" style="flex-wrap: wrap">
+            <a
+              href="https://github.com/VisiOffice/awen/releases/download/v0.6.2/awen-desktop-0.6.2-windows-x64-setup.exe"
+              class="btn btn-primary btn-sm"
+              data-platform="windows"
+            >
+              Windows Installer (.exe · 8.8 MB)
+            </a>
+            <a
+              href="https://github.com/VisiOffice/awen/releases/download/v0.6.2/awen-desktop-0.6.2-x86_64.AppImage"
+              class="btn btn-sm"
+              data-platform="linux"
+            >
+              Linux AppImage (20.6 MB)
+            </a>
+            <a
+              href="https://github.com/VisiOffice/awen/releases/download/v0.6.2/awen-desktop-0.6.2-macos-arm64.dmg"
+              class="btn btn-sm"
+              data-platform="macos"
+            >
+              macOS DMG (5.4 MB)
+            </a>
+            <a
+              href="https://github.com/VisiOffice/awen/releases/tag/v0.6.2"
+              data-awen-release-link
+              target="_blank"
+              rel="noreferrer"
+              class="btn btn-sm"
+            >
+              All Files &amp; Checksums ↗
             </a>
           </div>
         </article>

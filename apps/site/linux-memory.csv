@@ -1,0 +1,76 @@
+App,Version or build,Screen,Run,Seconds since launch,Process count,"RAM (PSS, decimal MB)"
+Awen,Linux release build,Welcome,1,8,4,178.2
+Awen,Linux release build,Welcome,1,9,4,169.5
+Awen,Linux release build,Welcome,1,10,4,169.4
+Awen,Linux release build,Welcome,1,11,4,169.2
+Awen,Linux release build,Welcome,1,12,4,167.5
+Slack,4.53.304,Welcome,1,8,7,360.5
+Slack,4.53.304,Welcome,1,9,7,379.9
+Slack,4.53.304,Welcome,1,10,7,387.5
+Slack,4.53.304,Welcome,1,11,7,387.7
+Slack,4.53.304,Welcome,1,12,7,387.8
+Zulip,5.14.3,Welcome,1,8,9,416.7
+Zulip,5.14.3,Welcome,1,9,9,417.2
+Zulip,5.14.3,Welcome,1,10,9,417.6
+Zulip,5.14.3,Welcome,1,11,9,416.3
+Zulip,5.14.3,Welcome,1,12,9,416.9
+Mattermost,6.4.3,Welcome,1,8,17,470.4
+Mattermost,6.4.3,Welcome,1,9,17,462.1
+Mattermost,6.4.3,Welcome,1,10,17,464.0
+Mattermost,6.4.3,Welcome,1,11,17,460.6
+Mattermost,6.4.3,Welcome,1,12,17,456.7
+Awen,Linux release build,Welcome,2,8,4,147.1
+Awen,Linux release build,Welcome,2,9,4,146.6
+Awen,Linux release build,Welcome,2,10,4,148.5
+Awen,Linux release build,Welcome,2,11,4,146.9
+Awen,Linux release build,Welcome,2,12,4,147.7
+Slack,4.53.304,Welcome,2,8,8,338.4
+Slack,4.53.304,Welcome,2,9,8,352.7
+Slack,4.53.304,Welcome,2,10,8,369.5
+Slack,4.53.304,Welcome,2,11,8,389.1
+Slack,4.53.304,Welcome,2,12,8,406.9
+Zulip,5.14.3,Welcome,2,8,9,422.1
+Zulip,5.14.3,Welcome,2,9,9,422.5
+Zulip,5.14.3,Welcome,2,10,9,422.0
+Zulip,5.14.3,Welcome,2,11,9,421.7
+Zulip,5.14.3,Welcome,2,12,9,421.1
+Mattermost,6.4.3,Welcome,2,8,17,473.2
+Mattermost,6.4.3,Welcome,2,9,17,473.3
+Mattermost,6.4.3,Welcome,2,10,17,473.3
+Mattermost,6.4.3,Welcome,2,11,17,473.4
+Mattermost,6.4.3,Welcome,2,12,17,467.6
+Awen,Linux release build,Welcome,3,8,4,145.7
+Awen,Linux release build,Welcome,3,9,4,145.5
+Awen,Linux release build,Welcome,3,10,4,145.4
+Awen,Linux release build,Welcome,3,11,4,145.8
+Awen,Linux release build,Welcome,3,12,4,146.2
+Slack,4.53.304,Welcome,3,8,7,356.8
+Slack,4.53.304,Welcome,3,9,7,356.9
+Slack,4.53.304,Welcome,3,10,7,377.0
+Slack,4.53.304,Welcome,3,11,7,380.3
+Slack,4.53.304,Welcome,3,12,7,382.5
+Zulip,5.14.3,Welcome,3,8,9,422.7
+Zulip,5.14.3,Welcome,3,9,9,422.9
+Zulip,5.14.3,Welcome,3,10,9,423.7
+Zulip,5.14.3,Welcome,3,11,9,421.9
+Zulip,5.14.3,Welcome,3,12,9,422.3
+Mattermost,6.4.3,Welcome,3,8,16,448.9
+Mattermost,6.4.3,Welcome,3,9,16,448.9
+Mattermost,6.4.3,Welcome,3,10,16,447.2
+Mattermost,6.4.3,Welcome,3,11,16,432.6
+Mattermost,6.4.3,Welcome,3,12,16,432.7
+Awen,Offline sample build,Sample channel,1,8,4,147.9
+Awen,Offline sample build,Sample channel,1,9,4,147.9
+Awen,Offline sample build,Sample channel,1,10,4,147.9
+Awen,Offline sample build,Sample channel,1,11,4,147.9
+Awen,Offline sample build,Sample channel,1,12,4,149.8
+Awen,Offline sample build,Sample channel,2,8,4,168.6
+Awen,Offline sample build,Sample channel,2,9,4,167.4
+Awen,Offline sample build,Sample channel,2,10,4,167.4
+Awen,Offline sample build,Sample channel,2,11,4,167.4
+Awen,Offline sample build,Sample channel,2,12,4,154.4
+Awen,Offline sample build,Sample channel,3,8,4,153.7
+Awen,Offline sample build,Sample channel,3,9,4,153.8
+Awen,Offline sample build,Sample channel,3,10,4,153.7
+Awen,Offline sample build,Sample channel,3,11,4,153.0
+Awen,Offline sample build,Sample channel,3,12,4,156.5
