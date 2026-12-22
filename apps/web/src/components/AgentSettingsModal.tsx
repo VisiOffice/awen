@@ -26,6 +26,7 @@ import {
 import type { AwenApi } from "../lib/api";
 import {
   AGENT_TOOL_OPTIONS,
+  EXTERNAL_THREADS_TOOL,
   AUTONOMY_OPTIONS,
   CRON_PRESETS,
   DEFAULT_AGENT_ALLOWED_TOOLS,
@@ -61,6 +62,7 @@ interface AgentSettingsModalProps {
   onChannelAutonomyChanged?: () => void;
   onAgentRevoked: (revokedActorIds: string[]) => void;
   onClose: () => void;
+  isWorkspaceAdmin?: boolean;
 }
 
 function formatDateTime(unixSec?: number): string {
@@ -96,6 +98,7 @@ export function AgentSettingsModal({
   onChannelAutonomyChanged,
   onAgentRevoked,
   onClose,
+  isWorkspaceAdmin = false,
 }: AgentSettingsModalProps) {
   const [tab, setTab] = useState<SettingsTab>("profile");
   const [profile, setProfile] = useState<AgentProfile | null>(cachedProfile ?? null);
@@ -376,7 +379,12 @@ export function AgentSettingsModal({
     }
   }, [autoChannelId, targetChannels]);
 
-  const knownToolIds = useMemo(() => new Set(AGENT_TOOL_OPTIONS.map((t) => t.id)), []);
+  // Shown as a checkbox to admins only; for everyone else a granted external_threads stays in the
+  // list as an extra chip, so saving never drops it.
+  const knownToolIds = useMemo(
+    () => new Set([...AGENT_TOOL_OPTIONS.map((t) => t.id), ...(isWorkspaceAdmin ? [EXTERNAL_THREADS_TOOL.id] : [])]),
+    [isWorkspaceAdmin],
+  );
   const extraTools = useMemo(
     () => selectedTools.filter((t) => !knownToolIds.has(t)),
     [selectedTools, knownToolIds],
@@ -660,7 +668,12 @@ export function AgentSettingsModal({
   const isRevoked = agent.status === "revoked";
   const owner = agent.owner_actor_id ? actorsById[agent.owner_actor_id] : undefined;
   const safeToolOptions = AGENT_TOOL_OPTIONS.filter((t) => t.defaultSafe);
-  const optInToolOptions = AGENT_TOOL_OPTIONS.filter((t) => !t.defaultSafe);
+  const optInToolOptions = [
+    ...AGENT_TOOL_OPTIONS.filter((t) => !t.defaultSafe),
+    ...(isWorkspaceAdmin && (runtime === "external" || selectedTools.includes(EXTERNAL_THREADS_TOOL.id))
+      ? [EXTERNAL_THREADS_TOOL]
+      : []),
+  ];
 
   return (
     <div className="modal-backdrop" onClick={onClose}>

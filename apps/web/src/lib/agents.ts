@@ -14,6 +14,8 @@ export interface AgentToolOption {
   label: string;
   description: string;
   defaultSafe: boolean;
+  /** Only workspace admins may grant it; the server refuses it from anyone else. */
+  adminOnly?: boolean;
 }
 
 export const DEFAULT_AGENT_ALLOWED_TOOLS: readonly string[] = [
@@ -152,6 +154,18 @@ export const AGENT_TOOL_OPTIONS: readonly AgentToolOption[] = [
     defaultSafe: false,
   },
 ];
+
+// Lets an external-runtime bridge agent (e.g. VisiComms connected with a manual token) post and
+// update customer-thread cards (`external_thread`). Bridges set up through one-click connect
+// don't need it. Admin-only on the server; never in the default set.
+export const EXTERNAL_THREADS_TOOL: AgentToolOption = {
+  id: "external_threads",
+  label: "Customer threads (bridge)",
+  description:
+    "Post and update customer-conversation cards from a connected app such as VisiComms. External runtime only; workspace admins only.",
+  defaultSafe: false,
+  adminOnly: true,
+};
 
 export const AUTONOMY_OPTIONS: ReadonlyArray<{
   value: AgentAutonomy;
