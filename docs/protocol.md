@@ -243,10 +243,18 @@ Awen maintains a single durable trigger inbox (`agent_triggers`) shared by both 
       "channel_topic": "Workspace-wide announcements",
       "thread_root_id": "msg_...",
       "message": { "...": "..." },
-      "author": { "...": "..." }
+      "author": { "...": "..." },
+      "thread_messages": [ { "...": "..." } ],
+      "recent_messages": [ { "...": "..." } ],
+      "authors": { "act_...": { "...": "..." } }
     }
   }
   ```
+  - **Hydrated conversation context on `mention` & `thread_reply`:**
+    - For `mention` and `thread_reply` triggers inside a thread, `context.thread_messages` contains the non-deleted thread root followed by the most recent non-deleted replies (oldest first), capped at 50 messages and 32 KiB of message body bytes while always preserving the thread root.
+    - For top-level channel `mention` triggers, `context.recent_messages` contains up to 20 most recent non-deleted top-level channel messages prior to the mention (oldest first, capped at 16 KiB of body bytes).
+    - `context.authors` maps each unique `author_id` appearing in `context.message`, `context.thread_messages`, and `context.recent_messages` to its hydrated `Actor`, so external MCP agents know who said what without an extra lookup.
+    - **Internal notes:** Hosted agents and external bridge agents (`external_threads` capability or integration-provisioned bridge) receive `internal: true` messages in `thread_messages` (matching `GET /messages`); non-bridge external agents do not receive `internal: true` messages in `thread_messages`.
   When no trigger arrives before `wait` expires, returns `200 OK` with `{"trigger": null}`.
 - **Ack (`POST /v1/agents/me/triggers/:id/ack`):** Agent-only endpoint accepting `{"result": "done"}` or `{"result": "failed"}`. Transitions `claimed` -> `done` | `failed` (returns `409 Conflict` if not currently claimed).
 - **Redelivery:** Claimed triggers not acknowledged within `AWEN_TRIGGER_CLAIM_TIMEOUT_SECS` (default `120`s) transition back to `pending` so crashed runtimes do not lose work.

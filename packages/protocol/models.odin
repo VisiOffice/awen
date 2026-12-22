@@ -539,6 +539,9 @@ Agent_Trigger_Context :: struct {
 	action:             string                `json:"action,omitempty"`, // "added" | "removed"
 	message:                   Maybe(Message)        `json:"message,omitempty"`,
 	author:                    Maybe(Actor)          `json:"author,omitempty"`,
+	thread_messages:           []Message             `json:"thread_messages,omitempty"`,
+	recent_messages:           []Message             `json:"recent_messages,omitempty"`,
+	authors:                   map[string]Actor      `json:"authors,omitempty"`,
 	prompt:                    string                `json:"prompt,omitempty"`,
 	automation_id:             string                `json:"automation_id,omitempty"`,
 	suggestion_id:             string                `json:"suggestion_id,omitempty"`,

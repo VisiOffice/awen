@@ -19,6 +19,10 @@ import "awen:protocol"
 DEFAULT_TRIGGER_MAX_HOPS :: i32(3)
 DEFAULT_TRIGGER_CLAIM_TIMEOUT_SECS :: i64(120)
 MAX_TRIGGER_WAIT_SECS :: i64(60)
+TRIGGER_THREAD_CONTEXT_MAX_MESSAGES :: 50
+TRIGGER_THREAD_CONTEXT_MAX_BYTES :: 32 * 1024
+TRIGGER_RECENT_CONTEXT_MAX_MESSAGES :: 20
+TRIGGER_RECENT_CONTEXT_MAX_BYTES :: 16 * 1024
 
 // Condition-variable wakeup primitive for HTTP long-polling (`GET /v1/agents/me/triggers?wait=N`).
 // Uses its own mutex so long-pollers never hold `Store.mu` while sleeping.
@@ -784,6 +788,179 @@ store_next_claim_expiry :: proc(s: ^Store, agent_actor_id: string, timeout_secs:
 	return earliest
 }
 
+// Collects the thread root + newest non-deleted replies (oldest first) for an in-thread
+// `mention` or `thread_reply` trigger, enforcing both a message count cap and a total body
+// byte budget while always preserving the non-deleted thread root message. Caller holds `s.mu`.
+@(private)
+collect_trigger_thread_messages_locked :: proc(
+	s: ^Store,
+	channel_id: string,
+	thread_root_id: string,
+	max_seq: i64,
+	hide_internal_notes: bool,
+	max_messages: int,
+	max_bytes: int,
+	s3_cfg: protocol.S3_Config,
+	allocator := context.temp_allocator,
+) -> []protocol.Message {
+	if thread_root_id == "" || max_messages <= 0 {
+		return nil
+	}
+
+	root, has_root := s.messages[thread_root_id]
+	root_valid := has_root && root.channel_id == channel_id && root.deleted_at == 0 && !(hide_internal_notes && root.internal)
+
+	reply_slot_cap := max_messages
+	reply_byte_budget := max_bytes
+	if root_valid {
+		reply_slot_cap = max(0, max_messages - 1)
+		reply_byte_budget = max(0, max_bytes - len(root.body))
+	}
+
+	selected_replies := make([dynamic]protocol.Message, 0, min(reply_slot_cap, 16), context.temp_allocator)
+	used_reply_bytes := 0
+	for i := len(s.message_order) - 1; i >= 0; i -= 1 {
+		if len(selected_replies) >= reply_slot_cap {
+			break
+		}
+		m := s.messages[s.message_order[i]]
+		if m.channel_id != channel_id || m.deleted_at != 0 {
+			continue
+		}
+		if m.thread_root_id != thread_root_id {
+			continue
+		}
+		if max_seq > 0 && m.seq > max_seq {
+			continue
+		}
+		if hide_internal_notes && m.internal {
+			continue
+		}
+		msg_bytes := len(m.body)
+		if used_reply_bytes + msg_bytes > reply_byte_budget {
+			break
+		}
+		used_reply_bytes += msg_bytes
+		append(&selected_replies, m)
+	}
+
+	total_len := len(selected_replies) + (1 if root_valid else 0)
+	if total_len == 0 {
+		return nil
+	}
+	out := make([dynamic]protocol.Message, 0, total_len, allocator)
+	if root_valid {
+		append(&out, hydrate_message_locked(s, root, s3_cfg, allocator))
+	}
+	for i := len(selected_replies) - 1; i >= 0; i -= 1 {
+		append(&out, hydrate_message_locked(s, selected_replies[i], s3_cfg, allocator))
+	}
+	return out[:]
+}
+
+// Collects the most recent non-deleted top-level channel messages (oldest first) before a
+// top-level `mention` trigger, enforcing both count and body byte caps. Caller holds `s.mu`.
+@(private)
+collect_trigger_recent_messages_locked :: proc(
+	s: ^Store,
+	channel_id: string,
+	exclude_message_id: string,
+	max_seq: i64,
+	hide_internal_notes: bool,
+	max_messages: int,
+	max_bytes: int,
+	s3_cfg: protocol.S3_Config,
+	allocator := context.temp_allocator,
+) -> []protocol.Message {
+	if max_messages <= 0 {
+		return nil
+	}
+
+	selected := make([dynamic]protocol.Message, 0, min(max_messages, 16), context.temp_allocator)
+	used_bytes := 0
+	for i := len(s.message_order) - 1; i >= 0; i -= 1 {
+		if len(selected) >= max_messages {
+			break
+		}
+		m := s.messages[s.message_order[i]]
+		if m.channel_id != channel_id || m.deleted_at != 0 {
+			continue
+		}
+		if exclude_message_id != "" && m.id == exclude_message_id {
+			continue
+		}
+		if max_seq > 0 && m.seq > max_seq {
+			continue
+		}
+		if m.thread_root_id != "" && !m.also_send_to_channel {
+			continue
+		}
+		if hide_internal_notes && m.internal {
+			continue
+		}
+		msg_bytes := len(m.body)
+		if used_bytes + msg_bytes > max_bytes {
+			break
+		}
+		used_bytes += msg_bytes
+		append(&selected, m)
+	}
+
+	if len(selected) == 0 {
+		return nil
+	}
+	out := make([dynamic]protocol.Message, 0, len(selected), allocator)
+	for i := len(selected) - 1; i >= 0; i -= 1 {
+		append(&out, hydrate_message_locked(s, selected[i], s3_cfg, allocator))
+	}
+	return out[:]
+}
+
+// Populates `ctx.authors` with hydrated actors for every unique `author_id` appearing in
+// `ctx.message`, `ctx.thread_messages`, and `ctx.recent_messages`. Caller holds `s.mu`.
+@(private)
+collect_trigger_context_authors_locked :: proc(
+	s: ^Store,
+	ctx: ^protocol.Agent_Trigger_Context,
+	allocator := context.temp_allocator,
+) {
+	has_any := len(ctx.thread_messages) > 0 || len(ctx.recent_messages) > 0
+	if _, has_msg := ctx.message.?; has_msg {
+		has_any = true
+	}
+	if !has_any {
+		return
+	}
+
+	authors := make(map[string]protocol.Actor, 8, allocator)
+	if msg, has_msg := ctx.message.?; has_msg && msg.author_id != "" {
+		if a, aok := s.actors[msg.author_id]; aok {
+			authors[strings.clone(msg.author_id, allocator)] = hydrate_actor_locked(s, a, allocator)
+		}
+	}
+	for m in ctx.thread_messages {
+		if m.author_id == "" || (m.author_id in authors) {
+			continue
+		}
+		if a, aok := s.actors[m.author_id]; aok {
+			authors[strings.clone(m.author_id, allocator)] = hydrate_actor_locked(s, a, allocator)
+		}
+	}
+	for m in ctx.recent_messages {
+		if m.author_id == "" || (m.author_id in authors) {
+			continue
+		}
+		if a, aok := s.actors[m.author_id]; aok {
+			authors[strings.clone(m.author_id, allocator)] = hydrate_actor_locked(s, a, allocator)
+		}
+	}
+	if len(authors) > 0 {
+		ctx.authors = authors
+	} else {
+		delete(authors)
+	}
+}
+
 // Atomically releases expired claims for `actor` and claims the oldest `pending` trigger,
 // returning it together with hydrated channel/message/author context.
 store_claim_next_trigger :: proc(
@@ -1051,6 +1228,40 @@ store_claim_next_trigger :: proc(
 				}
 			}
 		}
+
+		if tr.kind == "mention" || tr.kind == "thread_reply" {
+			prof, pok := agent_profile_get_locked(s, actor.id, context.temp_allocator)
+			// Hosted agents and external bridge agents see internal notes (matching GET /messages);
+			// only non-bridge external agents have internal notes omitted from hydrated thread context.
+			hide_internal_notes := pok && prof.runtime == "external" && !actor_can_manage_external_thread_locked(s, actor, false)
+			is_in_thread := tr.thread_root_id != "" && (!has_trigger_msg || trigger_msg.thread_root_id != "")
+			if is_in_thread {
+				ctx.thread_messages = collect_trigger_thread_messages_locked(
+					s,
+					ch.id,
+					tr.thread_root_id,
+					tr.source_seq,
+					hide_internal_notes,
+					TRIGGER_THREAD_CONTEXT_MAX_MESSAGES,
+					TRIGGER_THREAD_CONTEXT_MAX_BYTES,
+					s3_cfg,
+					allocator,
+				)
+			} else if tr.kind == "mention" {
+				ctx.recent_messages = collect_trigger_recent_messages_locked(
+					s,
+					ch.id,
+					tr.message_id,
+					tr.source_seq,
+					hide_internal_notes,
+					TRIGGER_RECENT_CONTEXT_MAX_MESSAGES,
+					TRIGGER_RECENT_CONTEXT_MAX_BYTES,
+					s3_cfg,
+					allocator,
+				)
+			}
+		}
+		collect_trigger_context_authors_locked(s, &ctx, allocator)
 
 		delivery = protocol.Agent_Trigger_Delivery{
 			trigger = delivered_tr,

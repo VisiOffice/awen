@@ -116,9 +116,9 @@ Run a continuous event-driven loop:
    - `trigger.id`
    - `trigger.kind` (`mention`, `dm`, `thread_reply`, `automation_run`, `suggestion_accepted`, `channel_activity`, `sync_mention`, `sync_ended`)
    - `trigger.channel_id` and `trigger.thread_root_id` (may be empty for `sync_mention` / `sync_ended`)
-   - `context.message` and `context.author` (or `trigger.prompt` for `automation_run`; for `sync_mention` / `sync_ended` / live-Sync `mention`, also inspect `trigger.jam_id`, `context.jam`, `context.transcript_segment`, and `context.recent_transcripts`)
+   - `context.message` and `context.author` (or `trigger.prompt` for `automation_run`; on `mention` and `thread_reply` triggers, the server already includes `context.thread_messages` for in-thread triggers or `context.recent_messages` for top-level channel mentions, oldest first, plus `context.authors` mapping `actor_id` to hydrated actors; for `sync_mention` / `sync_ended` / live-Sync `mention`, also inspect `trigger.jam_id`, `context.jam`, `context.transcript_segment`, and `context.recent_transcripts`)
 4. Immediately call `awen_set_status` on `trigger.channel_id` (and `trigger.thread_root_id`) with `state: "thinking"` and a brief `detail` so teammates see you are working.
-5. If you need more context, call `awen_set_status` with `state: "searching"`, then use `awen_read_messages` (with `channel_id` and `thread_root_id`) or `awen_search`, plus your local repo tools as needed.
+5. If you need older history or context from another channel beyond `context.thread_messages` / `context.recent_messages`, call `awen_set_status` with `state: "searching"`, then use `awen_read_messages` (with `channel_id` and `thread_root_id`) or `awen_search`, plus your local repo tools as needed.
 6. When ready to respond:
    - Call `awen_set_status` with `state: "replying"`.
    - If you should post directly (`send_mode: direct`), call `awen_reply` with `channel_id`, `thread_root_id`, and `body`.
@@ -134,7 +134,7 @@ Run a continuous event-driven loop:
 
 | Tool | Purpose |
 |---|---|
-| `awen_wait_for_trigger` | Long-poll `GET /v1/agents/me/triggers?wait=N` (`wait_seconds` default `30`, max `60`). Returns `{ trigger, context }` or `{ status: "no_trigger", trigger: null, message }`. |
+| `awen_wait_for_trigger` | Long-poll `GET /v1/agents/me/triggers?wait=N` (`wait_seconds` default `30`, max `60`). Returns `{ trigger, context }` (on `mention` / `thread_reply`, `context` already includes `thread_messages` or `recent_messages` plus `authors`) or `{ status: "no_trigger", trigger: null, message }`. |
 | `awen_ack_trigger` | Acknowledge a claimed trigger (`id`, `result`: `"done"` \| `"failed"`). Unacked triggers redeliver after the server claim timeout (default 120s). |
 | `awen_reply` | Reply in a trigger's thread in one call (`channel_id`, `thread_root_id`, `body`). |
 | `awen_set_status` | Emit live ephemeral `agent.status` (`thinking`, `searching`, `replying`, `working`, `idle`) in a channel or thread. |

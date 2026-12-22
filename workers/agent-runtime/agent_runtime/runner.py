@@ -265,6 +265,19 @@ def build_trigger_user_message(
     trigger = delivery.get("trigger") or {}
     ctx = delivery.get("context") or {}
 
+    if isinstance(ctx.get("authors"), dict):
+        merged_actors = {
+            str(aid): a
+            for aid, a in ctx["authors"].items()
+            if aid and isinstance(a, dict)
+        }
+        merged_actors.update(actors_by_id)
+        actors_by_id = merged_actors
+    if not thread_messages and isinstance(ctx.get("thread_messages"), list):
+        thread_messages = [m for m in ctx["thread_messages"] if isinstance(m, dict)]
+    if not recent_messages and isinstance(ctx.get("recent_messages"), list):
+        recent_messages = [m for m in ctx["recent_messages"] if isinstance(m, dict)]
+
     kind = str(trigger.get("kind") or "mention")
     channel_id = str(ctx.get("channel_id") or trigger.get("channel_id") or "")
     channel_name = str(ctx.get("channel_name") or channel_id)
@@ -741,7 +754,27 @@ async def handle_trigger(
             )
             set_thinking_status = True
 
-        if channel_id:
+        # Reuse server-hydrated thread/recent messages and authors when provided (#129),
+        # falling back to REST fetches only when omitted by an older server or other trigger kinds.
+        has_ctx_thread_messages = isinstance(ctx.get("thread_messages"), list) and len(ctx["thread_messages"]) > 0
+        has_ctx_recent_messages = isinstance(ctx.get("recent_messages"), list) and len(ctx["recent_messages"]) > 0
+        has_ctx_authors = isinstance(ctx.get("authors"), dict) and len(ctx["authors"]) > 0
+
+        if has_ctx_thread_messages:
+            thread_messages = [m for m in ctx["thread_messages"] if isinstance(m, dict)]
+        if has_ctx_recent_messages:
+            recent_messages = [m for m in ctx["recent_messages"] if isinstance(m, dict)]
+        if has_ctx_authors:
+            actors_by_id = {
+                str(aid): a
+                for aid, a in ctx["authors"].items()
+                if aid and isinstance(a, dict)
+            }
+        if isinstance(ctx.get("author"), dict) and ctx["author"].get("id"):
+            actors_by_id.setdefault(str(ctx["author"]["id"]), ctx["author"])
+
+        has_server_message_context = has_ctx_thread_messages or has_ctx_recent_messages
+        if channel_id and not has_server_message_context:
             try:
                 recent_resp = await client.list_messages(agent_id, channel_id, limit=30)
                 recent_messages = list(recent_resp.get("messages") or [])
@@ -758,10 +791,24 @@ async def handle_trigger(
                     thread_messages = list(thread_resp.get("messages") or [])
                 except Exception as exc:
                     logger.debug("Failed fetching thread replies root=%s: %s", thread_root_id, exc)
-        if workspace_id:
+
+        needed_author_ids = {
+            str(m.get("author_id") or "")
+            for m in (*recent_messages, *thread_messages)
+            if m.get("author_id")
+        }
+        if isinstance(ctx.get("message"), dict) and ctx["message"].get("author_id"):
+            needed_author_ids.add(str(ctx["message"]["author_id"]))
+        if isinstance(ctx.get("messages"), list):
+            for m in ctx["messages"]:
+                if isinstance(m, dict) and m.get("author_id"):
+                    needed_author_ids.add(str(m["author_id"]))
+        missing_authors = needed_author_ids - set(actors_by_id.keys())
+        if workspace_id and (not has_ctx_authors or missing_authors):
             try:
                 actors_list = await client.list_actors(agent_id, workspace_id)
-                actors_by_id = {str(a["id"]): a for a in actors_list if a.get("id")}
+                fetched_actors = {str(a["id"]): a for a in actors_list if a.get("id")}
+                actors_by_id = {**fetched_actors, **actors_by_id}
             except Exception as exc:
                 logger.debug("Failed fetching workspace actors ws=%s: %s", workspace_id, exc)
 

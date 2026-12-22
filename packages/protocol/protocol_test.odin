@@ -536,3 +536,71 @@ test_external_thread_and_internal_note_json :: proc(t: ^testing.T) {
 	testing.expect_value(t, decoded_note.internal, true)
 	testing.expect_value(t, decoded_note.thread_root_id, "msg_1")
 }
+
+@(test)
+test_trigger_context_thread_recent_and_authors_json :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	// Empty thread_messages, recent_messages, and authors are omitted cleanly.
+	minimal_ctx := Agent_Trigger_Context{
+		channel_id   = "ch_1",
+		channel_name = "general",
+		channel_kind = "public",
+	}
+	min_bytes, merr := json.marshal(minimal_ctx, allocator = context.temp_allocator)
+	testing.expect(t, merr == nil)
+	min_str := string(min_bytes)
+	testing.expect(t, !strings.contains(min_str, `"thread_messages"`), "empty thread_messages should be omitted")
+	testing.expect(t, !strings.contains(min_str, `"recent_messages"`), "empty recent_messages should be omitted")
+	testing.expect(t, !strings.contains(min_str, `"authors"`), "empty authors should be omitted")
+
+	// Populated thread_messages, recent_messages, and authors round-trip cleanly.
+	alice := Actor{
+		id           = "act_alice",
+		workspace_id = "ws_1",
+		kind         = "human",
+		handle       = "alice",
+		display_name = "Alice",
+		status       = "active",
+		created_at   = 100,
+	}
+	bob := Actor{
+		id           = "act_bob",
+		workspace_id = "ws_1",
+		kind         = "human",
+		handle       = "bob",
+		display_name = "Bob",
+		status       = "active",
+		created_at   = 101,
+	}
+	authors := make(map[string]Actor, 2, context.temp_allocator)
+	authors["act_alice"] = alice
+	authors["act_bob"] = bob
+
+	full_ctx := Agent_Trigger_Context{
+		channel_id     = "ch_1",
+		channel_name   = "eng",
+		channel_kind   = "public",
+		thread_root_id = "msg_root",
+		thread_messages = {
+			Message{id = "msg_root", seq = 1, workspace_id = "ws_1", channel_id = "ch_1", author_id = "act_alice", body = "Root", created_at = 100},
+			Message{id = "msg_rep1", seq = 2, workspace_id = "ws_1", channel_id = "ch_1", thread_root_id = "msg_root", author_id = "act_bob", body = "Reply", created_at = 101},
+		},
+		recent_messages = {
+			Message{id = "msg_prev", seq = 1, workspace_id = "ws_1", channel_id = "ch_1", author_id = "act_alice", body = "Earlier", created_at = 99},
+		},
+		authors = authors,
+	}
+	full_bytes, ferr := json.marshal(full_ctx, allocator = context.temp_allocator)
+	testing.expect(t, ferr == nil)
+	decoded: Agent_Trigger_Context
+	testing.expect(t, json.unmarshal(full_bytes, &decoded, allocator = context.temp_allocator) == nil)
+	testing.expect_value(t, len(decoded.thread_messages), 2)
+	testing.expect_value(t, decoded.thread_messages[0].id, "msg_root")
+	testing.expect_value(t, decoded.thread_messages[1].id, "msg_rep1")
+	testing.expect_value(t, len(decoded.recent_messages), 1)
+	testing.expect_value(t, decoded.recent_messages[0].id, "msg_prev")
+	testing.expect_value(t, len(decoded.authors), 2)
+	testing.expect_value(t, decoded.authors["act_alice"].handle, "alice")
+	testing.expect_value(t, decoded.authors["act_bob"].display_name, "Bob")
+}
