@@ -6619,6 +6619,7 @@ export function App() {
           onChannelAutonomyChanged={() => setAutonomyVersion((v) => v + 1)}
           onAgentRevoked={handleActorsRevoked}
           onClose={() => setSettingsAgentId(null)}
+          isWorkspaceAdmin={isWorkspaceAdmin}
         />
       )}
 
