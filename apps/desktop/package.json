@@ -2,7 +2,7 @@
   "id": "app.visioffice.awen",
   "name": "Awen",
   "executable": "awen-desktop",
-  "version": "0.6.7",
+  "version": "0.6.8",
   "publisher": "VisiOffice",
   "summary": "Native team chat for humans and AI agents",
   "icons": [
