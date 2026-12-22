@@ -1,39 +1,44 @@
 (() => {
-  const FALLBACK_VERSION = "0.6.2";
   const REPO = "VisiOffice/awen";
   const CACHE_KEY = "awen_latest_release_v1";
   const CACHE_TTL_MS = 10 * 60 * 1000;
 
+  // Without a version (before GitHub answers, or when it does not), every link
+  // goes to the latest release page and no version or file size is shown.
   function buildTargets(ver, sizes = {}) {
-    const base = `https://github.com/${REPO}/releases/download/v${ver}`;
-    const releasePage = `https://github.com/${REPO}/releases/tag/v${ver}`;
-    const winSize = sizes.windows || "8.8 MB";
-    const macSize = sizes.macos || "5.4 MB";
-    const linSize = sizes.linux || "20.6 MB";
+    const latestPage = `https://github.com/${REPO}/releases/latest`;
+    const base = ver ? `https://github.com/${REPO}/releases/download/v${ver}` : "";
+    const releasePage = ver ? `https://github.com/${REPO}/releases/tag/v${ver}` : latestPage;
+    const tag = ver ? `v${ver}` : "";
+    // A platform gets a direct link only when the release has its file.
+    const has = (plat) => Boolean(ver && sizes[plat]);
+    const meta = (...parts) => parts.filter(Boolean).join(" · ");
+
+    const win = has("windows");
+    const mac = has("macos");
+    const lin = has("linux");
 
     return {
-      version: ver,
+      version: ver || "",
       releasePage,
       windows: {
         id: "windows",
         name: "Windows",
         cta: "Download for Windows",
-        file: `awen-desktop-${ver}-windows-x64-setup.exe`,
-        url: `${base}/awen-desktop-${ver}-windows-x64-setup.exe`,
-        meta: `v${ver} · Windows 10/11 (x64) · ${winSize} · Signed native installer`,
-        btnLabel: `Windows Installer (.exe · ${winSize})`,
-        altLabel: "Portable .zip",
-        altUrl: `${base}/awen-desktop-${ver}-windows-x64.zip`,
+        url: win ? `${base}/awen-desktop-${ver}-windows-x64-setup.exe` : releasePage,
+        meta: meta(tag, "Windows 10/11 (x64)", win && sizes.windows, "Signed native installer"),
+        btnLabel: win ? `Windows Installer (.exe · ${sizes.windows})` : "Windows Installer (.exe)",
+        altLabel: win ? "Portable .zip" : "All release files",
+        altUrl: win ? `${base}/awen-desktop-${ver}-windows-x64.zip` : releasePage,
         others: "macOS, Linux & Web",
       },
       macos: {
         id: "macos",
         name: "macOS",
         cta: "Download for macOS",
-        file: `awen-desktop-${ver}-macos-arm64.dmg`,
-        url: `${base}/awen-desktop-${ver}-macos-arm64.dmg`,
-        meta: `v${ver} · macOS Apple Silicon (M1–M4) · ${macSize} · .dmg`,
-        btnLabel: `macOS DMG (${macSize})`,
+        url: mac ? `${base}/awen-desktop-${ver}-macos-arm64.dmg` : releasePage,
+        meta: meta(tag, "macOS Apple Silicon (M1–M4)", mac && sizes.macos, ".dmg"),
+        btnLabel: mac ? `macOS DMG (${sizes.macos})` : "macOS DMG",
         altLabel: "All release files",
         altUrl: releasePage,
         others: "Windows, Linux & Web",
@@ -42,12 +47,11 @@
         id: "linux",
         name: "Linux",
         cta: "Download for Linux",
-        file: `awen-desktop-${ver}-x86_64.AppImage`,
-        url: `${base}/awen-desktop-${ver}-x86_64.AppImage`,
-        meta: `v${ver} · Linux x86_64 · ${linSize} · AppImage`,
-        btnLabel: `Linux AppImage (${linSize})`,
-        altLabel: "Tarball with install.sh",
-        altUrl: `${base}/awen-desktop-${ver}-linux-x86_64.tar.gz`,
+        url: lin ? `${base}/awen-desktop-${ver}-x86_64.AppImage` : releasePage,
+        meta: meta(tag, "Linux x86_64", lin && sizes.linux, "AppImage"),
+        btnLabel: lin ? `Linux AppImage (${sizes.linux})` : "Linux AppImage",
+        altLabel: lin ? "Tarball with install.sh" : "All release files",
+        altUrl: lin ? `${base}/awen-desktop-${ver}-linux-x86_64.tar.gz` : releasePage,
         others: "Windows, macOS & Web",
       },
       mobile: {
@@ -121,7 +125,7 @@
 
     // 2. Dedicated download page banner + cards
     document.querySelectorAll("[data-awen-release-badge]").forEach((el) => {
-      el.textContent = `v${targets.version} Available`;
+      el.textContent = targets.version ? `v${targets.version} Available` : "Available";
     });
     document.querySelectorAll("[data-awen-release-link]").forEach((el) => {
       el.setAttribute("href", targets.releasePage);
@@ -150,6 +154,8 @@
       if (secondary) {
         secondary.setAttribute("href", info.altUrl);
         secondary.textContent = info.altLabel;
+        // No second button when it would only repeat the first one's link.
+        secondary.style.display = info.altUrl === info.url ? "none" : "";
       }
     }
 
@@ -209,7 +215,7 @@
   }
 
   function init() {
-    apply(buildTargets(FALLBACK_VERSION));
+    apply(buildTargets(null));
     refreshFromLatestRelease();
   }
 
