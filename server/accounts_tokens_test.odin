@@ -496,7 +496,6 @@ test_accounts_write_token_ctx_channel_intersection_dm_group_dm_and_scheduled :: 
 
 	Accounts_Req_Parsed :: struct {
 		agent_id:        string `json:"agent_id"`,
-		organisation_id: string `json:"organisation_id"`,
 		audience:        string `json:"audience"`,
 		scope:           string `json:"scope"`,
 		sub:             string `json:"sub"`,
@@ -539,7 +538,7 @@ test_accounts_write_token_ctx_channel_intersection_dm_group_dm_and_scheduled :: 
 	parsed_a: Accounts_Req_Parsed
 	testing.expect(t, json.unmarshal(transmute([]byte)last_body_a, &parsed_a, allocator = context.temp_allocator) == nil)
 	testing.expect_value(t, parsed_a.agent_id, "agt_wiki_01")
-	testing.expect_value(t, parsed_a.organisation_id, "org_ctx_1")
+	expect_accounts_body_keys_only(t, last_body_a)
 	testing.expect_value(t, parsed_a.audience, "write")
 	testing.expect_value(t, parsed_a.scope, "wiki:read")
 	testing.expect_value(t, parsed_a.sub, "usr_sub_alice")
@@ -572,7 +571,7 @@ test_accounts_write_token_ctx_channel_intersection_dm_group_dm_and_scheduled :: 
 
 	parsed_b: Accounts_Req_Parsed
 	testing.expect(t, json.unmarshal(transmute([]byte)last_body_b, &parsed_b, allocator = context.temp_allocator) == nil)
-	testing.expect_value(t, parsed_b.organisation_id, "org_ctx_1")
+	expect_accounts_body_keys_only(t, last_body_b)
 	testing.expect_value(t, parsed_b.sub, "usr_sub_bob")
 	testing.expect_value(t, parsed_b.ctx.mode, "asked")
 	testing.expect_value(t, parsed_b.ctx.personal, false)
@@ -597,7 +596,7 @@ test_accounts_write_token_ctx_channel_intersection_dm_group_dm_and_scheduled :: 
 
 	parsed_c: Accounts_Req_Parsed
 	testing.expect(t, json.unmarshal(transmute([]byte)last_body_c, &parsed_c, allocator = context.temp_allocator) == nil)
-	testing.expect_value(t, parsed_c.organisation_id, "org_ctx_1")
+	expect_accounts_body_keys_only(t, last_body_c)
 	testing.expect_value(t, parsed_c.sub, "usr_sub_alice")
 	testing.expect_value(t, parsed_c.ctx.mode, "asked")
 	testing.expect_value(t, parsed_c.ctx.personal, true)
@@ -647,7 +646,7 @@ test_accounts_write_token_ctx_channel_intersection_dm_group_dm_and_scheduled :: 
 
 	parsed_d: Accounts_Req_Parsed
 	testing.expect(t, json.unmarshal(transmute([]byte)last_body_d, &parsed_d, allocator = context.temp_allocator) == nil)
-	testing.expect_value(t, parsed_d.organisation_id, "org_ctx_1")
+	expect_accounts_body_keys_only(t, last_body_d)
 	testing.expect_value(t, parsed_d.sub, "usr_sub_alice")
 	testing.expect_value(t, parsed_d.ctx.mode, "asked")
 	testing.expect_value(t, parsed_d.ctx.personal, false)
@@ -679,7 +678,7 @@ test_accounts_write_token_ctx_channel_intersection_dm_group_dm_and_scheduled :: 
 	testing.expect(t, !strings.contains(last_body_e, `"personal"`), "scheduled run must omit personal")
 	parsed_e: Accounts_Req_Parsed
 	testing.expect(t, json.unmarshal(transmute([]byte)last_body_e, &parsed_e, allocator = context.temp_allocator) == nil)
-	testing.expect_value(t, parsed_e.organisation_id, "org_ctx_1")
+	expect_accounts_body_keys_only(t, last_body_e)
 	testing.expect_value(t, parsed_e.sub, "")
 	testing.expect_value(t, parsed_e.ctx.mode, "scheduled")
 	testing.expect_value(t, parsed_e.ctx.personal, false)
@@ -969,7 +968,8 @@ test_accounts_write_token_caching_expiry_and_invalidation :: proc(t: ^testing.T)
 	testing.expect_value(t, res5.expires_at, t0 + 900)
 	testing.expect_value(t, ma.call_count, 4)
 	sync.mutex_lock(&ma.mu)
-	testing.expect(t, strings.contains(ma.last_body, `"organisation_id":"org_cache_1"`))
+	testing.expect(t, !strings.contains(ma.last_body, `"organisation_id"`), "Accounts rejects unknown fields such as organisation_id")
+	expect_accounts_body_keys_only(t, ma.last_body)
 	sync.mutex_unlock(&ma.mu)
 
 	// 6. Revoking the agent (or its owner via cascade) immediately invalidates cached Write tokens.
@@ -1136,13 +1136,14 @@ test_accounts_write_token_security_boundaries_and_custom_config :: proc(t: ^test
 	testing.expect(t, ok && st == 403)
 	testing.expect(t, strings.contains(body, `"trigger_wrong_agent"`))
 
-	// 7. Custom endpoint path, custom Write audience, and organisation_id succeed for Agent A's own claimed trigger.
+	// 7. Custom endpoint path and custom Write audience succeed for Agent A's own claimed trigger.
 	st, body, ok = test_http_call_with_headers(p, "POST", "/v1/runtime/write-token", rt_secret, {{"X-Awen-Act-As", ag_a.actor.id}}, fmt.tprintf(`{{"trigger_id":"%s","scope":"wiki:read"}}`, tr_a.id))
 	testing.expect(t, ok && st == 200)
 	sync.mutex_lock(&ma.mu)
 	testing.expect_value(t, ma.last_path, "/custom/agent-token")
 	testing.expect(t, strings.contains(ma.last_body, `"audience":"https://app.visiwrite.app"`))
-	testing.expect(t, strings.contains(ma.last_body, `"organisation_id":"org_sec_1"`))
+	testing.expect(t, !strings.contains(ma.last_body, `"organisation_id"`), "Accounts rejects unknown fields such as organisation_id")
+	expect_accounts_body_keys_only(t, ma.last_body)
 	sync.mutex_unlock(&ma.mu)
 
 	// 7b. Profile allowed_tools enforcement: default read-only profile rejects wiki:write with 403 tool_not_allowed,
@@ -1542,4 +1543,53 @@ test_accounts_write_token_context_size_cap_and_no_store_header :: proc(t: ^testi
 	}
 	testing.expect_value(t, len(track.allocation_map), 0)
 	testing.expect_value(t, len(track.bad_free_array), 0)
+}
+
+// Accounts' POST /api/apps/agent-token answers 422 to unknown fields, so the request
+// body may only carry agent_id, audience, scope, sub and context.
+@(private = "file")
+expect_accounts_body_keys_only :: proc(t: ^testing.T, body: string, loc := #caller_location) {
+	val, perr := json.parse(transmute([]byte)body, allocator = context.temp_allocator)
+	testing.expect(t, perr == .None, "Accounts request body must be JSON", loc = loc)
+	obj, is_obj := val.(json.Object)
+	testing.expect(t, is_obj, "Accounts request body must be a JSON object", loc = loc)
+	for k in obj {
+		switch k {
+		case "agent_id", "audience", "scope", "sub", "context":
+		case:
+			testing.expectf(t, false, "unexpected field %q in Accounts agent-token request", k, loc = loc)
+		}
+	}
+}
+
+// Every refusal code in VisiGrid-api docs/agent-tokens.md maps to a specific error.
+@(test)
+test_accounts_refusal_codes_from_docs_are_mapped :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	Case :: struct {
+		raw:    string,
+		status: int,
+		code:   string,
+	}
+	cases := []Case{
+		{"app_not_permitted", 403, ""},
+		{"multiple_scopes", 400, "accounts_scope_not_allowed"},
+		{"invalid_scope", 400, "accounts_scope_not_allowed"},
+		{"invalid_context", 400, "accounts_invalid_context"},
+		{"unknown_agent", 404, "accounts_agent_not_found"},
+		{"unknown_audience", 400, "accounts_unknown_audience"},
+		{"agent_disabled", 403, "accounts_agent_disabled"},
+		{"agent_not_enabled_for_app", 403, "accounts_agent_not_enabled_for_awen"},
+		{"agent_not_enabled_for_audience", 403, "accounts_agent_not_enabled_for_write"},
+		{"scope_not_allowed", 403, "accounts_scope_not_allowed"},
+		{"sub_not_member", 403, "accounts_sub_not_member"},
+		{"member_app_not_allowed", 403, "accounts_member_app_not_allowed"},
+	}
+	for c in cases {
+		e := map_accounts_refusal_code(c.raw, c.status)
+		testing.expectf(t, e.code != "accounts_token_refused", "%s fell through to the generic refusal", c.raw)
+		if c.code != "" {
+			testing.expect_value(t, e.code, c.code)
+		}
+	}
 }

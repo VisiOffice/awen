@@ -293,7 +293,7 @@ map_accounts_refusal_code :: proc(raw_code: string, http_status: int, allocator 
 			accounts_error = strings.clone(raw_code, allocator),
 			admin_notice   = true,
 		}
-	case "agent_not_found", "not_found":
+	case "unknown_agent", "agent_not_found", "not_found":
 		return Write_Token_Error{
 			http_status    = 404,
 			code           = "accounts_agent_not_found",
@@ -309,7 +309,7 @@ map_accounts_refusal_code :: proc(raw_code: string, http_status: int, allocator 
 			accounts_error = strings.clone(raw_code, allocator),
 			admin_notice   = true,
 		}
-	case "agent_not_enabled_for_calling_app", "calling_app_not_enabled", "source_app_not_enabled", "not_enabled_for_calling_app", "not_enabled_for_awen":
+	case "agent_not_enabled_for_app", "agent_not_enabled_for_calling_app", "calling_app_not_enabled", "source_app_not_enabled", "not_enabled_for_calling_app", "not_enabled_for_awen":
 		return Write_Token_Error{
 			http_status    = 403,
 			code           = "accounts_agent_not_enabled_for_awen",
@@ -325,7 +325,7 @@ map_accounts_refusal_code :: proc(raw_code: string, http_status: int, allocator 
 			accounts_error = strings.clone(raw_code, allocator),
 			admin_notice   = true,
 		}
-	case "scope_not_allowed", "invalid_scope", "multiple_scopes_not_allowed":
+	case "scope_not_allowed", "invalid_scope", "multiple_scopes", "multiple_scopes_not_allowed":
 		return Write_Token_Error{
 			http_status    = 403,
 			code           = "accounts_scope_not_allowed",
@@ -354,6 +354,14 @@ map_accounts_refusal_code :: proc(raw_code: string, http_status: int, allocator 
 			http_status    = 403,
 			code           = "accounts_app_not_permitted",
 			message        = "Awen is not permitted to request agent tokens from VisiOffice Accounts (agent_tokens disabled on trusted app).",
+			accounts_error = strings.clone(raw_code, allocator),
+			admin_notice   = true,
+		}
+	case "unknown_audience":
+		return Write_Token_Error{
+			http_status    = 502,
+			code           = "accounts_unknown_audience",
+			message        = "VisiOffice Accounts does not accept agent tokens for this audience. Check AWEN_ACCOUNTS_WRITE_AUDIENCE (default \"write\") against Accounts' agent_audiences.",
 			accounts_error = strings.clone(raw_code, allocator),
 			admin_notice   = true,
 		}
@@ -853,7 +861,6 @@ encode_accounts_context_json :: proc(
 @(private)
 encode_accounts_token_request_body :: proc(
 	accounts_agent_id: string,
-	organisation_id: string,
 	audience: string,
 	scope: string,
 	sub: string,
@@ -861,11 +868,12 @@ encode_accounts_token_request_body :: proc(
 	ctx_json: string,
 	allocator := context.temp_allocator,
 ) -> string {
+	// Accounts answers 422 to any field it doesn't know, so send exactly
+	// agent_id, audience, scope, sub (asked only) and context. The organisation
+	// is implied by the agent (VisiGrid-api docs/agent-tokens.md).
 	b := strings.builder_make(0, 256 + len(ctx_json), allocator)
 	strings.write_string(&b, `{"agent_id":`)
 	marshal_json_string(&b, accounts_agent_id)
-	strings.write_string(&b, `,"organisation_id":`)
-	marshal_json_string(&b, organisation_id)
 	strings.write_string(&b, `,"audience":`)
 	marshal_json_string(&b, audience)
 	strings.write_string(&b, `,"scope":`)
@@ -1009,7 +1017,6 @@ server_request_write_token :: proc(
 
 	req_body := encode_accounts_token_request_body(
 		derived.accounts_agent_id,
-		derived.organisation_id,
 		audience,
 		clean_scope,
 		eff_sub,

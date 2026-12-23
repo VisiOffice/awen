@@ -324,8 +324,8 @@ Each Awen agent can be linked to an organisation-wide agent identity in VisiOffi
     - The trigger must exist in the agent's workspace, belong to the impersonated agent (`403` otherwise), and currently be `claimed` with an unexpired claim (`409` otherwise). The agent must still be an explicit member of the trigger's channel (`403`).
     - Server-side `profile.allowed_tools` is enforced before minting: `wiki:read` requires at least one of `search_pages`, `read_page`, `page_history`; `wiki:write` requires at least one of `edit_page`, `create_page`, `undo_page_change` (otherwise `403 tool_not_allowed`, `admin_notice: false`, audit logged as `agent.write_token_refused`).
   - **Response (`200 OK`, `Cache-Control: no-store` on all responses including errors):** `{"token": "<rs256-jwt>", "expires_at": 1765897500}`.
-- **Server-derived `organisation_id`, `sub`, and `context` sent to Accounts (`POST /api/apps/agent-token`):**
-  - Always includes top-level `organisation_id` (`workspaces.external_org_id`) alongside `agent_id`, `audience`, `scope`, and `context` so Accounts can enforce `agent_wrong_org` in both `asked` and `scheduled` modes.
+- **Server-derived `sub` and `context` sent to Accounts (`POST /api/apps/agent-token`):**
+  - The body carries exactly `agent_id`, `audience`, `scope`, `sub` (asked mode only) and `context`; Accounts answers `422` to any other field. The organisation is implied by the Accounts agent, so Awen does not send `organisation_id` (it still requires `workspaces.external_org_id` and uses it in the token cache key). See VisiGrid-api `docs/agent-tokens.md` for refusal codes.
   - **Asked triggers (`mention`, `dm`, `thread_reply`, `suggestion_accepted`, `sync_mention`):**
     - Verifies the asking human member still has access to `trigger_ch` (`403 asker_not_in_channel` if removed from a private channel before claim).
     - `sub`: asking human member's Accounts subject (`users.subject`).
