@@ -63,6 +63,9 @@ export AWEN_TOKEN=<token-from-bootstrap>
 ## Docs & Schema
 - [Architecture](docs/architecture.md)
 - [Protocol v1 Spec](docs/protocol.md)
+- [External Agents: Claude Code & Codex](docs/agents-claude-code.md)
+- [External Agents: goose](docs/agents-goose.md)
+- [ACP Host Support Investigation](docs/acp-investigation.md)
 - [PostgreSQL 17 Schema](schema/migrations/0001_initial.sql)
 - [Shared API v1 JSON Schema](schema/api-v1.json)
 
