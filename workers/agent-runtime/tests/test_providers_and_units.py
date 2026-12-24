@@ -647,3 +647,152 @@ def test_configure_logging_clamps_httpx_loggers() -> None:
     _configure_logging("DEBUG")
     assert logging.getLogger("httpx").level == logging.WARNING
     assert logging.getLogger("httpcore").level == logging.WARNING
+
+
+@pytest.mark.asyncio
+async def test_runner_reuses_server_hydrated_thread_and_recent_context() -> None:
+    captured_prompts: list[str] = []
+
+    class CapturingProvider(FakeProvider):
+        async def create_turn(self, **kwargs: Any) -> Any:
+            captured_prompts.append(str(kwargs["messages"][0]["content"]))
+            return make_text_response("ack")
+
+    class TrackingClient:
+        def __init__(self) -> None:
+            self.list_messages_calls = 0
+            self.list_actors_calls = 0
+
+        async def get_profile(self, agent_id: str) -> dict[str, Any]:
+            return {"enabled": True, "runtime": "hosted", "send_mode": "direct", "model": "fake/cap"}
+
+        async def list_messages(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
+            self.list_messages_calls += 1
+            return {"messages": [{"id": "msg_rest", "author_id": "act_rest", "body": "From REST"}]}
+
+        async def list_actors(self, *args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+            self.list_actors_calls += 1
+            return [{"id": "act_rest", "handle": "restuser", "display_name": "Rest User"}]
+
+        async def set_status(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
+            return {}
+
+        async def post_message(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
+            return {"id": "msg_posted"}
+
+        async def ack_trigger(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
+            return {}
+
+    cfg = RuntimeConfig(retry_base_delay_secs=0.0)
+    provider = CapturingProvider()
+    registry = ProviderRegistry(cfg, overrides={"fake": provider})
+
+    # 1. In-thread mention with server-provided thread_messages + authors skips REST fetches.
+    c1 = TrackingClient()
+    res1 = await handle_trigger(
+        client=c1,  # type: ignore[arg-type]
+        providers=registry,
+        config=cfg,
+        actor={"id": "agt_1", "handle": "scout"},
+        delivery={
+            "trigger": {
+                "id": "trg_t1",
+                "kind": "mention",
+                "channel_id": "ch_1",
+                "thread_root_id": "msg_root",
+                "message_id": "msg_2",
+                "workspace_id": "ws_1",
+            },
+            "context": {
+                "channel_id": "ch_1",
+                "channel_name": "eng",
+                "channel_kind": "public",
+                "thread_root_id": "msg_root",
+                "message": {"id": "msg_2", "author_id": "act_bob", "body": "@scout thoughts?"},
+                "author": {"id": "act_bob", "handle": "bob", "display_name": "Bob"},
+                "thread_messages": [
+                    {"id": "msg_root", "author_id": "act_alice", "body": "Original root topic"},
+                    {"id": "msg_2", "author_id": "act_bob", "body": "@scout thoughts?"},
+                ],
+                "authors": {
+                    "act_alice": {"id": "act_alice", "handle": "alice", "display_name": "Alice Smith"},
+                    "act_bob": {"id": "act_bob", "handle": "bob", "display_name": "Bob Jones"},
+                },
+            },
+        },
+    )
+    assert res1.outcome == "done"
+    assert c1.list_messages_calls == 0
+    assert c1.list_actors_calls == 0
+    assert "## Thread History" in captured_prompts[-1]
+    assert "@alice (Alice Smith): Original root topic" in captured_prompts[-1]
+    assert "@scout thoughts?" in captured_prompts[-1]
+
+    # 2. Top-level mention with server-provided recent_messages + authors skips REST fetches.
+    c2 = TrackingClient()
+    res2 = await handle_trigger(
+        client=c2,  # type: ignore[arg-type]
+        providers=registry,
+        config=cfg,
+        actor={"id": "agt_1", "handle": "scout"},
+        delivery={
+            "trigger": {
+                "id": "trg_t2",
+                "kind": "mention",
+                "channel_id": "ch_1",
+                "thread_root_id": "msg_m",
+                "message_id": "msg_m",
+                "workspace_id": "ws_1",
+            },
+            "context": {
+                "channel_id": "ch_1",
+                "channel_name": "eng",
+                "channel_kind": "public",
+                "thread_root_id": "msg_m",
+                "message": {"id": "msg_m", "author_id": "act_bob", "body": "@scout summarize the above"},
+                "author": {"id": "act_bob", "handle": "bob", "display_name": "Bob Jones"},
+                "recent_messages": [
+                    {"id": "msg_prev", "author_id": "act_alice", "body": "We shipped v2 today"},
+                ],
+                "authors": {
+                    "act_alice": {"id": "act_alice", "handle": "alice", "display_name": "Alice Smith"},
+                    "act_bob": {"id": "act_bob", "handle": "bob", "display_name": "Bob Jones"},
+                },
+            },
+        },
+    )
+    assert res2.outcome == "done"
+    assert c2.list_messages_calls == 0
+    assert c2.list_actors_calls == 0
+    assert "## Recent Channel Messages" in captured_prompts[-1]
+    assert "@alice (Alice Smith): We shipped v2 today" in captured_prompts[-1]
+
+    # 3. Older server omitting thread_messages/recent_messages/authors falls back to REST fetches.
+    c3 = TrackingClient()
+    res3 = await handle_trigger(
+        client=c3,  # type: ignore[arg-type]
+        providers=registry,
+        config=cfg,
+        actor={"id": "agt_1", "handle": "scout"},
+        delivery={
+            "trigger": {
+                "id": "trg_t3",
+                "kind": "mention",
+                "channel_id": "ch_1",
+                "thread_root_id": "msg_old",
+                "message_id": "msg_old",
+                "workspace_id": "ws_1",
+            },
+            "context": {
+                "channel_id": "ch_1",
+                "channel_name": "eng",
+                "channel_kind": "public",
+                "thread_root_id": "msg_old",
+                "message": {"id": "msg_old", "author_id": "act_bob", "body": "@scout legacy"},
+            },
+        },
+    )
+    assert res3.outcome == "done"
+    assert c3.list_messages_calls == 2
+    assert c3.list_actors_calls == 1
+    assert "@restuser (Rest User): From REST" in captured_prompts[-1]

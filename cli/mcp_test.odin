@@ -487,3 +487,35 @@ test_mcp_write_line_complete_large_payload :: proc(t: ^testing.T) {
 		testing.expect(t, string(rs.buf[:len(payload)]) == payload)
 	}
 }
+
+@(test)
+test_mcp_tools_list_documents_trigger_thread_context :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	resp := handle_mcp_line(Client{}, `{"jsonrpc":"2.0","id":7,"method":"tools/list"}`)
+	val, perr := json.parse(transmute([]byte)resp, allocator = context.temp_allocator)
+	testing.expect(t, perr == .None, "tools/list response must be valid JSON")
+	root, ok_root := val.(json.Object)
+	testing.expect(t, ok_root)
+	result, ok_res := root["result"].(json.Object)
+	testing.expect(t, ok_res)
+	tools, ok_tools := result["tools"].(json.Array)
+	testing.expect(t, ok_tools && len(tools) > 0)
+
+	found_wait := false
+	for item in tools {
+		tobj, ok_t := item.(json.Object)
+		if !ok_t {
+			continue
+		}
+		if name, ok_n := tobj["name"].(json.String); ok_n && name == "awen_wait_for_trigger" {
+			found_wait = true
+			desc, ok_d := tobj["description"].(json.String)
+			testing.expect(t, ok_d)
+			testing.expect(t, strings.contains(desc, "context.thread_messages"))
+			testing.expect(t, strings.contains(desc, "context.recent_messages"))
+			testing.expect(t, strings.contains(desc, "context.authors"))
+		}
+	}
+	testing.expect(t, found_wait, "awen_wait_for_trigger must be listed")
+}
